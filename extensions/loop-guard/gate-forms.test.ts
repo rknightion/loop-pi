@@ -37,7 +37,7 @@ for (const role of ["root", "lane"] as const) {
     try {
       const context = { gates: loadGateDeclarations(repo), cwd: repo, inWorktree: worktreeContains(repo) };
       for (const command of [
-        "GATERUN_K8S_IDENTITY=L01 loop-gate-lock heavy",
+        "GATE_IDENTITY=L01 loop-gate-lock heavy",
         "env CI=1 NO_COLOR=1 loop-gate-lock heavy",
         `cd '${repo}' && loop-gate-lock heavy`,
         "cd sub && loop-gate-lock heavy",
@@ -47,7 +47,7 @@ for (const role of ["root", "lane"] as const) {
         "timeout 3600 loop-gate-lock heavy",
         "timeout -k 30 --signal=TERM 90m loop-gate-lock heavy",
         "export CI=1 && loop-gate-lock heavy",
-        `cd '${repo}' && export CI=1 && GATERUN_K8S_IDENTITY=L01 timeout 5400 bin/loop-gate-lock heavy 2>&1 | tail -40`,
+        `cd '${repo}' && export CI=1 && GATE_IDENTITY=L01 timeout 5400 bin/loop-gate-lock heavy 2>&1 | tail -40`,
       ]) {
         const verdict = evaluateBashCommand(command, role, 0, context);
         assert.equal(verdict.block, false, `${command}: ${verdict.reason}`);
