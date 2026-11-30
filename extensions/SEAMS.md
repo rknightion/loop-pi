@@ -1557,13 +1557,12 @@ native status RPC once (3 s bound) and displays `asyncSnapshot` step `agent`, `m
 Unknown/old fields stay unknown; omission markers are shown as partial. Snapshot model metadata
 can change after a reply and is not evidence of an answering provider.
 
-**Lane cap:** the home template sets `maxActiveAsyncRunsPerSession` to 150; a senior's own session gets the
-same cap. Display bounds stay lower: the native snapshot shows at most 20 runs, the native fleet 16 entries,
-pi-subagents' own program-status report 64 records and, where `activeRunsPrompt` is on, the `active_subagents`
-prompt 10 runs, so above those `/loop-children` is partial. The lane counts and drain checks come from async
-start and complete events (the program-status lane count also adds runs from the on-disk active-run index), not
-from the snapshot. The quiet check needs zero active runs and refuses a snapshot with omitted runs, so more than
-20 lanes ending within the 10 s the snapshot keeps them defers a backstop compaction.
+**Lane cap:** the home template sets `maxActiveAsyncRunsPerSession` to 150. pi-subagents enforces it on the
+root's own launches (depth 0); a senior's nested launches reserve no slot and are not bounded by it. The native
+snapshot shows at most 20 runs, so above that `/loop-children` is partial. The root's close-out count comes from
+async start and complete events, not from the snapshot. The quiet check needs zero active runs and refuses a
+snapshot with omitted runs, so a burst of more than 20 lanes ending together can defer a backstop compaction to
+a later settled boundary.
 
 `/loop-inspect` reads bounded (256 KiB), no-follow regular canonical status metadata for an
 exact async ID. It validates the run ID and current-session ownership (including native session
