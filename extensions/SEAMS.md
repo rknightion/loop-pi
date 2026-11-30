@@ -9,10 +9,10 @@ public statement of those contracts.
 
 ## Runtime facts
 
-- pi 1.6.1 loads `.ts` extensions through jiti. An entry file default-exports
+- pi 1.7.0 loads `.ts` extensions through jiti. An entry file default-exports
   `(pi: ExtensionAPI) => void | Promise<void>`. Type imports come from
   `@earendil-works/pi-coding-agent`; `@earendil-works/pi-ai` and `typebox` are pi's dependencies,
-  not ours, and resolve through pi's loader at runtime. pi 1.6.1 publishes no
+  not ours, and resolve through pi's loader at runtime. pi 1.7.0 publishes no
   `npm-shrinkwrap.json`, so npm hoists them to the top-level `node_modules`; never rely on either
   layout (`tsconfig.json` lists both, and the loop-wait test hook resolves from pi's directory).
 - **Project trust (pi-subagents 0.90.0):** children follow the parent session's project trust, so
@@ -21,7 +21,7 @@ public statement of those contracts.
   (`src/agents/agents.js` `buildAgentDiscoverySources`): an untrusted project contributes no
   `.agents` / `.pi/agents` or chain directories and no project agent settings, so repository agents
   no longer outrank the home's. `loop-pi-preflight` stays as the check for a trusted project.
-- **Model catalogue (pi 1.6.1):** pi bundles a model catalogue and overlays a remote one cached in
+- **Model catalogue (pi 1.7.0):** pi bundles a model catalogue and overlays a remote one cached in
   `<agent dir>/models-store.json`. Only interactive mode refreshes that cache in the background;
   print and RPC sessions, so child lanes, use the saved list, and `modelOverrides` for an id pi
   cannot resolve are dropped. `loop-pi-preflight` therefore runs the build's own
@@ -29,7 +29,7 @@ public statement of those contracts.
   that home when an id is missing, and refuses the launch if it is still missing. The launcher
   passes `--node` and `--pi-cli`; without them the check is skipped, so an older launcher still
   works against a newer build. The installer writes the launcher and the preflight together.
-- **Tool list (pi 1.6.1 / pi-subagents 0.90.0):** `toolActivation` is `"eager"`; never `"auto"`.
+- **Tool list (pi 1.7.0 / pi-subagents 0.90.0):** `toolActivation` is `"eager"`; never `"auto"`.
   pi sends an `additional_tools` item for a mid-conversation tool addition when a model's
   `compat.supportsAdditionalTools` is true. The overlay sets that and `supportsToolSearch` false for
   every family model, so a changed tool list is resent whole. A proxy route never acknowledged the
@@ -46,7 +46,7 @@ public statement of those contracts.
   running such a build throws when it reads the new home config (extension load, child start and
   the preflight's `loadConfig`). Install this build into a home only once no root or child on an
   older pi-subagents runs there, or restart those roots.
-- **codemode (pi 1.6.1), root only:** the built-in `codemode` extension loads and
+- **codemode (pi 1.7.0), root only:** the built-in `codemode` extension loads and
   `defaultTools: ["+codemode"]` activates it at session start, so the tool list never changes
   mid-conversation. A lane's agent-file `tools:` reaches its child as a plain `--tools` allowlist,
   which overrides `defaultTools`, so no lane registers it. A script's `tools.<name>()` calls run
@@ -121,12 +121,12 @@ public statement of those contracts.
   so a senior's child results still arrive after the lock; the root's completion notice, though, is
   the latest fence-bearing reply (`getFinalOutput`), which is why interim waiting turns carry no
   `acceptance-report` block. `steer-recovery.e2e.test.ts` and `loop-wait/child-delivery.e2e.test.ts` pin both.
-- **Bash timeout with a descendant on the pipes (pi 1.6.1):** a shell that exits while a quiet
+- **Bash timeout with a descendant on the pipes (pi 1.7.0):** a shell that exits while a quiet
   background process holds stdout/stderr returns its own exit code after pi's 100 ms idle grace, with no
   timeout. Only a descendant that keeps writing holds the call to its deadline: that is a timeout, and
   the message now also reports the shell's exit code (`core/tools/bash.js`); the call is still an error.
   `pi-runtime-contract.test.ts` pins both.
-- **Custom-message runs (pi 1.6.1):** `before_agent_start` also fires for runs started by
+- **Custom-message runs (pi 1.7.0):** `before_agent_start` also fires for runs started by
   `pi.sendMessage(..., { triggerTurn: true })` (loop-wait wakes, request-ceiling incidents, recovery
   and continuation nudges). The event is a union on `messageType`: `"user"` carries `prompt`,
   `"custom"` carries `message` and no prompt. A handler that reads the brief must skip `"custom"`
@@ -328,7 +328,7 @@ telemetry code of its own and adds no configuration on top of the vendor's.
   into `process.env`, so tool subprocesses and lane tool environments inherit them, credential
   included. A non-empty inherited value wins over the file (vendor precedence), so a calling
   shell's `AGENTO11Y_*` (guards included) applies to the loop.
-- **Runtime fit (pi 1.6.1):** the bundle (`dist/index.js`) imports only Node built-ins and
+- **Runtime fit (pi 1.7.0):** the bundle (`dist/index.js`) imports only Node built-ins and
   `@grpc/grpc-js` / `@grpc/proto-loader` at run time. Its `@mariozechner/pi-*` and typebox peer
   dependencies are type-only; it names `@earendil-works/pi-coding-agent` only to read pi's
   version. Every `npm ci` passes `--omit=peer` so the old pi tree those peers name is never
@@ -387,9 +387,9 @@ arguments last, after its provider, model and thinking flags, so explicit caller
 The root launcher loads it, and loop-guard root registers it as a required
 child extension (including children declaring `extensions: []`).
 
-- pi 1.6.1 supports `after_provider_response` with response headers before stream consumption,
+- pi 1.7.0 supports `after_provider_response` with response headers before stream consumption,
   `message_update` with normalized assistant deltas, and `message_end` replacement before session
-  persistence. No provider, request payload, retry policy or upstream behavior is changed. From pi 1.6.1
+  persistence. No provider, request payload, retry policy or upstream behavior is changed. In the pinned pi
   the `openai` Responses route also fires `after_provider_response` for each HTTP error response and
   each attempt pi-ai retries internally (`utils/provider-retry.js` `onErrorResponse`); 1.6.0 fired it
   on success only. A failed HTTP turn therefore records the error response's headers.
@@ -441,7 +441,7 @@ Fields. Times are local `Date.now()` epoch ms at the moment the extension observ
   `providerResponses` counts `after_provider_response` events in the record (a provider-internal
   retry that reaches headers again increments it; it is an observation, not an attempt count);
   `firstResponseAt` is the first of them; `providerRequestId` is the latest response's
-  `x-request-id`, or null. From pi 1.6.1 an HTTP error response counts too, so a turn that failed
+  `x-request-id`, or null. The pinned pi counts an HTTP error response too, so a turn that failed
   with an HTTP status has `providerResponses` of at least 1 and a set `firstResponseAt`: a
   response was observed, not necessarily a successful one.
 - Writer and loaded policy (additive, `extensions/call-timing/writer.ts`; a reader treats an absent
@@ -523,7 +523,7 @@ numbers (counts and times); every other value prints only as its type, such as `
 ## Request ceiling
 
 `extensions/request-ceiling/` is installed by both loop-guard entries (`installRequestCeiling`), so
-the root and every lane carry it. pi 1.6.1 has no wall-clock bound on a streaming request:
+the root and every lane carry it. pi 1.7.0 has no wall-clock bound on a streaming request:
 `httpIdleTimeoutMs` is an idle timer reset by every streamed event, so a model that keeps streaming
 reasoning never trips it, and the provider `timeoutMs` (`retry.provider.timeoutMs`) is cleared once
 response headers arrive. The output budget is pi's model `maxTokens` (sent as `max_output_tokens`),
@@ -558,7 +558,7 @@ set per model in the home's `models.json` `modelOverrides`.
 
 ## Retry and hard stops
 
-pi's native retry is the only per-request retry. pi 1.6.1 repeats a run whose last assistant
+pi's native retry is the only per-request retry. pi 1.7.0 repeats a run whose last assistant
 message is an error that pi-ai's `isRetryableAssistantError` (`utils/retry.js`) deems transient
 (429, 5xx, overloaded, network and stream cuts) and that is not a context overflow, up to
 `retry.maxRetries` times with `retryDelayMs` between attempts; any success resets its counter.
@@ -646,7 +646,7 @@ on a failed model request, so an owner's "continue" is not needed.
 ## Retry backoff
 
 `installRetryBackoff` (in `extensions/request-ceiling/`, `backoff.ts` for the pure delay function)
-is installed by both loop-guard entries next to `installRequestCeiling`. pi 1.6.1's agent-level
+is installed by both loop-guard entries next to `installRequestCeiling`. pi 1.7.0's agent-level
 retry waits `retryDelayMs(settings.retry, attempt)` (`pi-ai` `utils/retry.js`): `baseDelayMs *
 2^(n-1)` capped at `maxAgentDelayMs`, no jitter and no split by status. That wait cannot be replaced
 from an extension, so the extension adds a wait in front of it.
@@ -663,7 +663,7 @@ from an extension, so the extension adds a wait in front of it.
   waits pi's delay plus a random extra in `[0, 0.5 * pi's delay)`. Every other retryable error also adds up to 50% jitter to
   pi's delay. Errors pi does not retry get no wait. `settings.retry` and `httpIdleTimeoutMs` stay
   pi's own; without the extension pi's backoff is unchanged.
-- Server hint: pi 1.6.1 fires `after_provider_response` for HTTP error responses, so the extension
+- Server hint: pi 1.7.0 fires `after_provider_response` for HTTP error responses, so the extension
   keeps the last error response's `retry-after-ms`, else `retry-after` (whole seconds or an HTTP date),
   for the turn; a later response replaces it and `turn_start` clears it. The hint only lengthens the
   wait: the total is at least the hint, capped at `RETRY_AFTER_MAX_MS` (300000), and never below the
@@ -674,7 +674,7 @@ from an extension, so the extension adds a wait in front of it.
   extension's wait.
 
 The `server` class in `backoff.ts` (`SERVER_PATTERN`) mirrors the upstream-failure wordings that
-pi-ai 1.6.1's `isRetryableAssistantError` (`utils/retry.js`) retries natively. pi-ai 1.2.0 added
+pi-ai 1.7.0's `isRetryableAssistantError` (`utils/retry.js`) retries natively. pi-ai 1.2.0 added
 "The upstream provider returned an error"; 1.3.0 "The service is temporarily unavailable" and
 "Unable to forward upstream"; 1.4.0 the gateway codes `upstream_request_failed` and
 `upstream_stream_read_error`, "stream was interrupted", "HTTP/2 stream failed" and the Codex-proxy
@@ -721,7 +721,7 @@ before timers and watchers are reconciled. They are dropped from the snapshot on
   required child extension in child tests).
 - CLI: `node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`. Every test run uses
   a fresh `mkdtemp` `PI_CODING_AGENT_DIR` and `PI_SUBAGENTS_TEMP_ROOT`, plus `PI_OFFLINE=1`,
-  `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`. Never touch `~/.pi` or `~/.loop-pi-personal`.
+  `PI_SKIP_VERSION_CHECK=1`. Never touch `~/.pi` or `~/.loop-pi-personal`.
 - `test-support/` and `fixtures/` directories are excluded from installed builds.
 
 ## Cross-extension contract (`pi.events`, synchronous handlers)
@@ -967,7 +967,7 @@ paths are exact, bash write detection is best-effort.
   `triggerTurn: false` and no extension message events. In the model request only, pi-subagents wraps every
   pi-subagents message in `<pi_subagents_notice type=... origin="automated message from the
   pi-subagents extension, not typed by the user">`; the stored message is unchanged. From 0.83.0 the
-  wrapper runs in a `context_with_system` hook. pi 1.6.1 runs every `context` hook, then every
+  wrapper runs in a `context_with_system` hook. pi 1.7.0 runs every `context` hook, then every
   `context_with_system` hook in extension load order (`dist/core/extensions/runner.js` `emitContext`),
   and loads `--extension` paths before package extensions, so loop-state's own `context_with_system`
   pass, launched with `--extension`, sees the notice unwrapped. A test that reads the request must read what the provider receives
@@ -994,7 +994,7 @@ paths are exact, bash write detection is best-effort.
   - **No window for an owner abort.** The ceiling timer emits its abort marker only while
     `ctx.signal` is not already aborted. An owner Esc in the same run (a race
     of milliseconds) is the owner's stop: it opens no window and its held notices keep the package's text.
-  - **Compaction.** pi 1.6.1 runs the request hooks (`context`, `context_with_system`) only on the agent loop's request path
+  - **Compaction.** pi 1.7.0 runs the request hooks (`context`, `context_with_system`) only on the agent loop's request path
     (`core/sdk.js` `transformContext` is the single caller of `emitContext`). Native compaction, manual
     and automatic, summarises the stored messages from `prepareCompaction` and never passes through it.
     loop-state therefore rewrites the same held notices in the `session_before_compact` preparation
@@ -1112,7 +1112,7 @@ message, so cached prefixes stay valid; the stored message, the chat view and na
 are unchanged. Lanes do not load loop-state and are not marked.
 
 The request hook is `context_with_system`, not `context`. When a `context` handler returns a changed
-list, pi 1.6.1 replaces every system message with one new leading message holding the current prompt
+list, pi 1.7.0 replaces every system message with one new leading message holding the current prompt
 (`runner.js` `restoreSystemMessages`). pi-subagents updates its `advertised_subagents` prompt section
 several times a session and pi records each update as a mid-conversation system message, so a
 `context` rewrite would change the request from its first token at each update and miss the whole
@@ -1374,7 +1374,7 @@ The native system prompt remains Pi-owned. No authority is inferred from a model
 - The summary opens with a `Compaction trigger:` line naming the loop-pi context-budget
   extension (loop-state), that it was automatic, and the reason (a landed push at N% past the
   push share, or the 80% backstop), so the root knows why its context changed.
-- `loop-state` checks pi 1.6.1's public `ctx.getContextUsage()` at `agent_settled`, only when
+- `loop-state` checks pi 1.7.0's public `ctx.getContextUsage()` at `agent_settled`, only when
   not aborted, `ctx.isIdle()`, no pending messages and no queued/running native async children.
   Active async work defers proactive compaction until a later settled boundary after completion;
   it does not consume an attempt or suppress the normal child completion wake. Quiet requires a
@@ -1389,7 +1389,7 @@ The native system prompt remains Pi-owned. No authority is inferred from a model
   32-KiB bounds. This avoids the
   pinned package treating proactive compaction as an operator request to resume the root. `percent` is a percentage, so the proactive
   trigger is **80%** (fraction 0.8), not 0.8%. It does not guess tokens from provider clocks.
-  pi 1.6.1 exposes no estimated/measured discriminator. A recovery omission of a later zero-usage
+  pi 1.7.0 exposes no estimated/measured discriminator. A recovery omission of a later zero-usage
   failed assistant invalidates its earlier successful usage anchor and re-estimates all history.
   The backstop and push trigger retain the unaffected measured anchor only when public session
   projection/branch evidence shows every intervening edit omits a later failed/aborted assistant
@@ -1509,7 +1509,7 @@ transient `loop-status-program-status` capture below, set and removed in the sam
   warnings, another row's error text, or a forged row with another state do not count. A run the package could not project, for
   example when it could not resolve a lane's nested route, is still added. A nested run is still not a top-level row of the
   root's listing.
-- **Program status (OSC 7501).** pi 1.6.1's interactive mode reports its own state to a terminal that
+- **Program status (OSC 7501).** pi 1.7.0's interactive mode reports its own state to a terminal that
   supports the Program Status Protocol (Orca among them): `working` during a run, then `done`,
   `error` or `idle` (after an abort) at `agent_settled`, and `blocked` while a dialog waits. A loop
   root settles every time it goes back to waiting, so the terminal would show a finished task, and
@@ -1556,6 +1556,13 @@ changes capacity/liveness, nor adds a tool. `/loop-children` queries the correla
 native status RPC once (3 s bound) and displays `asyncSnapshot` step `agent`, `model`, `thinking`.
 Unknown/old fields stay unknown; omission markers are shown as partial. Snapshot model metadata
 can change after a reply and is not evidence of an answering provider.
+
+**Lane cap:** the home template sets `maxActiveAsyncRunsPerSession` to 150. pi-subagents enforces it on the
+root's own launches (depth 0); a senior's nested launches reserve no slot and are not bounded by it. The native
+snapshot shows at most 20 runs, so above that `/loop-children` is partial. The root's close-out count comes from
+async start and complete events, not from the snapshot. The quiet check needs zero active runs and refuses a
+snapshot with omitted runs, so a burst of more than 20 lanes ending together can defer a backstop compaction to
+a later settled boundary.
 
 `/loop-inspect` reads bounded (256 KiB), no-follow regular canonical status metadata for an
 exact async ID. It validates the run ID and current-session ownership (including native session

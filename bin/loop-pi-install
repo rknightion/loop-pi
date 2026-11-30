@@ -513,7 +513,6 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
         f"export PI_CODING_AGENT_DIR='{home}'",
         f"export PI_SUBAGENTS_TEMP_ROOT='{home}/tmp'",
         "export PI_SKIP_VERSION_CHECK=1",
-        "export PI_TELEMETRY=0",
         "export PI_SUBAGENT_WAIT_TOOL_ENABLED=false",
         'case "${1-}" in',
         f"  --version|-v) exec '{node}' '{pi}' --version ;;",
@@ -683,7 +682,7 @@ def smoke_extensions(prefix: Path, node: str, entries: Tuple[str, ...]) -> None:
         inherited = {key: value for key, value in os.environ.items()
                      if not key.startswith(("AGENTO11Y_", "SIGIL_", "OTEL_"))}
         env = {**inherited, "PI_CODING_AGENT_DIR": home, "PI_SUBAGENTS_TEMP_ROOT": f"{home}/tmp",
-               "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0", "XDG_CONFIG_HOME": home}
+               "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "XDG_CONFIG_HOME": home}
         flags = [arg for rel in entries for arg in ("--extension", str(extension_path(prefix, rel)))]
         proc = subprocess.Popen([node, str(prefix / PI_CLI), "--mode", "rpc", "--no-session", *flags],
                                 cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

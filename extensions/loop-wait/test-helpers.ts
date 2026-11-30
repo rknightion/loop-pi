@@ -113,7 +113,6 @@ export function startPiRpc(opts: StartPiOptions): PiRpcSession & { agentDir: str
       PI_SUBAGENTS_TEMP_ROOT: subagentTemp,
       PI_OFFLINE: "1",
       PI_SKIP_VERSION_CHECK: "1",
-      PI_TELEMETRY: "0",
       LOOP_PI_FAUX_SCRIPT: opts.fauxScriptPath,
       ...opts.extraEnv,
     }),

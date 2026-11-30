@@ -190,7 +190,7 @@ test("a one-shot session exits within the bound, at the settings ceiling, when t
         "--extension", FAUX_EXTENSION, "--extension", EXTENSION, "-p", "hello"], {
         cwd: fixture, stdio: ["ignore", "ignore", "ignore"],
         env: hermeticPiEnv({ ...isolatedEnv(xdg, { OTEL_EXPORTER_OTLP_TIMEOUT: String(MAX_BOUND_MS), AGENTO11Y_EXPORT_TIMEOUT_MS: String(MAX_BOUND_MS) }), PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1",
-          PI_TELEMETRY: "0", LOOP_PI_FAUX_SCRIPT: script }),
+          LOOP_PI_FAUX_SCRIPT: script }),
       });
       child.on("exit", (exitCode) => resolve(exitCode));
     });

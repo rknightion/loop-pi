@@ -114,7 +114,7 @@ class InstalledLoopSmoke(unittest.TestCase):
             env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TMPDIR') if key in os.environ}
             env.update(HOME=str(tmp), XDG_CONFIG_HOME=str(tmp / 'config'),
                        GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-                       PI_OFFLINE='1', PI_SKIP_VERSION_CHECK='1', PI_TELEMETRY='0')
+                       PI_OFFLINE='1', PI_SKIP_VERSION_CHECK='1')
             # Local bare remotes have no GitHub releases. Mock only that subprocess boundary.
             gh = bins / 'gh'
             gh.write_text('#!/bin/sh\nif [ "$1 $2" = "release list" ]; then echo "[]"; else exit 2; fi\n')
