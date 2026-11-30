@@ -1557,6 +1557,11 @@ native status RPC once (3 s bound) and displays `asyncSnapshot` step `agent`, `m
 Unknown/old fields stay unknown; omission markers are shown as partial. Snapshot model metadata
 can change after a reply and is not evidence of an answering provider.
 
+**Lane cap:** the home template sets `maxActiveAsyncRunsPerSession` to 150. The native snapshot still shows
+at most 20 runs, the native fleet 16 entries and the `active_subagents` prompt 10, so above those
+`/loop-children` is partial. Lane counts and drain checks come from async start and complete events, not
+from the snapshot, and the quiet check needs zero active runs and refuses a snapshot with omitted runs.
+
 `/loop-inspect` reads bounded (256 KiB), no-follow regular canonical status metadata for an
 exact async ID. It validates the run ID and current-session ownership (including native session
 succession) before selecting a child. It never invokes native stale reconciliation, opens a
