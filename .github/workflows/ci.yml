@@ -78,7 +78,7 @@ jobs:
         run: python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 15))'
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@da4970f9cf9243b9822be360117e4e6a543ec77f # v1.38.0
+        uses: rknightion/.github/.github/actions/setup-just@a99a10b2c76afbf63d27c6b8484f2b91ab0025b1 # v1.39.0
 
       - name: just setup
         run: just setup
@@ -141,7 +141,7 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@da4970f9cf9243b9822be360117e4e6a543ec77f # v1.38.0
+        uses: rknightion/.github/.github/actions/setup-just@a99a10b2c76afbf63d27c6b8484f2b91ab0025b1 # v1.39.0
 
       - name: just setup
         run: just setup
