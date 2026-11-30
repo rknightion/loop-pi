@@ -230,7 +230,6 @@ export function startPiRpc(opts: StartPiOptions): PiRpcSession {
       PI_SUBAGENTS_TEMP_ROOT: opts.subagentTempRoot,
       PI_OFFLINE: "1",
       PI_SKIP_VERSION_CHECK: "1",
-      PI_TELEMETRY: "0",
       LOOP_PI_FAUX_SCRIPT: opts.fauxScriptPath,
       LOOP_PI_RUN_DIR: process.env.LOOP_PI_RUN_DIR !== AMBIENT_RUN_DIR ? process.env.LOOP_PI_RUN_DIR : undefined,
       ...opts.env,

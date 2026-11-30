@@ -40,7 +40,7 @@ async function captureFirstRequest(compat: Record<string, unknown> | undefined):
     const child = spawn(process.execPath, [CLI_PATH, "-p", "--no-session", "--no-tools", "--no-extensions", "--no-context-files", "--no-skills",
       "--provider", "openai", "--model", "gpt-6.1-sol", "--thinking", "high", "Reply OK."], {
       cwd: agentDir,
-      env: hermeticPiEnv({ PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" }),
+      env: hermeticPiEnv({ PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" }),
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";

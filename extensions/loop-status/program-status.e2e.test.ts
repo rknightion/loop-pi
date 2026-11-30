@@ -66,7 +66,6 @@ test("an interactive loop root reports working while a lane runs and asks for th
       PI_SUBAGENTS_TEMP_ROOT: freshDir("loop-status-pty-subagents-"),
       PI_OFFLINE: "1",
       PI_SKIP_VERSION_CHECK: "1",
-      PI_TELEMETRY: "0",
       PI_PROGRAM_STATUS: "1",
       LOOP_PI_FAUX_SCRIPT: writeFauxScript([{ match: ".*", text: "ok" }]),
     }),

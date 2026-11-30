@@ -84,7 +84,6 @@ function startRpc(cwd: string, faux_script: string, home: string, runDir: string
         LOOP_PI_RUN_DIR: runDir,
         PI_OFFLINE: "1",
         PI_SKIP_VERSION_CHECK: "1",
-        PI_TELEMETRY: "0",
         LOOP_PI_FAUX_SCRIPT: faux_script,
       },
       stdio: ["pipe", "pipe", "pipe"],

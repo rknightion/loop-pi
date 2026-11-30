@@ -381,7 +381,7 @@ class ScratchContainmentTests(unittest.TestCase):
         env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
         env.update(HOME=str(scratch), XDG_CONFIG_HOME=str(scratch / "config"),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                   PI_OFFLINE="1", PI_SKIP_VERSION_CHECK="1", PI_TELEMETRY="0")
+                   PI_OFFLINE="1", PI_SKIP_VERSION_CHECK="1")
         for directory in (scratch, outside):
             (directory / "sentinel").write_text("untouched")
         # Only prepare copied source/manifest bytes in a fenced child, as in NopushTests.
@@ -578,7 +578,7 @@ class NopushNativeCanary(unittest.TestCase):
         env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
         env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                   PI_OFFLINE="1", PI_SKIP_VERSION_CHECK="1", PI_TELEMETRY="0")
+                   PI_OFFLINE="1", PI_SKIP_VERSION_CHECK="1")
         transcript = root / "commands.log"
         def command(*args, cwd=repo, expected=0, timeout=30):
             result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
