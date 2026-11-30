@@ -389,7 +389,7 @@ child extension (including children declaring `extensions: []`).
 
 - pi 1.7.0 supports `after_provider_response` with response headers before stream consumption,
   `message_update` with normalized assistant deltas, and `message_end` replacement before session
-  persistence. No provider, request payload, retry policy or upstream behavior is changed. From pi 1.6.1
+  persistence. No provider, request payload, retry policy or upstream behavior is changed. In the pinned pi
   the `openai` Responses route also fires `after_provider_response` for each HTTP error response and
   each attempt pi-ai retries internally (`utils/provider-retry.js` `onErrorResponse`); 1.6.0 fired it
   on success only. A failed HTTP turn therefore records the error response's headers.
@@ -441,7 +441,7 @@ Fields. Times are local `Date.now()` epoch ms at the moment the extension observ
   `providerResponses` counts `after_provider_response` events in the record (a provider-internal
   retry that reaches headers again increments it; it is an observation, not an attempt count);
   `firstResponseAt` is the first of them; `providerRequestId` is the latest response's
-  `x-request-id`, or null. From pi 1.6.1 an HTTP error response counts too, so a turn that failed
+  `x-request-id`, or null. The pinned pi counts an HTTP error response too, so a turn that failed
   with an HTTP status has `providerResponses` of at least 1 and a set `firstResponseAt`: a
   response was observed, not necessarily a successful one.
 - Writer and loaded policy (additive, `extensions/call-timing/writer.ts`; a reader treats an absent
@@ -1557,10 +1557,13 @@ native status RPC once (3 s bound) and displays `asyncSnapshot` step `agent`, `m
 Unknown/old fields stay unknown; omission markers are shown as partial. Snapshot model metadata
 can change after a reply and is not evidence of an answering provider.
 
-**Lane cap:** the home template sets `maxActiveAsyncRunsPerSession` to 150. The native snapshot still shows
-at most 20 runs, the native fleet 16 entries and the `active_subagents` prompt 10, so above those
-`/loop-children` is partial. Lane counts and drain checks come from async start and complete events, not
-from the snapshot, and the quiet check needs zero active runs and refuses a snapshot with omitted runs.
+**Lane cap:** the home template sets `maxActiveAsyncRunsPerSession` to 150; a senior's own session gets the
+same cap. Display bounds stay lower: the native snapshot shows at most 20 runs, the native fleet 16 entries,
+pi-subagents' own program-status report 64 records and, where `activeRunsPrompt` is on, the `active_subagents`
+prompt 10 runs, so above those `/loop-children` is partial. The lane counts and drain checks come from async
+start and complete events (the program-status lane count also adds runs from the on-disk active-run index), not
+from the snapshot. The quiet check needs zero active runs and refuses a snapshot with omitted runs, so more than
+20 lanes ending within the 10 s the snapshot keeps them defers a backstop compaction.
 
 `/loop-inspect` reads bounded (256 KiB), no-follow regular canonical status metadata for an
 exact async ID. It validates the run ID and current-session ownership (including native session
