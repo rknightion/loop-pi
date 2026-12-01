@@ -1107,6 +1107,37 @@ class InstallerTests(unittest.TestCase):
         # Some OpenAI-compatible proxies never acknowledge a request whose tool list changed mid-conversation.
         self.assertIn("--exclude-tools subagents_enable,bg_wait,contact_supervisor ", complete)
 
+    def test_launcher_refuses_agent_dir_before_anything_else_runs(self):
+        # pi 1.7 takes --agent-dir and lets it override the home the launcher pins. Refuse the exact
+        # option (and the = form) anywhere before a bare --, ahead of --version, preflight and the run dir.
+        prefix = fake_prefix(self.tmp)
+        home = self.tmp / ".loop-pi-demo"
+        node = self.tmp / "fake-node"
+        node.write_text("#!/bin/sh\necho NODE-RAN \"$@\"\n")
+        node.chmod(0o755)
+        launcher = self.tmp / "loop-pi"
+        launcher.write_text(m.launcher_text(prefix, home, str(node), {"label": "x", "missing_extensions": []},
+                                            "loop-pi", "loop-pi-install"))
+        launcher.chmod(0o755)
+
+        def go(*args):
+            return subprocess.run([str(launcher), *args], cwd=self.tmp, capture_output=True, text=True,
+                                  env={"PATH": "/usr/bin:/bin"})
+
+        for args in (["--agent-dir", "/x"], ["--agent-dir=/x"], ["--plain", "--agent-dir", "/x"],
+                     ["--version", "--agent-dir=/x"], ["-p", "hi", "--agent-dir", "/x"]):
+            with self.subTest(args=args):
+                result = go(*args)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn("--agent-dir is not supported", result.stderr)
+                self.assertNotIn("NODE-RAN", result.stdout)
+                self.assertFalse((home / "runs").exists(), "no run dir before the refusal")
+        for args in (["--version"], ["--", "--agent-dir", "/x"], ["--plain", "say --agent-dir=/x", "--agent-dirs"]):
+            with self.subTest(args=args):
+                result = go(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("NODE-RAN", result.stdout)
+
     def test_lane_worktrees_is_a_root_extension_and_its_absence_is_reported_not_fatal(self):
         entry = "lane-worktrees/index.ts"
         self.assertIn(entry, m.ROOT_EXTENSIONS)

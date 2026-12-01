@@ -31,7 +31,10 @@ Root-owned and a `Rules:` line, and it carries the evidence from the earlier rou
 - You never write GitHub issues or the Project, and the Backlog only when your brief makes you a
   board lane. A status change or acceptance tick you want goes in your lane return (the optional
   `tracker` field); the root applies it.
-- A decision the brief does not cover is a question in your return, never a guess.
+- Act on the brief's intent. Where it does not settle a choice, take the reversible option that
+  established practice supports, record it in your return and carry on. Stop only for a destructive
+  or irreversible step, spending money, anything outside the owner's repositories, a missing
+  credential, a live system, an interface another live lane owns, or a listed off-limits item.
 - Your final message starts with the return block LANE.md defines. If the brief names no LANE.md,
   start it with this block, then at most a few prose lines.
   Keep the entire serialized fenced block at most 1,800 UTF-16 code units

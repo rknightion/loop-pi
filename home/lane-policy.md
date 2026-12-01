@@ -19,9 +19,12 @@ never. A status change or acceptance tick you want goes in your lane return. The
 - Stay inside the brief's Scope. Another live lane may be in the files listed under "Others live
   in": keep your change inside your own functions there. For a root-owned file, write the hunk to
   `<run dir>/<lane>/<file>.hunk.patch`, say so, and do not apply it.
-- A guarded path the brief did not name: stop and return `blocked`.
-- A decision the brief does not cover: stop and return the question with your recommendation. Never
-  invent copy, an interface or a requirement.
+- Act on the brief's intent. Where it does not settle a choice, take the reversible option that
+  established practice supports, record it in your return and carry on. Stop only for a destructive
+  or irreversible step, spending money, anything outside the owner's repositories, a missing
+  credential, a live system, an interface another live lane owns, or a listed off-limits item.
+- A guarded path the brief did not name: change it when the goal needs it, and name it in the return.
+  Never invent a requirement.
 - Touch no external state (services, clusters, accounts, other repositories, releases, secrets).
 - A `find` pattern is relative to the search path: `src/*.ts` matches only that directory's files,
   `**/src/*.ts` matches at any depth, and a pattern without `/` matches file names anywhere.
@@ -59,8 +62,10 @@ never. A status change or acceptance tick you want goes in your lane return. The
 - Never weaken, skip, delete, loosen or special-case a test, fixture or baseline to get green, and
   never hard-code for a test's inputs. A test changes only when intended behaviour changed; name it
   in the return.
-- Run the gate LANE.md names, through its gate route, once per (tree, base). Never run heavy gate
-  legs on the owner's workstation. A red that also fails on base is not yours: list both.
+- Run the gate LANE.md names, through its gate route, once per (tree, base). Where the repository has
+  hosted CI, tests, compiles and lints run there and not locally: hand back the test-only change as
+  well, so the root can show it red in CI, and set `exit` to null. A red that also fails on base is
+  not yours: list both.
 - Never claim green without having seen the output. A skipped or cancelled check is not a pass.
 - Prove the exact tree you report: quote the full base SHA and the candidate's sha256.
 

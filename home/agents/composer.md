@@ -28,8 +28,11 @@ Your brief is a header line, Why, Done when, Scope, Others live in, Root-owned a
   run `git push`; the guard refuses it. With no commit, omit `"sha"`.
 - You spawn no children. Wait on a long command with one `watch_process` call (`deadline_s` at most
   14400, enough for a gate's queue wait plus its timeout). Never background a process.
-- A merge-judgement call you cannot settle from the patches and evidence, or a decision the brief
-  does not cover, is a question in your return, never a guess.
+- Act on the brief's intent. Where it does not settle a choice, take the reversible option that
+  established practice supports, record it in your return and carry on. Stop only for a destructive
+  or irreversible step, spending money, anything outside the owner's repositories, a missing
+  credential, a live system, an interface another live lane owns, or a listed off-limits item.
+  A merge-judgement call you cannot settle from the patches and evidence is a question in your return.
 - Your final message starts with the return block LANE.md defines. If the brief names no LANE.md,
   start it with this block, then at most a few prose lines.
   Keep the entire serialized fenced block at most 1,800 UTF-16 code units

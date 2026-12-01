@@ -227,7 +227,7 @@ jobs:
 
   # The single required check. It fails unless every gate above succeeded; macOS may be skipped
   # only when the changes job succeeded and decided that only README.md changed; actionlint runs on
-# pull requests only, so it may be skipped off a pull request.
+  # pull requests only, so it may be skipped off a pull request.
   ci-success:
     name: ci-success
     if: always()
