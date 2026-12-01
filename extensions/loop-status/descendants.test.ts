@@ -57,6 +57,17 @@ test("this session's own live runs are read from disk with their agent, and noth
   assert.deepEqual(listOwnRuns(f.runs, null), []);
 });
 
+test("a status.json rewritten to the same size is read again, and a run that left the index is forgotten", () => {
+  const f = fixture();
+  assert.deepEqual(listNestedRuns(f.runs, f.rootFile).map((run) => run.state), ["running"]);
+  assert.deepEqual(listNestedRuns(f.runs, f.rootFile).map((run) => run.state), ["running"], "second read of unchanged files");
+  const file = join(f.runs, CHILD, "status.json");
+  const body = JSON.stringify({ runId: CHILD, state: "running", mode: "single", sessionId: f.laneFile, steps: [{ agent: "worker" }], startedAt: 3000, lastUpdate: 4000 });
+  assert.equal(body.length, JSON.stringify({ runId: CHILD, state: "stopped", mode: "single", sessionId: f.laneFile, steps: [{ agent: "worker" }], startedAt: 3000, lastUpdate: 4000 }).length);
+  writeFileSync(file, body.replace('"running"', '"stopped"'));
+  assert.deepEqual(listNestedRuns(f.runs, f.rootFile), [], "the rewrite is seen even though the size is unchanged");
+});
+
 test("a run launched by a lane is listed with its parent lane, and another session's run is not", () => {
   const f = fixture();
   const nested = listNestedRuns(f.runs, f.rootFile);

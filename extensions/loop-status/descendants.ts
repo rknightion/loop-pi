@@ -53,14 +53,26 @@ export function sessionScope(sessionFile: string | null | undefined): string | n
   return sessionFile.slice(0, -".jsonl".length);
 }
 
+// A refresh lists every active run, so an unchanged status.json is not read and parsed again: the
+// parse is keyed by path and by the file's identity (inode, size, mtime, ctime). A run rewritten in
+// place changes at least one of them. listNestedRuns drops entries for runs that left the index.
+const statusCache = new Map<string, { key: string; status: RawStatus | null }>();
+
 function readStatus(runsDir: string, id: string): RawStatus | null {
   if (!SAFE_ID.test(id)) return null;
   const path = join(runsDir, id, "status.json");
   try {
-    if (statSync(path).size > MAX_STATUS_BYTES) return null;
+    const stat = statSync(path);
+    if (stat.size > MAX_STATUS_BYTES) return null;
+    const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const cached = statusCache.get(path);
+    if (cached?.key === key) return cached.status;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as RawStatus) : null;
+    const status = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as RawStatus) : null;
+    statusCache.set(path, { key, status });
+    return status;
   } catch {
+    statusCache.delete(path);
     return null;
   }
 }
@@ -148,7 +160,10 @@ export function listNestedRuns(runsDir: string | null, sessionKey: string | null
   if (!runsDir || !scope || !sessionKey) return [];
   const laneSessions = new Map<string, string>();
   const candidates: { id: string; status: RawStatus }[] = [];
-  for (const id of activeIds(runsDir)) {
+  const ids = activeIds(runsDir);
+  const indexed = new Set(ids.map((id) => join(runsDir, id, "status.json")));
+  for (const path of statusCache.keys()) if (!indexed.has(path)) statusCache.delete(path);
+  for (const id of ids) {
     const status = readStatus(runsDir, id);
     if (!status) continue;
     const runId = str(status.runId) ?? id;

@@ -1495,7 +1495,8 @@ transient `loop-status-program-status` capture below, set and removed in the sam
   (`<sessions>/<root basename>/...`), so `loop-status/descendants.ts` treats a live run whose
   `sessionId` is inside the root's directory as nested. It reads only
   `$PI_SUBAGENTS_TEMP_ROOT/async-subagent-runs/.active-runs` and each run's `status.json`, writes
-  nothing, and skips anything it cannot parse. The extension then (a) appends a "Nested runs below
+  nothing, and skips anything it cannot parse; a parsed `status.json` is reused until its inode, size,
+  mtime or ctime changes, and entries for runs that left the index are dropped. The extension then (a) appends a "Nested runs below
   this session's lanes" section, each with its parent lane run id when a listed lane's session file
   names it, to a no-id `subagent status` result; (b) answers `status id=<nested run or unique
   prefix>` in any state in place of "Async run not found", leaving every other result untouched;
