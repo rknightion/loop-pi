@@ -105,7 +105,7 @@ BUILD_MANIFEST = ".loop-pi-build.json"
 HOME_MANIFEST = ".loop-pi-managed.json"
 # Root-only extensions, loaded by launcher flags, never by settings packages.
 ROOT_EXTENSIONS = ("loop-guard/root.ts", "loop-wait/root.ts", "loop-continuation/index.ts", "loop-state/index.ts",
-                   "lane-worktrees/index.ts", "call-timing/index.ts", "loop-status/index.ts")
+                   "lane-worktrees/index.ts", "call-timing/index.ts", "loop-status/index.ts", "plan-usage/index.ts")
 # Lane entries, registered by the root guard as required child extensions.
 LANE_EXTENSIONS = ("loop-guard/lane.ts", "loop-wait/lane.ts", "call-timing/index.ts")
 # The telemetry extension's entry, relative to the build prefix. The root loads it by launcher flag.

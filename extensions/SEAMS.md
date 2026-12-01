@@ -616,7 +616,7 @@ on a failed model request, so an owner's "continue" is not needed.
   | aborted without `loop-recovery:request-timeout` this run | none |
   | a hard stop (`loopPiHardStop`, or the same list read from the text): authentication, policy | stop: `authentication`, `policy` |
   | a hard stop on `invalid_encrypted_content` | stop: `encrypted-history`; never a quota or provider resume |
-  | code `insufficient_quota`; text naming quota, usage limit, billing, budget or balance | resume: `quota` at most twice per genuine owner-input interval; then stop: `quota` |
+  | code `insufficient_quota`; text naming quota, usage limit, billing, budget or balance | with `loopPi.planUsage` enabled and the gauge proving a used-up plan window: resume `quota` after that window's reset, outside the two attempts ("Plan window reset wait" below). Otherwise resume: `quota` at most twice per genuine owner-input interval; then stop: `quota` |
   | code `context_length_exceeded`; pi's context-overflow pattern | stop: `context-length` |
   | `loop-recovery:request-timeout` this run (limit `inactivity` or unknown) | resume: `stalled-request` |
   | the same with limit `absolute`, or the request ceiling's empty output-budget error | resume: `request-ceiling` |
@@ -642,6 +642,23 @@ on a failed model request, so an owner's "continue" is not needed.
   `$LOOP_PI_RUN_DIR/root-recovery.jsonl` `{v: 1, ts, session, ev: "judgement", text}`.
 - The owner's own input cancels a pending resume. Healthy progress (`stop`/`toolUse`) resets the
   backoff to the base. Session start and shutdown drop a pending resume.
+- Plan window reset wait: only for cause `quota`, only with `rootRecovery` and `loopPi.planUsage`
+  enabled. Before the quota decision loop-continuation reads the plan usage fresh ("Plan usage",
+  10 s bound). Windows with `usedPercent >= 100` and a future `resetAt` prove exhaustion: the resume
+  is due at the latest such `resetAt` plus 60 s (`RESET_MARGIN_MS`), also when both quota attempts are
+  already spent. That resume spends no attempt, persists no `loop-root-quota-recovery` entry and adds
+  `plan-window-reset` to its detail; `delayMs` is the whole wait in whole seconds. The rolling
+  `maxResumes` cap applies unchanged. The scheduling notice also names the due time (ISO).
+  - At expiry the usage is read again: still exhausted waits for the new reset, anything else
+    (headroom, no reading) resumes.
+  - With headroom or no reading the two attempts and then the stop are unchanged, and the stop notice
+    for `quota` adds `check https://chatgpt.com/settings/usage (a per-app cap is possible)`.
+  - A run that starts during the wait holds it as above. If that run fails on quota the usage decides
+    again (no reading keeps the proved wait, headroom drops it); if it fails on another resumable cause
+    the wait is dropped for that cause's own backoff.
+  - A read is dropped, with nothing scheduled, by whatever cancels a resume and by a run starting. A
+    wait longer than a timer holds (2^31-1 ms) is armed in chunks. Nothing is persisted: a reload drops
+    the wait, like any pending resume.
 
 ## Retry backoff
 
@@ -752,6 +769,9 @@ before any `await`. A missing reply means the provider extension is not loaded; 
     launch is armed.
   - The reply may also carry `resumeDueAt: string`, the ISO time loop-continuation's scheduled
     automatic resume is due ("Automatic root recovery"). Absent when none is pending.
+- `loop-continuation:resume-changed` `{}`: loop-continuation, after it scheduled a resume (a plan
+  window reset wait is scheduled after `agent_settled`, once the usage was read). loop-status rebuilds
+  its line and program status on it. No reply.
 - `loop-guard:push-recorded` `{ count: number }`: loop-guard's root entry, after a root `git push` or
   `gh pr merge` appended `count > 0` lines to the push log (the remote move was verified; a failed,
   rejected or up-to-date push emits nothing). loop-state listens (see "State-aware root context
@@ -1436,6 +1456,37 @@ The native system prompt remains Pi-owned. No authority is inferred from a model
 
 The optional version-1 `return.artifact` field is an absolute nonempty path without NUL. It is extension-owned metadata from the sole native completion result, never projected from lane-authored return JSON or a notification body. Existing return fields, event framing and all twelve event schemas remain strict; readers accept only this additive optional field. The path names the complete resolved native package artifact after acceptance metadata extraction and terminal whitespace normalization. It is not the native display envelope, which appends a saved-output reference. The existing lane cap may retain an even larger original response behind its omission marker; that separate full copy and marker remain unchanged, and the package artifact is never presented as that original response. Missing or invalid native metadata leaves the field absent, never invents a path. The CLI and catalogue reader validate its type without dereferencing it. Producers must ship only after the compatible reader has been adopted.
 
+## Plan usage
+
+`extensions/plan-usage/` is a root-only extension (the installer's root extension set only; it does
+nothing in a `PI_SUBAGENT_CHILD=1` process). It is the sole owner of the status key `plan-usage`, set
+beside `loop-status` and cleared at `session_shutdown`. Off by default: `loopPi.planUsage: {enabled,
+minIntervalMs}`, defaults false and 300000, floor 60000; an invalid interval uses the default. With it
+off no file outside settings is read and nothing is fetched.
+
+- **Source.** pi's own `openai` ChatGPT sign-in returns no usage headers, stream events or endpoint, and
+  its quota error has no reset time (it can also be a per-app cap while the plan has headroom). So
+  `usage.ts` `readPlanUsage` reads the Codex CLI's auth file (`$CODEX_HOME`, else `~/.codex`,
+  `auth.json`, ChatGPT sign-in) on each read and sends one `GET
+  https://chatgpt.com/backend-api/wham/usage`. The access token goes only into that request: the URL is
+  a constant with no override, redirects are refused, and the token is never logged, returned, refreshed
+  or written. The auth file is never written.
+- **Reading.** `{ok: true, at, plan, windows: [{minutes, usedPercent, resetAt}], credits, resetCredits}`
+  (`at` and `resetAt` epoch ms; `credits` and `resetCredits` a number or null) or `{ok: false, reason}`
+  with reason `no-auth`, `unauthorised`, `http`, `network` (also a timeout, a cancel or a refused
+  redirect) or `shape`. No error text is carried. A window is named by its length, never by its
+  position. A malformed window is dropped; no valid window and no credits is `shape`. The whole read is
+  bounded by 10 s.
+- **When.** `session_start` and `agent_settled` with a UI, at most one read per `minIntervalMs` in an
+  extension instance and one in flight; there is no timer. The last reading is re-checked at each of
+  those events and at `agent_start`. A read that finishes after `session_shutdown` is dropped.
+- **Format.** `codex 82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`; two windows, shortest first, as
+  `codex 40% 5h / 82% wk` with the reset of the fuller one (local time). Percentages and credits are
+  truncated, so 100% means used up. Credits are omitted when null or zero, resets when null or 0. A
+  failed read, or one older than a window's reset when shown, is exactly `codex ?`, never an old number.
+- loop-continuation calls `readPlanUsage` itself, fresh and outside this throttle, for a quota failure
+  ("Automatic root recovery").
+
 ## Loop status line
 
 `extensions/loop-status/` is a root-only extension (listed in the installer's root extension set
@@ -1453,7 +1504,7 @@ transient `loop-status-program-status` capture below, set and removed in the sam
 - There is no timer. The line is rebuilt, coalesced to one microtask, on `subagent:async-started`,
   `subagent:async-complete`, `subagent:jobs-changed` (pi-subagents 0.90.0; emitted when one of this
   session's background runs changes, checked about every 5 s and only with a UI), `session_start`,
-  `agent_start`, `agent_settled` and `tool_execution_end`, so heartbeat age and nudge count are as of
+  `agent_start`, `agent_settled`, `tool_execution_end` and `loop-continuation:resume-changed`, so heartbeat age and nudge count are as of
   that rebuild. Nothing is set
   without a UI.
 - Format: `loop: <N>/<cap> lanes (or <N> lane(s) when no cap) · <N> timers · <N> watchers · next
@@ -1536,7 +1587,8 @@ transient `loop-status-program-status` capture below, set and removed in the sam
     the root (a run below a lane) still reaches the owner after the hold.
   - The `idle` of a harness abort is also `working` (`Loop retrying at HH:MM`) while a resume is due;
     an owner's abort cancels the resume, so its `idle` passes through. A retry decision is decided
-    again `RESUME_RECHECK_GRACE_MS` (5 s) after the resume was due, and a `resumeDueAt` older than that
+    again `RESUME_RECHECK_GRACE_MS` (5 s) after the resume was due (a longer wait than a timer holds is
+    re-checked at 2^31-1 ms), and a `resumeDueAt` older than that
     counts as none, so a resume that is dropped or cancelled without a turn leaves pi's own report.
   - Each live lane is also a child record (`id=<run id, bounded to one 32-character segment>`,
     `title=` the agent): `working` while it runs, `clear` once it has ended (never `done`, which the

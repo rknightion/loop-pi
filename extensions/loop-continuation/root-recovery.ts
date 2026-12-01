@@ -10,6 +10,7 @@
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { EMPTY_LENGTH_ERROR } from "../request-ceiling/core.ts";
 import { hardStopFor, providerError } from "../request-ceiling/hard-stop.ts";
+import type { PlanUsageReading } from "../plan-usage/usage.ts";
 
 export const RESUME_CUSTOM_TYPE = "loop-root-recovery";
 export const RECOVERY_STOPPED_CLASS = "loop-root-recovery-stopped";
@@ -20,7 +21,14 @@ export const DEFAULT_BASE_DELAY_MS = 60_000;
 export const DEFAULT_MAX_DELAY_MS = 900_000;
 export const DEFAULT_MAX_RESUMES = 6;
 export const DEFAULT_WINDOW_MS = 3_600_000;
-const MAX_TIMER_MS = 2_147_483_647;
+/** The longest delay setTimeout takes; a longer one fires at once. */
+export const MAX_TIMER_MS = 2_147_483_647;
+/** A plan window reset wait ends this long after the window's reset. */
+export const RESET_MARGIN_MS = 60_000;
+/** Added to the detail of a resume that waited for a plan window's reset. */
+export const RESET_WAIT_DETAIL = "plan-window-reset";
+/** Added to the stop notice for `quota` when plan usage is enabled. */
+export const QUOTA_STOP_HINT = "check https://chatgpt.com/settings/usage (a per-app cap is possible)";
 
 export interface RootRecoveryConfig {
   enabled: boolean;
@@ -142,6 +150,16 @@ export function boundedQuotaRecovery(decision: RootRecoveryDecision, attempts: n
   return decision.action === "stop" && decision.cause === "quota" && attempts < QUOTA_RETRY_LIMIT
     ? { action: "resume", cause: "quota", detail: decision.detail }
     : decision;
+}
+
+/** What a plan usage reading proves about a quota failure. */
+export type PlanWindowState = { state: "unknown" } | { state: "headroom" } | { state: "exhausted"; resetAt: number };
+
+/** Exhausted only when a window is used up with its reset still ahead; the latest such reset is the one to wait for. */
+export function planWindowState(reading: PlanUsageReading, now: number): PlanWindowState {
+  if (!reading.ok) return { state: "unknown" };
+  const resets = reading.windows.filter((w) => w.usedPercent >= 100 && w.resetAt > now).map((w) => w.resetAt);
+  return resets.length > 0 ? { state: "exhausted", resetAt: Math.max(...resets) } : { state: "headroom" };
 }
 
 /** The last assistant message on a session branch (`{type: "message", message}` entries), or null. */

@@ -71,7 +71,11 @@ async function load(opts: Options) {
   };
   fire("session_start", { type: "session_start" });
   await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
-  return { fire, statuses, restore: () => { Date.now = realNow; } };
+  const emit = async (name: string) => {
+    for (const listener of listeners.get(name) ?? []) listener({});
+    await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
+  };
+  return { fire, emit, statuses, restore: () => { Date.now = realNow; } };
 }
 
 const customWake = (customType: string) => ({ type: "before_agent_start", messageType: "custom", message: { customType, content: "x" } });
@@ -96,6 +100,18 @@ test("with no launch the wall time runs from the session start", async () => {
   const run = await load({ entries: [request(60, 30)], sessionAgo: 120 });
   try {
     assert.match(run.statuses.at(-1) ?? "", /· root model time 25% of 2h00m · /);
+  } finally {
+    run.restore();
+  }
+});
+
+test("a resume scheduled after the run settled rebuilds the line", async () => {
+  const entries = [request(60, 30)];
+  const run = await load({ entries, sessionAgo: 120 });
+  try {
+    entries.push(request(30, 0));
+    await run.emit("loop-continuation:resume-changed");
+    assert.match(run.statuses.at(-1) ?? "", /· root model time 50% of 2h00m · /);
   } finally {
     run.restore();
   }

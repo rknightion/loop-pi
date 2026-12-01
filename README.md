@@ -43,8 +43,9 @@ Three pi extensions, a home template and an installer:
   `root-recovery.jsonl` in the run folder. Authentication, policy, encrypted-content and
   context-length failures stop the root and write an incident; an operator's abort and a finished
   root are never resumed, and the owner's input cancels a pending resume. Quota failures get at
-  most two automatic retries, persisted across reloads, then stop until fresh owner input. Lanes
-  are not auto-resumed.
+  most two automatic retries, persisted across reloads, then stop until fresh owner input; with
+  `loopPi.planUsage` on and the plan gauge showing a used-up window, the resume instead waits for that
+  window's reset and spends no retry. Lanes are not auto-resumed.
 - `extensions/request-ceiling` bounds each model request in the root and every lane by 15 minutes
   without observed model progress and 75 minutes absolute elapsed time (both configurable), and
   turns an output-budget stop with no output into an incident. Transport keepalives cannot extend
@@ -71,6 +72,11 @@ Three pi extensions, a home template and an installer:
   on, instead of the `done` pi reports each time a run settles; a root that settles with nothing
   left to wait on reports that it needs the owner, and only a closed loop reports done. Each lane
   shows as a child row while it runs and is cleared when it ends.
+- `extensions/plan-usage` (off by default) shows the ChatGPT plan usage in the status bar, such as
+  `codex 82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`, or `codex ?` when it cannot be read. pi's own
+  ChatGPT sign-in exposes no usage, so it reads the Codex CLI's sign-in (`auth.json` in `$CODEX_HOME`,
+  else `~/.codex`; never written or refreshed) and asks `chatgpt.com` with it. It shows the account that
+  file is signed in to, so sign both in to the same account.
 - `home/` holds the six agent files (`worker`, `composer`, `senior`, `senior-escalation`, `reviewer`, `scout`),
   the lane policy, the pi settings and the policy header for the dedicated loop home.
 - `bin/loop-pi-install` builds a pinned runtime, validates it, installs one pi home and writes a
@@ -128,6 +134,7 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 | `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model, and the fallback when a session selects one outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
+| `planUsage` | `{"enabled": false, "minIntervalMs": 300000}` | show the ChatGPT plan usage in the root's status bar and let a quota failure wait for a used-up window's reset; at most one status read per `minIntervalMs` (floor 60000); see `extensions/SEAMS.md` "Plan usage" |
 | `telemetry` | `{"exportTimeoutMs": 2000}` | the request timeout (500 to 2000 ms) the launcher gives the telemetry extension, so a session's exit flush (about twice it) stays under pi-subagents' 5 s child shutdown bound; see `extensions/SEAMS.md` "Telemetry" |
 
 The agent files name `openai/gpt-6.2-sol` and `openai/gpt-6.2-astra`; the default family still admits `openai/gpt-6.1-terra` so a home installed before the lanes moved to `gpt-6.2-sol` keeps running. If you use another family, replace the agent files

@@ -138,6 +138,15 @@ test("a due automatic resume that never runs is decided again once it is due", a
   assert.deepEqual(reports.at(-1), error, "the dropped resume leaves pi's error for the owner");
 });
 
+test("a resume due further off than a timer holds is re-checked in chunks, never in a busy loop", (t) => {
+  const delays: (number | undefined)[] = [];
+  t.mock.method(globalThis, "setTimeout", ((_fn: () => void, ms?: number) => { delays.push(ms); return { unref() {} }; }) as never);
+  const { terminal } = fakeTerminal();
+  wrapProgramStatus({ terminal } as never, () => ({ ...idle, resumeDueAt: Date.now() + 40 * 86_400_000 }));
+  terminal.setProgramStatus({ state: "error", app: "pi", message: "quota" });
+  assert.deepEqual(delays, [2_147_483_647]);
+});
+
 test("facts are read only for a resting report, and an unreadable fact leaves pi's report untouched", () => {
   const { terminal, reports } = fakeTerminal();
   let reads = 0;

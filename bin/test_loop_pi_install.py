@@ -1185,6 +1185,22 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(f"extensions/{entry}", rels)
         self.assertFalse(any(rel.startswith("extensions/loop-status/") and "test" in rel.rsplit("/", 1)[1] for rel in rels))
 
+    def test_plan_usage_is_root_only_and_off_by_default(self):
+        entry = "plan-usage/index.ts"
+        self.assertIn(entry, m.ROOT_EXTENSIONS)
+        self.assertNotIn(entry, m.LANE_EXTENSIONS)
+        prefix = fake_prefix(self.tmp)
+        self.assertEqual(m.missing_extensions(prefix).count(entry), 1)
+        manifest = {"label": "x", "missing_extensions": []}
+        root = m.launcher_text(prefix, self.tmp / "h", "/usr/bin/node", manifest, "loop-pi", "loop-pi-install")
+        self.assertIn(f"--extension '{prefix}/extensions/{entry}'", root)
+        rels = {rel for rel, _ in m.source_files()}
+        # usage.ts is also read by loop-continuation.
+        self.assertTrue({f"extensions/{entry}", "extensions/plan-usage/usage.ts"} <= rels)
+        self.assertFalse(any(rel.startswith("extensions/plan-usage/") and "test" in rel.rsplit("/", 1)[1] for rel in rels))
+        settings = json.loads((m.SRC / "home/settings.json").read_text())
+        self.assertNotIn("planUsage", settings["loopPi"])
+
     def test_two_builds_render_byte_identical_agent_files(self):
         # A pinned or resumed lane launch checks the agent's definition digest (file bytes and the
         # extensions list included). A reinstall must not change it, or every earlier lane becomes
