@@ -17,7 +17,10 @@
     "pi-subagents": "0.90.0"
   },
   "overrides": {
-    "cross-spawn": "7.1.2"
+    "cross-spawn": "7.1.2",
+    "@earendil-works/pi-coding-agent": {
+      "minimatch": "11.0.9"
+    }
   },
   "devDependencies": {
     "@types/node": "26.6.11",
