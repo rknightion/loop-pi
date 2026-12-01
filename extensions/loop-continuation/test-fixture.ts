@@ -131,7 +131,7 @@ export interface FakePi {
 }
 
 /** Load index.ts against a fake ExtensionAPI with `PI_CODING_AGENT_DIR` and `LOOP_PI_RUN_DIR` set. */
-export async function fakePi(opts: { agentDir: string; cwd: string; runDir?: string | null; sessionId?: string }): Promise<FakePi> {
+export async function fakePi(opts: { agentDir: string; cwd: string; runDir?: string | null; sessionId?: string; deps?: unknown }): Promise<FakePi> {
   const previous = { home: process.env.PI_CODING_AGENT_DIR, run: process.env.LOOP_PI_RUN_DIR };
   process.env.PI_CODING_AGENT_DIR = opts.agentDir;
   if (opts.runDir) process.env.LOOP_PI_RUN_DIR = opts.runDir;
@@ -154,7 +154,7 @@ export async function fakePi(opts: { agentDir: string; cwd: string; runDir?: str
     sendMessage: (message: any, options: any) => sent.push({ message, options }),
   };
   const module = await import("./index.ts");
-  module.default(api as never);
+  (module.default as (api: never, deps?: never) => void)(api as never, opts.deps as never);
   const sessionId = opts.sessionId ?? "sess-1";
   const ctx = (branch: unknown[] = []) => ({
     cwd: opts.cwd,

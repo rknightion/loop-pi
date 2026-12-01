@@ -365,6 +365,8 @@ export default function (pi: ExtensionAPI): void {
   // line needs). The nested count and the heartbeat age then stay current while the root waits idle.
   // `refresh` coalesces bursts and `render` skips an unchanged line.
   pi.events.on("subagent:jobs-changed", () => refresh());
+  // A plan window reset wait is scheduled after agent_settled, once the usage was read.
+  pi.events.on("loop-continuation:resume-changed", () => refresh());
   pi.events.on("subagent:async-complete", (data) => {
     const d = data as { runId?: unknown; id?: unknown } | null;
     const id = typeof d?.runId === "string" ? d.runId : typeof d?.id === "string" ? d.id : undefined;

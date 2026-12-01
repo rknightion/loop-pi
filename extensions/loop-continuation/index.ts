@@ -10,6 +10,7 @@
 
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   AgentBeforeSettleEvent,
@@ -60,17 +61,26 @@ import { CONTEXT_OVERFLOW_CLASS, incidentStamp, runOnIncident, writeIncident, wr
 import { loopStateBinary, readDigest, stateLogPath } from "./close-out.ts";
 import { freezeStanding, STANDING_REJECTED_CLASS } from "./standing.ts";
 import { lastAssistantText } from "./stop-controls.ts";
+import { planUsageConfig, type PlanUsageDeps, readPlanUsage } from "../plan-usage/usage.ts";
 import {
   classifyRootStop,
   judgementText,
   lastAssistantMessage,
+  MAX_TIMER_MS,
+  planWindowState,
+  type PlanWindowState,
+  QUOTA_STOP_HINT,
   RECOVERY_LOG,
   RECOVERY_STOPPED_CLASS,
+  RESET_MARGIN_MS,
+  RESET_WAIT_DETAIL,
   RESUME_CUSTOM_TYPE,
   resumeDelayMs,
   resumesInWindow,
   resumeText,
   resumeTimesFromBranch,
+  type RootRecoveryConfig,
+  type RootRecoveryDecision,
   rootRecoveryConfig,
   type SettleEvidence,
 } from "./root-recovery.ts";
@@ -97,7 +107,7 @@ function appendEvent(agentDir: string, log: string, event: Record<string, unknow
   });
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps, "fetch" | "readFile">> = {}) {
   let state: ContinuationState = INITIAL_STATE;
   let pushDetected = false;
   let sessionId = "";
@@ -126,8 +136,11 @@ export default function (pi: ExtensionAPI) {
   let resumeDueAt: number | null = null;
   let resumeTimer: ReturnType<typeof setTimeout> | null = null;
   let resumeCause: { cause: string; detail: string } | null = null;
-  /** Bumped by every cancel, so a resume whose judgement append raced a cancel is not sent. */
+  /** When the pending resume became a proved plan window reset wait (epoch ms); null for an ordinary backoff. */
+  let resetWaitSince: number | null = null;
+  /** Bumped by every cancel and every new run, so a judgement append or usage read that raced one does nothing. */
   let resumeEpoch = 0;
+  let usageRead: AbortController | null = null;
   /** The failed message a stop incident was written for, so one failure writes one incident. */
   let stoppedFor: string | null = null;
   /** When each automatic resume was sent (epoch ms), for the rolling-window cap. */
@@ -286,10 +299,41 @@ export default function (pi: ExtensionAPI) {
 
   /** Forget a pending resume entirely: healthy progress, the owner's own input, or a hard stop. */
   function cancelResume() {
-    resumeEpoch++;
+    supersedePending();
     clearResumeTimer();
     resumeDueAt = null;
     resumeCause = null;
+    resetWaitSince = null;
+  }
+
+  /** Make any judgement append or usage read still in flight do nothing. */
+  function supersedePending() {
+    resumeEpoch++;
+    usageRead?.abort();
+    usageRead = null;
+  }
+
+  /** Forget a reset wait's due time, keeping nothing pending; an ordinary pending backoff is untouched. */
+  function dropResetWait() {
+    if (resetWaitSince === null) return;
+    resetWaitSince = null;
+    resumeDueAt = null;
+  }
+
+  /** What the plan usage proves now; null when a cancel or a new run took over during the read. */
+  async function readPlanWindows(): Promise<PlanWindowState | null> {
+    const epoch = resumeEpoch;
+    const controller = new AbortController();
+    usageRead = controller;
+    const reading = await readPlanUsage({
+      fetch: usageDeps.fetch ?? ((url, init) => globalThis.fetch(url, init)),
+      readFile: usageDeps.readFile ?? ((path) => readFile(path, "utf8")),
+      now: Date.now,
+      signal: controller.signal,
+    });
+    if (epoch !== resumeEpoch) return null;
+    usageRead = null;
+    return planWindowState(reading, Date.now());
   }
 
   function recoverySettings(): unknown {
@@ -328,7 +372,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   /** A stop-class failure: one root incident and one judgement per failed message, then wait for the owner. */
-  function recordRecoveryStop(ctx: ExtensionContext, failed: { timestamp?: unknown; errorMessage?: unknown } | null, cause: string, detail: string) {
+  function recordRecoveryStop(ctx: ExtensionContext, failed: { timestamp?: unknown; errorMessage?: unknown } | null, cause: string, detail: string, hint?: string) {
     cancelResume();
     const key = JSON.stringify([failed?.timestamp ?? null, failed?.errorMessage ?? null, cause]);
     if (stoppedFor === key) return;
@@ -348,29 +392,44 @@ export default function (pi: ExtensionAPI) {
     } catch {
       // Incident bookkeeping must never trap the session.
     }
-    notify(ctx, `loop-continuation: not resuming automatically after ${cause} (${detail}); the owner must act`, "error");
+    notify(ctx, `loop-continuation: not resuming automatically after ${cause} (${detail}); the owner must act${hint ? `; ${hint}` : ""}`, "error");
     void recordJudgement(ctx, judgementText("stop", resumeAttempt, cause, detail));
   }
 
-  /** Arm (or re-arm, keeping its due time) the resume timer for the next attempt. */
-  function scheduleResume(ctx: ExtensionContext, cause: string, detail: string, config: ReturnType<typeof rootRecoveryConfig>) {
+  /** Arm (or re-arm, keeping its due time) the resume timer for the next attempt. `resetDue`: a proved reset wait until then. */
+  function scheduleResume(ctx: ExtensionContext, cause: string, detail: string, config: RootRecoveryConfig, resetDue?: number) {
     const delay = resumeDelayMs(resumeAttempt + 1, config);
-    if (resumeDueAt === null) notify(ctx, `loop-continuation: automatic resume ${resumeAttempt + 1} in ${Math.round(delay / 1000)} s (${cause}: ${detail}); any input of yours cancels it`, "info");
+    if (resetDue !== undefined) {
+      if (resumeDueAt !== resetDue || resetWaitSince === null) {
+        notify(ctx, `loop-continuation: automatic resume ${resumeAttempt + 1} in ${Math.round((resetDue - Date.now()) / 1000)} s, at ${new Date(resetDue).toISOString()} (${cause}: ${detail}); any input of yours cancels it`, "info");
+      }
+      resumeDueAt = resetDue;
+      resetWaitSince ??= Date.now();
+    } else if (resumeDueAt === null) {
+      notify(ctx, `loop-continuation: automatic resume ${resumeAttempt + 1} in ${Math.round(delay / 1000)} s (${cause}: ${detail}); any input of yours cancels it`, "info");
+    }
     resumeDueAt ??= Date.now() + delay;
     resumeCause = { cause, detail };
+    armResumeTimer(ctx, delay, config);
+    pi.events.emit("loop-continuation:resume-changed", {});
+  }
+
+  /** Fire at `resumeDueAt`, in chunks no longer than a timer holds. */
+  function armResumeTimer(ctx: ExtensionContext, delay: number, config: RootRecoveryConfig) {
     clearResumeTimer();
+    const left = Math.max(0, (resumeDueAt ?? 0) - Date.now());
     resumeTimer = setTimeout(() => {
       resumeTimer = null;
-      void fireResume(ctx, delay);
-    }, Math.max(0, resumeDueAt - Date.now()));
+      if (left > MAX_TIMER_MS) armResumeTimer(ctx, delay, config);
+      else void fireResume(ctx, delay, config);
+    }, Math.min(left, MAX_TIMER_MS));
     resumeTimer.unref?.();
   }
 
   /** The backoff elapsed: resume only an armed, idle root that is still stopped on a failed request or harness abort. */
-  async function fireResume(ctx: ExtensionContext, delay: number) {
+  async function fireResume(ctx: ExtensionContext, backoff: number, config: RootRecoveryConfig) {
     const cause = resumeCause;
-    resumeDueAt = null;
-    resumeCause = null;
+    const waitSince = resetWaitSince;
     const stillStopped = (): boolean => {
       try {
         if (!resumeArmed() || !ctx.isIdle()) return false; // A running turn decides again when it settles.
@@ -381,13 +440,24 @@ export default function (pi: ExtensionAPI) {
         return false;
       }
     };
+    // A reset wait reads the gauge again, keeping its due time meanwhile so a run that starts holds it.
+    if (cause && waitSince !== null && stillStopped() && planUsageConfig(recoverySettings()).enabled) {
+      const plan = await readPlanWindows();
+      if (plan === null) return;
+      if (plan.state === "exhausted" && stillStopped()) return scheduleResume(ctx, cause.cause, cause.detail, config, plan.resetAt + RESET_MARGIN_MS);
+    }
+    resumeDueAt = null;
+    resumeCause = null;
+    resetWaitSince = null;
     if (!cause || !stillStopped()) return;
+    const delay = waitSince === null ? backoff : Math.round((Date.now() - waitSince) / 1000) * 1000;
     const epoch = resumeEpoch;
     const attempt = resumeAttempt + 1;
     // Recorded before it is sent, so every resume the root receives is in the state log.
     await recordJudgement(ctx, judgementText("resume", attempt, cause.cause, cause.detail, delay));
     if (epoch !== resumeEpoch || !stillStopped()) return; // The owner or a run took over meanwhile.
-    if (cause.cause === "quota") {
+    // A reset wait is proof-based: it neither spends nor renews the quota attempts.
+    if (cause.cause === "quota" && waitSince === null) {
       if (quotaResumeAttempts >= QUOTA_RETRY_LIMIT) return;
       // Persist before sending: reload and incidental extension wakes cannot renew the budget.
       quotaResumeAttempts++;
@@ -420,12 +490,38 @@ export default function (pi: ExtensionAPI) {
     } catch {
       return;
     }
-    const decision = boundedQuotaRecovery(classifyRootStop(last, evidence), quotaResumeAttempts);
-    if (decision.action === "none") {
-      if (decision.why === "operator-cancelled") cancelResume();
+    const stopped = classifyRootStop(last, evidence);
+    if (stopped.action === "none") {
+      if (stopped.why === "operator-cancelled") cancelResume();
       return;
     }
-    if (decision.action === "stop") return recordRecoveryStop(ctx, last, decision.cause, decision.detail);
+    const settings = recoverySettings();
+    if (stopped.action === "stop" && stopped.cause === "quota" && rootRecoveryConfig(settings).enabled && planUsageConfig(settings).enabled) {
+      void decideQuota(ctx, last, stopped).catch(() => {}); // Recovery bookkeeping must never trap the session.
+      return;
+    }
+    dropResetWait();
+    applyRecovery(ctx, last, boundedQuotaRecovery(stopped, quotaResumeAttempts));
+  }
+
+  /** A quota failure with plan usage enabled: wait for a proved window reset, else the bounded attempts as ever. */
+  async function decideQuota(ctx: ExtensionContext, last: ReturnType<typeof lastAssistantMessage>, stopped: RootRecoveryDecision & { action: "stop" }) {
+    supersedePending();
+    clearResumeTimer();
+    const plan = await readPlanWindows();
+    if (plan === null) return;
+    if (state.armed && state.launch && reportCounts(state.launch, ctx.cwd)) return cancelResume();
+    const wait = { action: "resume", cause: "quota", detail: `${stopped.detail} ${RESET_WAIT_DETAIL}` } as const;
+    if (plan.state === "exhausted") return applyRecovery(ctx, last, wait, plan.resetAt + RESET_MARGIN_MS);
+    if (plan.state === "headroom") dropResetWait();
+    // No reading: a wait an earlier reading proved still stands.
+    if (resetWaitSince !== null) return applyRecovery(ctx, last, wait);
+    applyRecovery(ctx, last, boundedQuotaRecovery(stopped, quotaResumeAttempts), undefined, QUOTA_STOP_HINT);
+  }
+
+  function applyRecovery(ctx: ExtensionContext, last: ReturnType<typeof lastAssistantMessage>, decision: RootRecoveryDecision, resetDue?: number, stopHint?: string) {
+    if (decision.action === "none") return;
+    if (decision.action === "stop") return recordRecoveryStop(ctx, last, decision.cause, decision.detail, stopHint);
     const config = rootRecoveryConfig(recoverySettings());
     if (!config.enabled) return;
     // Only sent resumes fill the window; re-arming a pending one is not a new resume.
@@ -434,7 +530,7 @@ export default function (pi: ExtensionAPI) {
       return recordRecoveryStop(ctx, last, "resume-cap",
         `${recent} automatic resumes in ${Math.round(config.windowMs / 60_000)} min; last ${decision.cause} ${decision.detail}`);
     }
-    scheduleResume(ctx, decision.cause, decision.detail, config);
+    scheduleResume(ctx, decision.cause, decision.detail, config, resetDue);
   }
 
   async function runCloseout(lines: string[], pending: unknown[]) {
@@ -715,6 +811,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_start", () => {
     // A run is starting: hold the resume timer, keeping its due time, until this run settles.
+    supersedePending();
     clearResumeTimer();
   });
 

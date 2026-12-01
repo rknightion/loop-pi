@@ -49,6 +49,8 @@ export function waitingNote(facts: LoopFacts): string | null {
 export const OWNER_NEEDED_MESSAGE = "Loop stopped: waiting for the owner";
 /** How long after a due automatic resume the root's report is decided again; a resume due longer ago than this is stale. */
 export const RESUME_RECHECK_GRACE_MS = 5_000;
+/** A longer delay makes setTimeout fire at once; a further-off resume is re-checked at this bound. */
+const MAX_TIMER_MS = 2_147_483_647;
 /** How long a rebuild that would leave `working` waits for pi's own report first (pi-subagents batches wakes for up to 1 s). */
 export const REBUILD_HOLD_MS = 3_000;
 
@@ -174,7 +176,7 @@ export class ProgramStatusWrapper {
       this.recheckTimer = setTimeout(() => {
         this.recheckTimer = null;
         this.recheck();
-      }, Math.max(0, due - Date.now()) + RESUME_RECHECK_GRACE_MS);
+      }, Math.min(Math.max(0, due - Date.now()) + RESUME_RECHECK_GRACE_MS, MAX_TIMER_MS));
       this.recheckTimer.unref?.();
     }
   }
