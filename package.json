@@ -16,6 +16,9 @@
     "@grafana/agento11y-pi": "0.28.0",
     "pi-subagents": "0.90.0"
   },
+  "overrides": {
+    "cross-spawn": "7.1.2"
+  },
   "devDependencies": {
     "@types/node": "26.6.11",
     "typescript": "7.0.2"
