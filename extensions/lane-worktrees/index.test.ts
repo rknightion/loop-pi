@@ -199,6 +199,80 @@ test("fresh lane base preflight refreshes tracking refs, fetches exact commits, 
   }
 });
 
+for (const route of ["worktree flag", "explicit retained cwd"] as const) {
+  for (const sameBase of [true, false]) {
+    test(`retained pin via ${route}: ${sameBase ? "matches the recorded base" : "refuses a different base"}`, async () => {
+      const s = setup();
+      try {
+        mkdirSync(join(s.repo, "sub"));
+        writeFileSync(join(s.repo, "sub", "seed"), "seed");
+        git(s.repo, "add", "sub/seed");
+        git(s.repo, "commit", "-qm", "base with subdirectory");
+        const pin = git(s.repo, "rev-parse", "HEAD");
+        const task = brief("L1", "T1");
+        const first = await s.launch(task, { worktree: true, baseRef: pin });
+        assert.equal(first.result, undefined);
+        await s.end(first.id, { runId: "run-1" });
+        const path = s.path("L1");
+        const cwd = join(path, "sub");
+        git(path, "commit", "-qm", "lane checkpoint", "--allow-empty");
+        const checkpoint = git(path, "rev-parse", "HEAD");
+        assert.notEqual(checkpoint, pin);
+        const launch = route === "worktree flag" ? { cwd: join(s.repo, "sub"), worktree: true } : { cwd };
+        const ref = sameBase ? pin : checkpoint;
+        const options = route === "worktree flag" ? { options: { baseRef: ref } } : { baseRef: ref };
+        const again = await s.launch(task, { ...launch, ...options });
+        if (sameBase) {
+          assert.equal(again.result, undefined);
+          assert.equal(again.input.baseRef, undefined, "do not forward a full ID to native pi-subagents");
+          assert.equal((again.input.options as Record<string, unknown> | undefined)?.baseRef, undefined, "consume a pin from options too");
+          assert.equal(again.input.worktree, false);
+          assert.equal(again.input.cwd, cwd);
+          await s.end(again.id, { runId: "run-2" });
+          const recorded = s.entries.at(-1)!.data.trees[0];
+          assert.equal(recorded.base, pin, "compare against the allocation base, not the lane's current HEAD");
+          assert.equal(recorded.runCwds["run-2"], "sub");
+        } else {
+          assert.equal(again.result?.block, true, "the current lane HEAD is not its allocation base");
+          assert.match(again.result.reason, /does not match.*recorded base/);
+          assert.deepEqual(again.input, { agent: "worker", task, ...launch, ...options });
+        }
+        assert.deepEqual(branches(s.repo), [s.branch("L1")], "reuse or refusal must not allocate another branch");
+        assert.equal(git(path, "rev-parse", "HEAD"), checkpoint, "no reset or rebase");
+      } finally {
+        s.restore();
+      }
+    });
+  }
+}
+
+test("retained pin does not hide conflicting base fields or malformed options, and leaves named refs alone", async () => {
+  const s = setup();
+  try {
+    const task = brief("L1", "T1");
+    const pin = git(s.repo, "rev-parse", "HEAD");
+    const first = await s.launch(task, { worktree: true, baseRef: pin });
+    assert.equal(first.result, undefined);
+    await s.end(first.id, { runId: "run-1" });
+    for (const extra of [{ worktree: true }, { cwd: s.path("L1") }]) {
+      const conflict = { ...extra, baseRef: "HEAD", options: { baseRef: pin } };
+      const refused = await s.launch(task, conflict);
+      assert.equal(refused.result?.block, true);
+      assert.match(refused.result.reason, /baseRef.*different values/);
+      assert.deepEqual(refused.input, { agent: "worker", task, ...conflict });
+      const malformed = { ...extra, baseRef: pin, options: [] };
+      const untouched = await s.launch(task, malformed);
+      assert.deepEqual(untouched.input, { agent: "worker", task, ...malformed });
+      const named = await s.launch(task, { ...extra, options: { baseRef: "HEAD" } });
+      assert.equal(named.result, undefined);
+      assert.deepEqual(named.input.options, { baseRef: "HEAD" });
+      await s.end(named.id, { isError: true });
+    }
+  } finally {
+    s.restore();
+  }
+});
+
 test("a launch that is blocked after the rewrite gets its new worktree and branch removed", async () => {
   const s = setup();
   try {

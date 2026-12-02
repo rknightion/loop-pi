@@ -1203,6 +1203,9 @@ source sends a `loop-*` custom message type the set does not name.
   other named refs resolve locally; use an explicit origin branch or full ID for a remote base.
   A failed fetch or unresolved base refuses before allocating a worktree or branch, with no
   fallback to stale tracking refs. Existing retained allocations and resumes keep their base.
+  A launch reusing a verified retained allocation consumes a full commit ID only if it matches
+  the recorded base, including when the launch names a cwd inside that allocation. A different
+  full ID is refused, not treated as a request to rebase.
   In the child, `loop-wait/lane.ts` registers a status advisory at the completed settle boundary.
   A parsed return with a missing or unknown status gets one continuation asking for a restatement
   per lane session. The advisory does not rewrite the report, enforce `followups` or retry again.

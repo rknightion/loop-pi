@@ -122,9 +122,26 @@ function git(cwd: string, args: string[], options: Pick<ExecFileOptions, "timeou
   });
 }
 
+function fullCommitId(ref: unknown): string | undefined {
+  return typeof ref === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref) ? ref.toLowerCase() : undefined;
+}
+
+/** Native pi-subagents accepts only named refs. Consume a pin only against a verified allocation. */
+function consumeRetainedPin(input: Record<string, unknown>, ref: unknown, tree: Tree): string | undefined {
+  const pin = fullCommitId(ref);
+  if (!pin) return;
+  const nested = (input.options as Record<string, unknown> | undefined)?.baseRef;
+  if (input.baseRef !== undefined && nested !== undefined && input.baseRef !== nested) {
+    return "`baseRef` is given at the top level and in options with different values; give it once.";
+  }
+  if (pin !== tree.base) return "the requested commit does not match this allocation's recorded base; use a new lane for a different base.";
+  deleteSubagentField(input, "baseRef");
+}
+
 /** Resolve a retained allocation base without moving a local branch or relying on FETCH_HEAD. */
 async function allocationBase(repo: string, ref: unknown, signal: AbortSignal | undefined): Promise<{ commit: string; pinned: boolean } | { reason: string }> {
-  const pinned = typeof ref === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref);
+  const pin = fullCommitId(ref);
+  const pinned = pin !== undefined;
   if (typeof ref !== "string" || (!pinned && (await git(repo, ["check-ref-format", "--allow-onelevel", ref])).code !== 0)) {
     return { reason: "baseRef must be HEAD, a named Git ref or a full commit ID, not a revision expression." };
   }
@@ -133,7 +150,7 @@ async function allocationBase(repo: string, ref: unknown, signal: AbortSignal | 
   if (tracking && (branch === "HEAD" || (await git(repo, ["symbolic-ref", "--quiet", tracking])).code === 0)) {
     return { reason: `base '${ref}' is a remote alias; choose an explicit origin branch.` };
   }
-  const revision = pinned ? ref.toLowerCase() : tracking ?? ref;
+  const revision = pin ?? tracking ?? ref;
   const resolveCommit = async () => {
     const result = await git(repo, ["rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`]);
     const sha = result.stdout.trim();
@@ -229,7 +246,7 @@ export default function (pi: ExtensionAPI) {
 
   /** A fresh launch into a tree already retained for the lane: the single-flight, ownership and
    *  confinement checks of an allocation or resume, then the package's own worktree is suppressed. */
-  async function bindRetainedCwd(callId: string, input: Record<string, unknown>, tree: Tree, requested: string) {
+  async function bindRetainedCwd(callId: string, input: Record<string, unknown>, tree: Tree, requested: string, baseRef: unknown) {
     const lane = tree.lane;
     const refuse = (why: string) => ({ block: true as const, reason: `lane-worktrees: ${why}` });
     if (allocating.has(lane) || releasing.has(lane) || isLive(tree) || tree.release) return refuse("a lane allocation or run is already live; use disjoint lane ownership.");
@@ -242,6 +259,8 @@ export default function (pi: ExtensionAPI) {
       if (releasing.has(lane) || tree.release || !trees.has(lane) || [...pending.values()].some((p) => p.lane === lane) || tree.runs.some((id) => runLive(tree, id))) {
         return refuse("the allocation became live or was released during verification.");
       }
+      const pinRefusal = consumeRetainedPin(input, baseRef, tree);
+      if (pinRefusal) return refuse(pinRefusal);
       deleteSubagentField(input, "isolation");
       deleteSubagentField(input, "worktree");
       deleteSubagentField(input, "cwd");
@@ -845,7 +864,7 @@ export default function (pi: ExtensionAPI) {
       const tree = conflicting ? undefined : retainedTreeContaining(fields.cwd, ctx.cwd, governed.lane, governed.task);
       if (tree) {
         patchCalls.set(event.toolCallId, { lane: governed.lane, task: governed.task });
-        return await bindRetainedCwd(event.toolCallId, input, tree, resolve(ctx.cwd, fields.cwd as string));
+        return await bindRetainedCwd(event.toolCallId, input, tree, resolve(ctx.cwd, fields.cwd as string), fields.baseRef);
       }
       const retained = !conflicting && parseLaneBrief(input.task) !== null && (fields.isolation === "worktree" || fields.worktree === true);
       if (!retained) return { block: true, reason: unretainedLaneReason(input.agent, governed.lane) };
@@ -940,6 +959,10 @@ export default function (pi: ExtensionAPI) {
       const nested = relative(path, cwd);
       if (!await verifyAllocation(allocationTree!.identity, dir, path, repo, branch, git)) throw new Error("allocation changed before launch binding");
       if (!verifyRunCwd(path, nested)) throw new Error("candidate cwd is missing, linked or invalid");
+      if (previous) {
+        const pinRefusal = consumeRetainedPin(input, fields.baseRef, previous);
+        if (pinRefusal) return { block: true, reason: `lane-worktrees: ${pinRefusal}` };
+      }
       if (lastSeq === null) lastSeq = landParkEvents(readLog(), 0).maxSeq;
       deleteSubagentField(input, "isolation");
       deleteSubagentField(input, "worktree");
