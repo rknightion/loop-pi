@@ -19,6 +19,7 @@ import { MODEL_TIME_NOTICE_TYPE, NOTICE_GATE_START, WAKE_CUSTOM_TYPES, formatMod
 import { formatStatus } from "./status.ts";
 import { captureTui, wrapProgramStatus, type LoopFacts, type ProgramStatusWrapper } from "./program-status.ts";
 import { installObservability } from "./observability.ts";
+import { installLaneLedger } from "./lane-ledger.ts";
 
 export const STATUS_KEY = "loop-status";
 const TAIL_BYTES = 64 * 1024;
@@ -55,6 +56,7 @@ export function lastHeartbeatMs(path: string): number | null {
 
 export default function (pi: ExtensionAPI): void {
   installObservability(pi);
+  installLaneLedger(pi);
   let ctx: Ctx | null = null;
   let sessionKey: string | null = null;
   const liveRuns = new Set<string>();

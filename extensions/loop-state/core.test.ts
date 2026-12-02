@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deriveLogPath, parseBrief, parseLaneReturn, returnEvent, runIdFromText } from "./core.ts";
+import { deriveLogPath, failedRunBlock, parseBrief, parseLaneReturn, returnEvent, runIdFromText } from "./core.ts";
 
 test("parseBrief reads the header line and an optional Deadline line", () => {
   const brief = parseBrief("\nLane: L3 · Task: T-42.01 · Tier: guarded\nObjective: x\nDeadline: 2026-10-03T12:00:00Z\n");
@@ -88,6 +88,12 @@ test("returnEvent uses the block when present and drops fields that do not fit",
   });
   const bad = returnEvent("L1", "r1", { status: "great", exit: "zero", coderabbit: { ran: 1 }, questions: [1] });
   assert.deepEqual(bad, { ev: "return", lane: "L1", run: "r1", status: "failed" });
+});
+
+test("a v3 candidate stays distinct from complete and failed in the return event", () => {
+  const parsed = parseLaneReturn('```lane-return\n{"v":3,"status":"candidate","exit":null,"followups":[]}\n```');
+  assert.deepEqual(returnEvent("L1", "r1", parsed), { ev: "return", lane: "L1", run: "r1", status: "candidate", exit: null });
+  assert.equal(returnEvent("L1", "r1", failedRunBlock(parsed)).status, "failed", "a failed native run cannot claim that its change is ready");
 });
 
 test("returnEvent ignores a retired coderabbit field, so an older lane's block still records", () => {

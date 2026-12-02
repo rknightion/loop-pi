@@ -1193,11 +1193,26 @@ source sends a `loop-*` custom message type the set does not name.
   `{v, session, class: loop-root-context-overflow, at, home, cwd, live_runs, detail}`, once per
   overflow episode while a lane is live. `loopPi.onIncident` (argv list, `{file}` replaced) runs
   detached for root incidents; failures are ignored.
-- **Lane worktrees** (`lane-worktrees/`, root only): named single-agent `subagent` launches requesting
+- **Lane worktrees** (`lane-worktrees/`): in the root, named single-agent `subagent` launches requesting
   `isolation: "worktree"` or `worktree: true` with `Landing: returns candidate`, `pushes branch` or
   `lands-after-green` use root-owned retention. Allocation binds the retained cwd and explicitly
-  sets `worktree: false` to suppress native package allocation. Complete, partial and blocked
-  checkpoint returns do not release the tree; same-protocol resume uses the existing run/context
+  sets `worktree: false` to suppress native package allocation. Before a fresh retained allocation,
+  `baseRef: origin/<branch>` (or `refs/remotes/origin/<branch>`) fetches that branch and pins the
+  resulting commit. A full commit ID is resolved locally or fetched by ID from `origin`, then
+  removed from the native tool input because pi-subagents accepts only named refs. `HEAD` and
+  other named refs resolve locally; use an explicit origin branch or full ID for a remote base.
+  A failed fetch or unresolved base refuses before allocating a worktree or branch, with no
+  fallback to stale tracking refs. Existing retained allocations and resumes keep their base.
+  A launch reusing a verified retained allocation consumes a full commit ID only if it matches
+  the recorded base, including when the launch names a cwd inside that allocation. A different
+  full ID is refused, not treated as a request to rebase.
+  In the child, `loop-wait/lane.ts` registers a status advisory at the completed settle boundary.
+  A parsed return with a missing or unknown status gets one continuation asking for a restatement
+  per lane session. The advisory does not rewrite the report, enforce `followups` or retry again.
+  Missing or unparseable blocks still use the existing root recovery. Valid statuses are
+  `complete`, `candidate` (proof owed), `partial` (list unfinished work), `blocked` and `failed`.
+  The return journal keeps `candidate` distinct and does not re-admit it for implementation.
+  Checkpoint returns do not release the tree; same-protocol resume uses the existing run/context
   in that cwd. State records each run's relative cwd; resume (including after reload) requires a
   unique run match, the original allocation and a directory-only, symlink-free walk of that cwd
   inside the worktree. Missing cwd evidence or an ambiguous prefix refuses resume.
@@ -1520,6 +1535,38 @@ provider's business; nothing here checks it.
   dir exists and cleared at `session_shutdown`.
 - pi prices `priority` at its Fast multiplier but has none for `ultrafast`, so pi's own session cost
   understates Ultrafast requests. The provider's response tier is what was served.
+
+## Run lane ledger
+
+For a pi root with `LOOP_PI_RUN_DIR`, loop-status is the sole writer of two atomically replaced
+files in that existing run folder:
+
+- `lanes.json`: `{at, target, live: [{lane, kind, issue, started}]}`. `at` is the snapshot time;
+  `target` is `{min, max}` or null. `live` counts the root's own queued and running native lanes,
+  not grandchildren. When a successful launch has a governed brief, use its lane and issue tokens;
+  otherwise use the native run id and null issue. `kind` is the roster role or `subagent`.
+- `lane-history.json`: `[{lane, kind, issue, status, started, ended}]`, up to the last 200 ends,
+  oldest first. `status` is the native terminal state, not a landing judgement. Times in both
+  files are UTC ISO strings. The two files are not one transaction. Neither contains free text,
+  paths, or output. The saved native run index restores live rows on reopen.
+
+The coordinator owns the separate input `lane-control.json`, atomically replaced with
+`{target: {min, max} | null, kick?: integer}`. The bounds are non-negative safe integers, with
+`min <= max`. Missing or invalid input disables automatic refill. No slot cap is enforced.
+`kick` is a strictly increasing positive safe integer, for example epoch milliseconds. A fresh
+observed kick requests a queue check even without a deficit; keep the target when issuing a kick.
+Only the latest request in the file matters. There is no free-text input.
+
+The root checks the control file and native state in-session (two-second poll). Once the root
+has received a prompt, it can send an idle `loop-lane-refill` turn below the minimum, at most
+once per five minutes. A fresh kick uses the same delivery path, bypasses the automatic cooldown
+once, and is acknowledged in the session only when sent. The prompt honours the root's queue and
+authority rules; it never asks for additional lanes at or above the minimum. Busy roots defer
+delivery and recheck the conditions when idle. Either path requires a clean final assistant stop
+on the active branch, not a failed, truncated, or `PAUSED:` reply. A closed run or a pending
+continuation resume also blocks both paths. An operator abort suspends delivery until the owner
+prompts again and the root settles cleanly. The refill notice is marked as harness-origin in the
+model request. Orca mail remains the fallback when the hook is unavailable.
 
 ## Loop status line
 

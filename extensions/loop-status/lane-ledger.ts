@@ -1,0 +1,335 @@
+// Run lane ledger (SEAMS.md). Observe native metadata only; never reconcile native runs here.
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { finalMarker } from "../loop-continuation/report-status.ts";
+import { lastAssistantText } from "../loop-continuation/stop-controls.ts";
+import { subagentFields } from "../loop-guard/subagent-view.ts";
+import { parseBrief } from "../loop-state/core.ts";
+import { activeOwnRunRecords, asyncRunsDir, ownRunRecord, type OwnRunRecord } from "./descendants.ts";
+
+const POLL_MS = 2_000;
+const COOLDOWN_MS = 5 * 60_000;
+const HISTORY_LIMIT = 200;
+const LIVE_STATE = "loop-lane-ledger-live";
+const REFILL_STATE = "loop-lane-refill-state";
+const ROLES = new Set(["worker", "reviewer", "composer", "scout", "senior", "senior-escalation", "subagent"]);
+const TERMINAL = new Set(["complete", "failed", "partial", "paused", "stopped", "rejected", "unknown"]);
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const ISSUE = /^(?:[1-9]\d{0,11}|(?:[A-Z][A-Z0-9]{0,15}-|(?:[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100})?#)[1-9]\d{0,11})$/;
+
+type Target = { min: number; max: number };
+type Live = { lane: string; kind: string; issue: string | null; started: string };
+type Ending = Live & { status: string; ended: string };
+type Identity = Pick<Live, "lane" | "issue">;
+
+function object(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function matches(value: unknown, re: RegExp): value is string {
+  return typeof value === "string" && re.test(value);
+}
+
+function counter(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function iso(value: unknown): string | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function role(value: unknown): string {
+  return typeof value === "string" && ROLES.has(value) ? value : "subagent";
+}
+
+function liveRow(value: unknown): Live | null {
+  const { lane, kind, issue, started } = object(value);
+  const time = iso(started);
+  if (!matches(lane, ID) || !time) return null;
+  return { lane, kind: role(kind), issue: matches(issue, ISSUE) ? issue : null, started: time };
+}
+
+function identity(input: unknown): Identity | null {
+  const fields = subagentFields(input);
+  const brief = fields.action === undefined ? parseBrief(fields.task) : fields.action === "resume" ? parseBrief(fields.message) : null;
+  return brief && matches(brief.lane, ID) ? { lane: brief.lane, issue: matches(brief.task, ISSUE) ? brief.task : null } : null;
+}
+
+function readJson(path: string, limit: number): unknown {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > limit) return null;
+    const bytes = Buffer.alloc(st.size + 1);
+    const read = readSync(fd, bytes, 0, bytes.length, 0);
+    return read === st.size ? JSON.parse(bytes.toString("utf8", 0, read)) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function writeJson(path: string, value: unknown): boolean {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  let created = false;
+  try {
+    const fd = openSync(temporary, "wx", 0o600);
+    created = true;
+    try { writeFileSync(fd, `${JSON.stringify(value)}\n`); }
+    finally { closeSync(fd); }
+    renameSync(temporary, path);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (created) {
+      try { unlinkSync(temporary); } catch { /* Already renamed. */ }
+    }
+  }
+}
+
+function readHistory(path: string): Ending[] {
+  const value = readJson(path, 256 * 1024);
+  if (!Array.isArray(value)) return [];
+  return value.slice(-HISTORY_LIMIT).flatMap((raw: unknown) => {
+    const live = liveRow(raw);
+    const { status, ended } = object(raw);
+    const time = iso(ended);
+    return live && time && typeof status === "string" && TERMINAL.has(status) ? [{ ...live, status, ended: time }] : [];
+  });
+}
+
+function readControl(path: string): { target: Target | null; kick: number } {
+  const control = object(readJson(path, 4096));
+  const { min, max } = object(control.target);
+  const target = counter(min) && counter(max) && min <= max ? { min, max } : null;
+  const kick = counter(control.kick) && (target !== null || control.target === null) ? control.kick : 0;
+  return { target, kick };
+}
+
+function hasCleanReply(ctx: ExtensionContext): boolean {
+  const entry = ctx.sessionManager.getBranch().findLast((e) => e.type === "message" &&
+    (e.message.role === "assistant" || e.message.role === "user"));
+  if (entry?.type !== "message" || entry.message.role !== "assistant" || entry.message.stopReason !== "stop") return false;
+  return finalMarker(lastAssistantText([entry.message])) !== "paused";
+}
+
+export function installLaneLedger(pi: ExtensionAPI): void {
+  const dir = process.env.LOOP_PI_RUN_DIR;
+  if (!dir || process.env.PI_SUBAGENT_CHILD === "1") return;
+  let ctx: ExtensionContext | undefined;
+  let keys: string[] = [];
+  const runs = asyncRunsDir() ?? join(tmpdir(), `pi-subagents-uid-${process.getuid?.() ?? 0}`, "async-subagent-runs");
+  let folder: string;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let history: Ending[] = [];
+  let historyDirty = true;
+  let liveDirty = false;
+  let snapshot = "";
+  let lastKick = 0;
+  let lastRefill = 0;
+  let ready = false;
+  let clean = false;
+  let aborted = false;
+  let waitingForUI = false;
+  const live = new Map<string, Live>();
+  const finished = new Set<string>();
+  const calls = new Map<string, Identity>();
+
+  function persist(type: string, value: unknown): void {
+    try { pi.appendEntry(type, value); } catch { /* Native liveness can still be read. */ }
+  }
+
+  function publish(target: Target | null): boolean {
+    if (historyDirty) historyDirty = !writeJson(join(folder, "lane-history.json"), history);
+    if (!historyDirty && liveDirty) {
+      persist(LIVE_STATE, [...live]);
+      liveDirty = false;
+    }
+    const view = { target, live: [...live.values()].sort((a, b) => a.started.localeCompare(b.started) || a.lane.localeCompare(b.lane)) };
+    const encoded = JSON.stringify(view);
+    if (encoded === snapshot) return !historyDirty;
+    if (!writeJson(join(folder, "lanes.json"), { at: new Date().toISOString(), ...view })) return false;
+    snapshot = encoded;
+    return !historyDirty;
+  }
+
+  function ended(id: string, status: string, at: number | null): void {
+    const lane = live.get(id);
+    if (!lane) return;
+    live.delete(id);
+    finished.add(id);
+    if (finished.size > HISTORY_LIMIT) finished.delete(finished.values().next().value!);
+    liveDirty = true;
+    const time = iso(at) ?? new Date().toISOString();
+    // If the root stopped between the history write and session-state append, do not duplicate
+    // an already published native end when it reopens the saved set.
+    const row = { ...lane, status, ended: time };
+    if (history.some((known) => known.lane === row.lane && known.started === row.started && known.ended === row.ended)) return;
+    history = [...history, row].sort((a, b) => a.ended.localeCompare(b.ended)).slice(-HISTORY_LIMIT);
+    historyDirty = true;
+  }
+
+  function add(id: string, agent: unknown, native: OwnRunRecord | null, owner?: Identity): void {
+    const known = live.get(id);
+    if (known && (!owner || (known.lane === owner.lane && known.issue === owner.issue))) return;
+    live.set(id, {
+      lane: owner?.lane ?? id,
+      kind: known?.kind ?? role(agent ?? native?.agent),
+      issue: owner?.issue ?? null,
+      started: known?.started ?? iso(native?.startedAt) ?? new Date().toISOString(),
+    });
+    liveDirty = true;
+  }
+
+  function reconcile(): void {
+    for (const id of live.keys()) {
+      const run = ownRunRecord(runs, keys, id);
+      if (run?.state && TERMINAL.has(run.state)) ended(id, run.state, run.endedAt);
+    }
+    for (const run of activeOwnRunRecords(runs, keys)) {
+      if (!finished.has(run.id)) add(run.id, run.agent, run);
+    }
+  }
+
+  function continuationBlocksRefill(): boolean {
+    if (existsSync(join(folder, "CLOSEOUT.md"))) return true;
+    let blocked = false;
+    pi.events.emit("loop-continuation:query-launch", { closed: true, reply: (launch: unknown) => {
+      const { closed, resumeDueAt } = object(launch);
+      blocked ||= closed === true || typeof resumeDueAt === "string";
+    } });
+    return blocked;
+  }
+
+  function poll(): void {
+    if (!ctx) return;
+    reconcile();
+    const { target, kick } = readControl(join(folder, "lane-control.json"));
+    if (!publish(target) || !ready || !clean || aborted || waitingForUI || !ctx.isIdle()) return;
+    const now = Date.now();
+    const manual = kick > lastKick;
+    const deficit = target ? Math.max(0, target.min - live.size) : 0;
+    if ((!manual && (deficit === 0 || now - lastRefill < COOLDOWN_MS)) || continuationBlocksRefill()) return;
+    const summary = `Live ${live.size}${target ? `, target ${target.min} to ${target.max}` : ""}.`;
+    const action = deficit > 0
+      ? `Check your queue and start up to ${deficit} eligible lanes to reach the minimum. Follow your queue and authority rules; do not invent or unblock work to meet the target.`
+      : "Check your queue and report its state. No refill is requested.";
+    pi.sendMessage({ customType: "loop-lane-refill", content: `${manual ? "Coordinator requested a queue check. " : ""}${summary} ${action}`, display: true }, { triggerTurn: true });
+    lastRefill = now;
+    if (manual) lastKick = kick;
+    persist(REFILL_STATE, { at: lastRefill, kick: lastKick });
+  }
+
+  function refresh(): void {
+    if (ctx) publish(readControl(join(folder, "lane-control.json")).target);
+  }
+
+  pi.on("session_start", (_event, c) => {
+    ctx = c;
+    keys = [c.sessionManager.getSessionFile(), c.sessionManager.getSessionId()].filter((key): key is string => !!key);
+    folder = resolve(c.cwd, dir);
+    history = readHistory(join(folder, "lane-history.json"));
+    historyDirty = true;
+    liveDirty = false;
+    snapshot = "";
+    live.clear();
+    calls.clear();
+    finished.clear();
+    const entries = c.sessionManager.getEntries();
+    const saved = entries.findLast((entry) => entry.type === "custom" && entry.customType === LIVE_STATE);
+    if (saved?.type === "custom" && Array.isArray(saved.data)) {
+      for (const pair of saved.data) {
+        if (!Array.isArray(pair) || !matches(pair[0], ID) || !ownRunRecord(runs, keys, pair[0])) continue;
+        const row = liveRow(pair[1]);
+        if (row) live.set(pair[0], row);
+      }
+    }
+    const refill = entries.findLast((entry) => entry.type === "custom" && entry.customType === REFILL_STATE);
+    const state = object(refill?.type === "custom" ? refill.data : null);
+    lastRefill = counter(state.at) ? state.at : 0;
+    lastKick = counter(state.kick) ? state.kick : 0;
+    restoreReply(c);
+    aborted = false;
+    waitingForUI = false;
+    reconcile();
+    refresh();
+    clearInterval(timer);
+    if (c.mode === "tui" || c.mode === "rpc") {
+      timer = setInterval(() => {
+        try { poll(); } catch { /* A status poll must not close the root. */ }
+      }, POLL_MS).unref();
+    }
+  });
+  pi.on("session_shutdown", () => {
+    clearInterval(timer);
+    timer = undefined;
+    ctx = undefined;
+  });
+  function restoreReply(c: ExtensionContext): void {
+    ready = c.sessionManager.getBranch().some((entry) => entry.type === "message" && entry.message.role === "user");
+    clean = hasCleanReply(c);
+  }
+
+  pi.on("session_tree", (_event, c) => { restoreReply(c); });
+  pi.on("input", (event) => {
+    if (event.source !== "extension") {
+      ready = true;
+      clean = false;
+      aborted = false;
+    }
+  });
+  pi.on("before_agent_start", () => { clean = false; });
+  pi.on("agent_start", () => { clean = false; });
+  // Refill is not recovery. Withhold both routes unless the final reply positively proves progress,
+  // even when recovery has no timer (hard stop, cap, or a plan usage read still in flight).
+  pi.on("agent_before_settle", (event, c) => { clean = event.outcome === "completed" && hasCleanReply(c); });
+  pi.on("agent_settled", (event) => {
+    if (event.aborted) {
+      clean = false;
+      aborted = true;
+    }
+  });
+  pi.on("ui_prompt_start", () => { waitingForUI = true; });
+  pi.on("ui_prompt_end", () => { waitingForUI = false; });
+
+  // Native start events redact task text. Match only the exact launch call, never a display label,
+  // and do not add a live row for a preflight or blocked invocation.
+  pi.on("tool_call", (event) => {
+    if (!ctx || event.toolName !== "subagent") return;
+    const owner = identity(event.input);
+    if (owner) calls.set(event.toolCallId, owner);
+  });
+  pi.on("tool_execution_end", (event) => { calls.delete(event.toolCallId); });
+  pi.events.on("subagent:async-started", (data) => {
+    const { id, sessionId, agent, toolCallId } = object(data);
+    if (!ctx || !matches(id, ID) || typeof sessionId !== "string" || !keys.includes(sessionId)) return;
+    finished.delete(id);
+    add(id, agent, ownRunRecord(runs, keys, id), typeof toolCallId === "string" ? calls.get(toolCallId) : undefined);
+    refresh();
+  });
+  pi.on("tool_result", (event) => {
+    if (!ctx || event.toolName !== "subagent" || event.isError) return;
+    const details = object(event.details);
+    const id = details.runId ?? details.asyncId;
+    const owner = calls.get(event.toolCallId);
+    if (!matches(id, ID) || !owner || !live.has(id)) return;
+    add(id, null, null, owner);
+    refresh();
+  });
+  pi.events.on("subagent:async-complete", (data) => {
+    const { runId, sessionId, success } = object(data);
+    if (!ctx || !matches(runId, ID) || !live.has(runId) || (typeof sessionId === "string" && !keys.includes(sessionId))) return;
+    const native = ownRunRecord(runs, keys, runId);
+    const state = native?.state;
+    ended(runId, state && TERMINAL.has(state) ? state : success === true ? "complete" : success === false ? "failed" : "unknown", native?.endedAt ?? null);
+    refresh();
+  });
+}

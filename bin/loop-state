@@ -91,7 +91,7 @@ OWNED = "owned"
 LEGACY = "legacy"  # a retired field older logs and roots still carry: any value, never read
 ARTIFACT = "artifact"
 
-STATUS = ("complete", "partial", "blocked", "failed")
+STATUS = ("complete", "candidate", "partial", "blocked", "failed")
 TIER = ("routine", "guarded")
 
 # ev -> (required {field: type}, optional {field: type}); a tuple type is an enum of strings.
@@ -642,7 +642,8 @@ def fold(path):
                 if not t["landed"] or obj.get("landed") is True:
                     t["sha"] = obj.get("sha")
                 t["state"] = "landed" if t["landed"] else "returned"
-                t["dispatched"] = obj.get("status") == "complete"
+                # A candidate needs root proof, not another implementation dispatch.
+                t["dispatched"] = obj.get("status") in ("complete", "candidate")
                 if obj.get("landed") is True:
                     t["landed"] = True
                     t["state"] = "landed"
@@ -704,7 +705,7 @@ def fold(path):
     # Apply only after folding so neither delivery order nor replay can falsely
     # drain the task, and never replace the displayed state of a live successor.
     for t in st["tasks"].values():
-        if t["state"] != "returned" or t["status"] != "complete":
+        if t["state"] != "returned" or t["status"] not in ("complete", "candidate"):
             continue
         for run in sorted(t["overlap_runs"], key=str):
             outcome = st["returns"].get(run)

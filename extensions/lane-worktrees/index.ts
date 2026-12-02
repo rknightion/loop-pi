@@ -16,7 +16,7 @@
 // own status file for the run (`<async dir>/status.json`, `state` other than queued or running) says
 // the run ended. No status file means unknown, and the worktree is kept.
 
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -109,10 +109,10 @@ interface Git {
   stderr: string;
 }
 
-function git(cwd: string, args: string[]): Promise<Git> {
+function git(cwd: string, args: string[], options: Pick<ExecFileOptions, "timeout" | "env" | "signal"> = {}): Promise<Git> {
   return new Promise((done) => {
     try {
-      execFile("git", args, { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      execFile("git", args, { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, ...options }, (error, stdout, stderr) => {
         const code = error ? (typeof error.code === "number" ? error.code : -1) : 0;
         done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? error?.message ?? "") });
       });
@@ -120,6 +120,55 @@ function git(cwd: string, args: string[]): Promise<Git> {
       done({ code: -1, stdout: "", stderr: String(error) });
     }
   });
+}
+
+function fullCommitId(ref: unknown): string | undefined {
+  return typeof ref === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref) ? ref.toLowerCase() : undefined;
+}
+
+/** Native pi-subagents accepts only named refs. Consume a pin only against a verified allocation. */
+function consumeRetainedPin(input: Record<string, unknown>, ref: unknown, tree: Tree): string | undefined {
+  const pin = fullCommitId(ref);
+  if (!pin) return;
+  const nested = (input.options as Record<string, unknown> | undefined)?.baseRef;
+  if (input.baseRef !== undefined && nested !== undefined && input.baseRef !== nested) {
+    return "`baseRef` is given at the top level and in options with different values; give it once.";
+  }
+  if (pin !== tree.base) return "the requested commit does not match this allocation's recorded base; use a new lane for a different base.";
+  deleteSubagentField(input, "baseRef");
+}
+
+/** Resolve a retained allocation base without moving a local branch or relying on FETCH_HEAD. */
+async function allocationBase(repo: string, ref: unknown, signal: AbortSignal | undefined): Promise<{ commit: string; pinned: boolean } | { reason: string }> {
+  const pin = fullCommitId(ref);
+  const pinned = pin !== undefined;
+  if (typeof ref !== "string" || (!pinned && (await git(repo, ["check-ref-format", "--allow-onelevel", ref])).code !== 0)) {
+    return { reason: "baseRef must be HEAD, a named Git ref or a full commit ID, not a revision expression." };
+  }
+  const branch = /^(?:refs\/remotes\/)?origin\/(.+)$/.exec(ref)?.[1];
+  const tracking = branch ? `refs/remotes/origin/${branch}` : undefined;
+  if (tracking && (branch === "HEAD" || (await git(repo, ["symbolic-ref", "--quiet", tracking])).code === 0)) {
+    return { reason: `base '${ref}' is a remote alias; choose an explicit origin branch.` };
+  }
+  const revision = pin ?? tracking ?? ref;
+  const resolveCommit = async () => {
+    const result = await git(repo, ["rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`]);
+    const sha = result.stdout.trim();
+    return result.code === 0 && (!pinned || sha === revision) ? sha : undefined;
+  };
+  const local = tracking ? undefined : await resolveCommit();
+  if (local) return { commit: local, pinned };
+  if (tracking || pinned) {
+    const refspec = tracking ? `+refs/heads/${branch}:${tracking}` : revision;
+    const fetch = await git(repo, ["fetch", "--no-tags", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "--", "origin", refspec], {
+      timeout: 60_000, signal, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    // Raw Git errors can contain remote URLs and transport credentials; do not echo them.
+    if (fetch.code !== 0) return { reason: `base '${ref}' could not be fetched from origin; check the remote and base, then retry.` };
+    const commit = await resolveCommit();
+    if (commit) return { commit, pinned };
+  }
+  return { reason: `base '${ref}' could not be resolved to a commit; fetch the intended base or supply its explicit origin branch or full commit ID.` };
 }
 
 // pi-subagents' terminal run states (`runs/background/async-job-tracker.js`, isTerminalJobStatus);
@@ -197,7 +246,7 @@ export default function (pi: ExtensionAPI) {
 
   /** A fresh launch into a tree already retained for the lane: the single-flight, ownership and
    *  confinement checks of an allocation or resume, then the package's own worktree is suppressed. */
-  async function bindRetainedCwd(callId: string, input: Record<string, unknown>, tree: Tree, requested: string) {
+  async function bindRetainedCwd(callId: string, input: Record<string, unknown>, tree: Tree, requested: string, baseRef: unknown) {
     const lane = tree.lane;
     const refuse = (why: string) => ({ block: true as const, reason: `lane-worktrees: ${why}` });
     if (allocating.has(lane) || releasing.has(lane) || isLive(tree) || tree.release) return refuse("a lane allocation or run is already live; use disjoint lane ownership.");
@@ -210,6 +259,8 @@ export default function (pi: ExtensionAPI) {
       if (releasing.has(lane) || tree.release || !trees.has(lane) || [...pending.values()].some((p) => p.lane === lane) || tree.runs.some((id) => runLive(tree, id))) {
         return refuse("the allocation became live or was released during verification.");
       }
+      const pinRefusal = consumeRetainedPin(input, baseRef, tree);
+      if (pinRefusal) return refuse(pinRefusal);
       deleteSubagentField(input, "isolation");
       deleteSubagentField(input, "worktree");
       deleteSubagentField(input, "cwd");
@@ -813,7 +864,7 @@ export default function (pi: ExtensionAPI) {
       const tree = conflicting ? undefined : retainedTreeContaining(fields.cwd, ctx.cwd, governed.lane, governed.task);
       if (tree) {
         patchCalls.set(event.toolCallId, { lane: governed.lane, task: governed.task });
-        return await bindRetainedCwd(event.toolCallId, input, tree, resolve(ctx.cwd, fields.cwd as string));
+        return await bindRetainedCwd(event.toolCallId, input, tree, resolve(ctx.cwd, fields.cwd as string), fields.baseRef);
       }
       const retained = !conflicting && parseLaneBrief(input.task) !== null && (fields.isolation === "worktree" || fields.worktree === true);
       if (!retained) return { block: true, reason: unretainedLaneReason(input.agent, governed.lane) };
@@ -865,32 +916,33 @@ export default function (pi: ExtensionAPI) {
     let allocationTree = previous;
     let repo: string | null = null;
     try {
-      const requested = typeof input.cwd === "string" && input.cwd ? (isAbsolute(input.cwd) ? input.cwd : resolve(ctx.cwd, input.cwd)) : ctx.cwd;
+      const requested = typeof fields.cwd === "string" && fields.cwd ? resolve(ctx.cwd, fields.cwd) : ctx.cwd;
       repo = await toplevel(requested);
       if (!repo) return { block: true, reason: `lane-worktrees: ${requested} is not inside a git repository, so the lane worktree cannot be made.` };
       if (previous && real(previous.repo) !== real(repo)) return { block: true, reason: "lane-worktrees: this lane belongs to another repository." };
+      let base: { commit: string; pinned: boolean } | undefined;
+      if (!previous) {
+        const status = await git(repo, ["status", "--porcelain", "--untracked-files=all"]);
+        if (status.code !== 0 || status.stdout.trim()) return { block: true, reason: "lane-worktrees: worktree isolation requires a clean git working tree." };
+        const resolved = await allocationBase(repo, fields.baseRef ?? "HEAD", ctx.signal);
+        if ("reason" in resolved) return { block: true, reason: `lane-worktrees: ${resolved.reason}` };
+        if (ctx.signal?.aborted) return { block: true, reason: "lane-worktrees: launch aborted during base preflight." };
+        base = resolved;
+      }
       const root = prepareParent(dir);
       path = previous?.path ?? lanePath(root, brief.lane, allocation);
       branch = previous?.branch ?? laneBranch(root, brief.lane, allocation);
       confinedPath(root, path, !previous);
       if (previous) {
         if (!await verifyAllocation(previous.identity, dir, path, repo, branch, git)) return { block: true, reason: `lane-worktrees: ${path} is not this lane's recorded allocation; refusing reuse.` };
-      } else {
-        const status = await git(repo, ["status", "--porcelain", "--untracked-files=all"]);
-        if (status.code !== 0 || status.stdout.trim()) return { block: true, reason: "lane-worktrees: worktree isolation requires a clean git working tree." };
-        const baseRef = fields.baseRef ?? "HEAD";
-        if (typeof baseRef !== "string" || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(baseRef) || (await git(repo, ["check-ref-format", "--allow-onelevel", baseRef])).code !== 0) {
-          return { block: true, reason: "lane-worktrees: baseRef must be HEAD or a supported named Git ref, not a commit ID or revision expression." };
-        }
-        const base = await git(repo, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]);
-        if (base.code !== 0) return { block: true, reason: `lane-worktrees: baseRef could not be resolved: ${base.stderr.trim()}` };
+      } else if (base) {
         if (existsSync(path) || (await git(repo, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0) return { block: true, reason: "lane-worktrees: new allocation identity already exists; refusing adoption." };
         confinedPath(root, path, true);
-        const add = await git(repo, ["worktree", "add", "-b", branch, path, base.stdout.trim()]);
+        const add = await git(repo, ["worktree", "add", "-b", branch, path, base.commit]);
         if (add.code !== 0) return { block: true, reason: `lane-worktrees: git worktree add failed: ${add.stderr.trim()}` };
         created = true;
         branchCreated = true;
-        allocationTree = { lane: brief.lane, task: brief.task, path, branch, repo, runs: [], allocation, base: base.stdout.trim() };
+        allocationTree = { lane: brief.lane, task: brief.task, path, branch, repo, runs: [], allocation, base: base.commit };
         // Journal even a verification failure: an unknown allocation must be kept, not guessed away.
         trees.set(brief.lane, allocationTree);
         persist();
@@ -907,10 +959,17 @@ export default function (pi: ExtensionAPI) {
       const nested = relative(path, cwd);
       if (!await verifyAllocation(allocationTree!.identity, dir, path, repo, branch, git)) throw new Error("allocation changed before launch binding");
       if (!verifyRunCwd(path, nested)) throw new Error("candidate cwd is missing, linked or invalid");
+      if (previous) {
+        const pinRefusal = consumeRetainedPin(input, fields.baseRef, previous);
+        if (pinRefusal) return { block: true, reason: `lane-worktrees: ${pinRefusal}` };
+      }
       if (lastSeq === null) lastSeq = landParkEvents(readLog(), 0).maxSeq;
+      deleteSubagentField(input, "isolation");
+      deleteSubagentField(input, "worktree");
+      deleteSubagentField(input, "cwd");
       input.cwd = cwd;
-      delete input.isolation;
       input.worktree = false; // Omission would re-enable the package's configured worktree default.
+      if (base?.pinned) deleteSubagentField(input, "baseRef");
       labelLane(input, brief.lane);
       trees.set(brief.lane, { ...allocationTree!, gitdirPreimage: preimage });
       pending.set(event.toolCallId, { lane: brief.lane, created, branchCreated, cwd: nested });

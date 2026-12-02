@@ -4,6 +4,7 @@
 // gets a real, killable process wait instead of a shell `&`.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { registerReturnStatusAdvisory } from "../lane-worktrees/return-status.ts";
 import { runWatchProcess } from "./core.ts";
 import { registerChildResultDelivery } from "./lane-children.ts";
 import { registerRuntimeEntry } from "./runtime-entry.ts";
@@ -53,5 +54,6 @@ export function registerWatchProcess(pi: ExtensionAPI): void {
 export default function (pi: ExtensionAPI): void {
   registerRuntimeEntry(pi);
   registerWatchProcess(pi);
+  registerReturnStatusAdvisory(pi);
   registerChildResultDelivery(pi);
 }
