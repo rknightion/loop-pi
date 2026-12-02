@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { cleanupAllAfterExit, expectDetachedRuns, FAUX_EXTENSION, freshDir, PI_SUBAGENTS_PACKAGE_DIR, startPiRpc, waitForCondition, waitForDetachedWriters, writeFauxScript, type PiRpcSession, type RpcEvent } from "../loop-guard/rpc-test-helpers.ts";
+
+const STATUS = join(import.meta.dirname, "index.ts");
+const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+function maybeJson(path: string) {
+  try { return readJson(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+const refill = (event: RpcEvent) => event.type === "message_end" && (event.message as { customType?: string } | undefined)?.customType === "loop-lane-refill";
+const text = (event: RpcEvent) => (event.message as { content: string }).content;
+
+function fixture(native = false) {
+  const runDir = freshDir("lane-ledger-run-");
+  const agentDir = freshDir("lane-ledger-home-");
+  const subagentTempRoot = freshDir("lane-ledger-native-");
+  if (native) {
+    mkdirSync(join(agentDir, "agents"));
+    writeFileSync(join(agentDir, "agents", "worker.md"), ["---", "name: worker", "description: Fixture", "tools: read", "model: faux/faux-1", "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "---", "Fixture."].join("\n"));
+  }
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ retry: { enabled: false }, packages: native ? [PI_SUBAGENTS_PACKAGE_DIR] : [], defaultProjectTrust: "never", subagents: { agentExcludeDirs: ["~/.agents"] } }));
+  const setControl = (value: unknown) => {
+    const temporary = join(runDir, "control.tmp");
+    writeFileSync(temporary, JSON.stringify(value));
+    renameSync(temporary, join(runDir, "lane-control.json"));
+  };
+  const start = (sessionArgs: string[] = []) => startPiRpc({
+    agentDir, subagentTempRoot, cwd: runDir, sessionArgs,
+    extensions: [FAUX_EXTENSION, STATUS], env: { LOOP_PI_RUN_DIR: runDir },
+    fauxScriptPath: writeFauxScript([
+      { match: "^SPAWN$", once: true, toolCalls: [{ name: "subagent", args: {
+        agent: "worker", label: "PRIVATE_LABEL_MARKER", async: true, worktree: false,
+        task: "Lane: L9 · Task: T-7001 · Tier: routine\nObjective: PRIVATE_BRIEF_MARKER",
+      } }] },
+      { match: "PRIVATE_BRIEF_MARKER", delayMs: 12_000, text: "PRIVATE_RETURN_MARKER" },
+      { match: "^BUSY$", hang: true },
+      { match: ".*", text: "ok" },
+    ]),
+  });
+  return { runDir, subagentTempRoot, start, setControl, lanes: join(runDir, "lanes.json"), history: join(runDir, "lane-history.json") };
+}
+
+function since(pi: PiRpcSession, start: number, predicate: (event: RpcEvent) => boolean) {
+  return pi.waitFor((e) => predicate(e) && pi.events.indexOf(e) >= start);
+}
+
+after(() => cleanupAllAfterExit());
+
+test("the root records a real lane start and return, keeps only metadata, and nudges once below target", { timeout: 90_000 }, async () => {
+  const f = fixture(true);
+  // Below target before the first prompt; the in-flight launch fills the one slot before settle.
+  f.setControl({ target: { min: 1, max: 2 } });
+  const time = "2025-01-01T00:00:00.000Z";
+  const old = Array.from({ length: 200 }, (_, i) => ({ lane: `old-${i}`, kind: "worker", issue: null, started: time, ended: time, status: "complete" }));
+  writeFileSync(f.history, JSON.stringify(old));
+  const pi = f.start();
+  let launched = false;
+  try {
+    await waitForCondition(() => maybeJson(f.lanes), 15_000).catch(() => assert.fail("loop-status did not publish lanes.json at session start"));
+    expectDetachedRuns(f.subagentTempRoot, 1);
+    launched = true;
+    pi.send({ type: "prompt", id: "spawn", message: "SPAWN" });
+    const started = await waitForCondition(() => {
+      const live = readJson(f.lanes);
+      return live.live[0]?.issue === "T-7001" ? live : undefined;
+    }, 20_000);
+    assert.deepEqual(started, { at: new Date(started.at).toISOString(), target: { min: 1, max: 2 }, live: [{
+      lane: "L9", kind: "worker", issue: "T-7001", started: new Date(started.live[0].started).toISOString(),
+    }] });
+    assert.equal(pi.events.filter(refill).length, 0);
+    const notice = await pi.waitFor(refill, 45_000);
+    assert.match(text(notice), /Live 0, target 1 to 2/);
+    const current = readJson(f.lanes);
+    assert.deepEqual(current.live, []);
+    const history = readJson(f.history);
+    assert.equal(history.length, 200);
+    assert.deepEqual(history.slice(0, -1), old.slice(1));
+    const ended = history.at(-1);
+    assert.deepEqual(ended, { ...started.live[0], status: "complete", ended: new Date(ended.ended).toISOString() });
+    assert.ok(Date.parse(ended.ended) >= Date.parse(ended.started));
+    assert.doesNotMatch(readFileSync(f.lanes, "utf8") + readFileSync(f.history, "utf8"), /PRIVATE_(BRIEF|RETURN|LABEL)_MARKER/);
+    // Controller round trips span multiple polls while the root stays below target.
+    f.setControl({ target: { min: 2, max: 3 } });
+    await waitForCondition(() => readJson(f.lanes).target.min === 2 ? true : undefined, 10_000);
+    f.setControl({ target: { min: 3, max: 4 } });
+    await waitForCondition(() => readJson(f.lanes).target.min === 3 ? true : undefined, 10_000);
+    assert.equal(pi.events.filter(refill).length, 1);
+  } finally {
+    try {
+      if (launched) {
+        const runsDir = join(f.subagentTempRoot, "async-subagent-runs");
+        await waitForCondition(() => {
+          const id = readdirSync(runsDir).find((name) => !name.startsWith("."));
+          return id && maybeJson(join(runsDir, id, "process-terminal.json"))?.state === "observed" ? true : undefined;
+        }, 20_000);
+        await waitForDetachedWriters(f.subagentTempRoot, 1);
+      }
+    } finally {
+      await pi.close();
+    }
+  }
+});
+
+test("only a new observed kick reaches an idle root; closed runs are not nudged", { timeout: 60_000 }, async () => {
+  const f = fixture();
+  const pi = f.start();
+  try {
+    pi.send({ type: "prompt", id: "ready", message: "Ready" });
+    await pi.waitFor((e) => e.type === "agent_settled");
+    await waitForCondition(() => maybeJson(f.lanes), 15_000).catch(() => assert.fail("loop-status did not publish lanes.json"));
+    const before = pi.events.length;
+    pi.send({ type: "prompt", id: "busy", message: "BUSY" });
+    await since(pi, before, (e) => e.type === "agent_start");
+    f.setControl({ target: { min: 0, max: 1 }, kick: 1, text: "PRIVATE_KICK_MARKER" });
+    await waitForCondition(() => readJson(f.lanes).target?.max === 1 ? true : undefined, 10_000);
+    assert.equal(pi.events.filter(refill).length, 0, "a busy root observes the target but does not accept a kick yet");
+    pi.send({ type: "abort", id: "abort-busy" });
+    const settled = await since(pi, before, (e) => e.type === "agent_settled");
+    const kicked = await since(pi, pi.events.indexOf(settled) + 1, refill);
+    assert.match(text(kicked), /Coordinator requested a queue check/);
+    assert.doesNotMatch(text(kicked), /PRIVATE_KICK_MARKER|start more lanes/i);
+    f.setControl({ target: { min: 0, max: 2 }, kick: 1 });
+    await waitForCondition(() => readJson(f.lanes).target.max === 2 ? true : undefined, 10_000);
+    assert.equal(pi.events.filter(refill).length, 1);
+    writeFileSync(join(f.runDir, "CLOSEOUT.md"), "Fixture closed.\n");
+    f.setControl({ target: { min: 5, max: 6 }, kick: 2 });
+    await waitForCondition(() => readJson(f.lanes).target.min === 5 ? true : undefined, 10_000);
+    assert.equal(pi.events.filter(refill).length, 1);
+  } finally {
+    await pi.close();
+  }
+});

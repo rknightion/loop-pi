@@ -66,6 +66,17 @@ class Base(unittest.TestCase):
         self.append("admit", "task=T2", "source=loop-created", "owned=b.txt", "accept=ok")
 
 
+class CandidateReturnTests(Base):
+    def test_candidate_is_recorded_but_not_readmitted_or_treated_as_landed(self):
+        self.seed()
+        self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=r1", "base=b")
+        self.append("return", "lane=L1", "run=r1", "status=candidate", "landed=false", "exit=null")
+        self.assertEqual(self.events()[-1]["status"], "candidate")
+        self.assertEqual(run("check", self.log).returncode, 0)
+        self.assertIn("T1: returned status=candidate lane=L1 run=r1", run("digest", self.log).stdout)
+        self.assertNotIn("T1", json.loads(run("digest", self.log, "--json").stdout)["admissible"])
+
+
 class TierSurfaceTests(Base):
     def test_malformed_constituent_does_not_break_tolerant_digest(self):
         self.append(*OPEN)
