@@ -178,10 +178,9 @@ public statement of those contracts.
   bare pushes are unaffected. This is a script/task-runner honest-mistake fence, not an OS boundary:
   explicit remote push URLs, environment scrubbing, Git libraries ignoring that configuration and
   API writes remain outside it. Native required child extensions and identity bindings still load.
-  Each nested async launch gets fresh Git routing environment, so its own agent must name the
-  launcher. The native producer refuses launcher agents with explicit `async:false`, `clarify` or
-  `foregroundOnly`; losing foreground non-push children of push lanes is intentional. Agents in
-  one background runner must use the same launcher or none. **The name `nopush` is frozen:**
+  The native producer refuses launcher agents with explicit `async:false`, `clarify` or
+  `foregroundOnly`. Agents in one background runner must use the same launcher or none.
+  **The name `nopush` is frozen:**
   native resume uses the recorded launcher name (including recorded absence), not the current agent
   file; removing the name refuses resumes, and runs launched before adoption remain unwrapped.
 - **Launcher pin (pi-subagents 0.90.0 `requireLauncher`):** when the root's session starts,
@@ -253,14 +252,15 @@ ancestors are checked against that canonical boundary before accepting missing d
 This is a static-topology mistake fence, not protection against adversarial same-account races
 or an OS sandbox. Ordinary installations without the paired flags keep their existing behavior.
 
-## Senior nesting
+## Root-only dispatch
 
-`senior` sets `maxSubagentDepth: 2` and `allowedAgents: scout, worker, reviewer`, matching the home's
-global maximum of 2; no other agent has the `subagent` tool. pi-subagents 0.90.0 counts the root at
-depth 0, its lane at 1 and that lane's child at 2, and intersects the parent's maximum with the
-selected agent's maximum. A senior delegates only when its brief grants a count.
+The managed home sets `maxSubagentDepth: 1`: pi-subagents counts the root at depth 0 and its lanes
+at depth 1. The required lane guard independently refuses `subagent` execution and `action: "resume"`
+so `PI_SUBAGENT_MAX_DEPTH` and previously saved launch settings cannot let a lane start another lane.
+Read-only and otherwise permitted control actions remain available; lane steering cannot revive a
+run after an acknowledgement timeout. Only the root dispatches or resumes lanes.
 
-### Child results in a senior lane
+### Child results from older runs
 
 A child runtime has no completion notifier in pi-subagents 0.90.0: `fanout-child.js` gives it the
 `subagent` tool but no result watcher, poller or `sendMessage` path, and the package's own route,
@@ -297,8 +297,7 @@ child still running when the drain's own 30-minute deadline ends gets a keep-wai
 waits again; at most eight per child, covering the senior's four-hour timeout, and the last tells it
 to return with what it has. A senior resumed in a new process does not see `async-started` for
 children launched before the restart, so their results are not delivered. A `tasks` or `chain`
-launch is one run and is delivered as one message under its first agent; `senior.md` asks for one
-brief per child.
+launch is one run and is delivered as one message under its first agent.
 Proof: `loop-wait/child-delivery.e2e.test.ts`
 (real pi and pi-subagents, faux root, senior and scout; the child finishing before the senior's turn
 ends, during its drain, after it already wrote its return, and two children in sequence; each
@@ -308,6 +307,11 @@ checks what the root receives) and `loop-wait/lane-children.test.ts`.
 
 The model root loads `loop-guard/root.ts`; children receive `loop-guard/lane.ts` through
 required-child registration, including agents declaring `extensions: []`.
+
+The root guard exports the current native `getSessionId()` as `LOOP_PI_SESSION_ID` for commands,
+not a session path or an authentication token. Pi emits shutdown on session replacement, reload and
+quit, so the guard clears the old value before the next session starts. The managed lane runner
+wrapper unsets it before starting a child.
 
 ### Unverified
 
@@ -368,7 +372,7 @@ telemetry code of its own and adds no configuration on top of the vendor's.
   load it never fails a lane launch. The installer refuses an agent file whose `extensions:` is
   omitted, given twice, or names anything else (`AGENT_EXTENSIONS`); an empty list stays allowed.
   Covered by `agent-frontmatter.test.ts`, `bin/test_loop_pi_install.py` (two builds render
-  byte-identical agent files) and `agento11y.e2e.test.ts` (root, lane and nested lane through a home
+  byte-identical agent files) and `agento11y.e2e.test.ts` (root and two lanes through a home
   link on the pinned runtime, against an in-process sink).
 - The installer's extension smoke drops inherited `AGENTO11Y_*`, `SIGIL_*` and `OTEL_*` and sets
   `XDG_CONFIG_HOME` to its throwaway home, so validating a build never exports.
@@ -890,8 +894,8 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   form `Lane: <id> · Task: <ID> (<title>) · Tier: routine|guarded` and the offending line; a header
   with a missing colon (`Lane x · Task Y · Tier: routine`) is refused, never parsed leniently, so
   the guard, `parseBrief` and `laneIdFromBrief` keep one grammar. Resume, status and other
-  management calls, and runs without the marker, are not checked. Nested launches by `senior`
-  (lane entry) are not checked.
+  management calls, and runs without the marker, are not checked. The lane entry refuses nested
+  launches independently of the brief.
   Admit metadata may include resolved `tier` (`routine` or `guarded`) and `surfaces` (guarded
   owned-path matches). Dispatch metadata preserves `tier`, `surface` (a brief's `Surface:` line),
   `kind` and explicit constituent `tasks`. Native reviewer launches emit `kind: review`; a
@@ -1691,10 +1695,11 @@ native status RPC once (3 s bound) and displays `asyncSnapshot` step `agent`, `m
 Unknown/old fields stay unknown; omission markers are shown as partial. Snapshot model metadata
 can change after a reply and is not evidence of an answering provider.
 
-**Lane cap:** the home template sets `maxActiveAsyncRunsPerSession` to 150. pi-subagents enforces it on the
-root's own launches (depth 0); a senior's nested launches reserve no slot and are not bounded by it. The native
-snapshot shows at most 20 runs, so above that `/loop-children` is partial. The root's close-out count comes from
-async start and complete events, not from the snapshot. The quiet check needs zero active runs and refuses a
+**Lane cap:** `maxActiveAsyncRunsPerSession` in the [home template](../home/extensions/subagent/config.json)
+sets the hard cap. pi-subagents enforces it on the root's own launches (depth 0). Nested runs do not
+reserve a slot, so the managed home and required lane guard forbid nested launch and resume. The
+native snapshot shows at most 20 runs, so above that
+`/loop-children` is partial. The root's close-out count comes from async start and complete events, not from the snapshot. The quiet check needs zero active runs and refuses a
 snapshot with omitted runs, so a burst of more than 20 lanes ending together can defer a backstop compaction to
 a later settled boundary.
 

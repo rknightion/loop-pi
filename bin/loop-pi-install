@@ -518,6 +518,7 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
         "unset loop_pi_arg",
         *node_major_guard(node),
         *clear_env_lines(),
+        "unset LOOP_PI_SESSION_ID",
         f"export OTEL_EXPORTER_OTLP_TIMEOUT={telemetry_export_timeout_ms(prefix)}",
         f"export AGENTO11Y_EXPORT_TIMEOUT_MS={telemetry_export_timeout_ms(prefix)}",
         f"export PI_CODING_AGENT_DIR='{home}'",

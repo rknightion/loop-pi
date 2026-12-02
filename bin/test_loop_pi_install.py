@@ -193,6 +193,8 @@ m.render_policy(prefix, "the loop-pi home templates")
             self.assertIn("bin/loop-pi-nopush", receipt["files"])
             config = json.loads((home / "extensions/subagent/config.json").read_text())
             self.assertEqual(config["runnerLaunchers"], {"nopush": [str(wrapper)]})
+            self.assertEqual(config["maxActiveAsyncRunsPerSession"], 35)
+            self.assertEqual(config["maxSubagentDepth"], 1)
             for path in (home / "agents").glob("*.md"):
                 front = path.read_text().split("---", 2)[1].splitlines()
                 # No push twins exist: every lane agent runs behind the wrapper, and none grants a push.
@@ -648,11 +650,12 @@ class NopushNativeCanary(unittest.TestCase):
             {"match": "^Task: Lane: canary[^\\n]*\\nLOCAL_CHILD", "once": True, "toolCalls": [tool("bash", command="./local.sh", timeout=15)]},
             {"match": "^GUARD_ROOT$", "once": True, "toolCalls": [spawn("worker", HEADER + "GUARD_CHILD\nLanding: returns candidate")]},
             {"match": "^Task: Lane: canary[^\\n]*\\nGUARD_CHILD", "once": True, "toolCalls": [tool("bash", command="git push local HEAD:refs/heads/forbidden", timeout=15)]},
-            {"match": "^FOREGROUND_ROOT$", "once": True, "toolCalls": [spawn("senior", HEADER + "FOREGROUND_PARENT\nLanding: returns candidate\nDelegation: one local faux child")]},
-            {"match": "^Task: Lane: canary[^\\n]*\\nFOREGROUND_PARENT", "once": True, "toolCalls": [spawn("worker", "FOREGROUND_CHILD\nLanding: returns candidate", **{"async": False})]},
-            {"match": "^ASYNC_ROOT$", "once": True, "toolCalls": [spawn("senior", HEADER + "ASYNC_PARENT\nLanding: returns candidate\nDelegation: one local faux child")]},
-            {"match": "^Task: Lane: canary[^\\n]*\\nASYNC_PARENT", "once": True, "toolCalls": [spawn("worker", "NESTED_CHILD\nLanding: returns candidate")]},
-            {"match": "^Task: NESTED_CHILD", "once": True, "toolCalls": [tool("bash", command="./push.sh", timeout=15)]},
+            {"match": "^FOREGROUND_ROOT$", "once": True, "toolCalls": [spawn("senior", HEADER + "FOREGROUND_PARENT\nLanding: returns candidate")]},
+            {"match": "^Task: Lane: canary[^\\n]*\\nFOREGROUND_PARENT", "once": True, "toolCalls": [spawn("worker", "FOREGROUND_CHILD", **{"async": False})]},
+            {"match": "^ASYNC_ROOT$", "once": True, "toolCalls": [spawn("senior", HEADER + "ASYNC_PARENT\nLanding: returns candidate")]},
+            {"match": "^Task: Lane: canary[^\\n]*\\nASYNC_PARENT", "once": True, "toolCalls": [spawn("worker", "NESTED_CHILD")]},
+            {"match": "^RESUME_ROOT$", "once": True, "toolCalls": [spawn("senior", HEADER + "RESUME_PARENT\nLanding: returns candidate")]},
+            {"match": "^Task: Lane: canary[^\\n]*\\nRESUME_PARENT", "once": True, "toolCalls": [tool("subagent", action="resume", id="fixture-run", message="continue")]},
             {"match": "^ROOT_PUSH$", "once": True, "toolCalls": [tool("bash", command="git push local HEAD:refs/heads/rootpush", timeout=15)]},
             {"match": ".*", "text": "faux done"},
         ]}))
@@ -740,72 +743,19 @@ class NopushNativeCanary(unittest.TestCase):
             self.assertNotEqual(command("git", "--git-dir", str(local), "rev-parse", "forbidden", expected=None).returncode, 0)
             terminal_runs()
             print("REQUIRED GUARD: wrapped child explicit push refused by required lane guard", flush=True)
-            prompt("FOREGROUND_ROOT")
-            parent_session, result = child_result("FOREGROUND_PARENT", "subagent")
-            self.assertIn("wraps the background runner only", json.dumps(result))
-            self.assertIn("launcher 'nopush'", json.dumps(result))
-            self.assertNotIn("Nested subagent call blocked", json.dumps(result))
-            self.assertNotIn("loop-guard:", json.dumps(result))
-            self.assertTrue(result.get("isError"), result)
-            terminal_runs()
-            parent_status_path, _ = run_for_session(parent_session)
-            parent_recovery = json.loads(launch_descriptor(parent_status_path).read_text())
-            self.assertEqual(parent_recovery["agent"], "senior")
-            self.assertEqual(parent_recovery["maxSubagentDepth"], 2)
-            print("NESTED FOREGROUND: senior async:false worker refused by native producer", flush=True)
-            prompt("ASYNC_ROOT")
-            parent_session, nested_launch = child_result("ASYNC_PARENT", "subagent")
-            self.assertFalse(nested_launch.get("isError", False), nested_launch)
-            nested_session, result = child_result("NESTED_CHILD")
-            self.assertTrue(result.get("isError"), result)
-            self.assertIn("remote-loop-pi-push-denied", json.dumps(result))
-            self.assertNotIn("loop-guard:", json.dumps(result))
-            statuses = terminal_runs()
-            self.assertTrue(any(s.get("launcher", {}).get("name") == "nopush" for s in statuses))
-            parent_status_path, parent_status = run_for_session(parent_session)
-            parent_recovery = json.loads(launch_descriptor(parent_status_path).read_text())
-            self.assertEqual(parent_recovery["agent"], "senior")
-            self.assertEqual(parent_recovery["maxSubagentDepth"], 2)
-            nested_status_path, nested_status = run_for_session(nested_session)
-            self.assertEqual(nested_status_path.parent.parent.parent.name, "nested-subagent-runs")
-            # 0.79 keys retained session storage by the async status id so completed
-            # children can be resumed. From 0.90.0 the nested event route is keyed by that
-            # same async status id. Read that identity from its native started event and
-            # route receipt, never from the session directory or the nested child's output path.
-            parent_session_root = Path(parent_recovery["sessionDir"]).parent
-            self.assertEqual(parent_session_root.name, parent_status["runId"])
-            started = []
-            for event_path in (home / "tmp/nested-subagent-events").glob("*/events/*.json"):
-                event = json.loads(event_path.read_text())
-                if (event.get("type") == "subagent.nested.started"
-                        and event.get("parentRunId") == parent_status["runId"]
-                        and event.get("child", {}).get("id") == nested_status["runId"]):
-                    route = json.loads((event_path.parent.parent / "route.json").read_text())
-                    self.assertEqual(route["rootRunId"], event["rootRunId"])
-                    self.assertEqual(route["capabilityToken"], event["capabilityToken"])
-                    started.append(event)
-            self.assertEqual(len(started), 1, "one native launch event binds the parent and nested child")
-            parent_route_id = started[0]["rootRunId"]
-            self.assertEqual(parent_route_id, parent_status["runId"])
-            self.assertEqual(Path(parent_recovery["sessionFile"]), parent_session)
-            self.assertEqual(parent_session.parent.parent, parent_session_root)
-            def assert_nested_scope(route_id):
-                self.assertEqual(nested_status_path, home / "tmp/nested-subagent-runs" /
-                                 route_id / nested_status["runId"] / "status.json")
-            assert_nested_scope(parent_route_id)
-            # An unrelated root must fail.
-            with self.assertRaises(AssertionError):
-                assert_nested_scope("wrong-parent-root")
-            with nested_session.open() as session_file:
-                nested_header = json.loads(session_file.readline())
-            self.assertEqual(nested_header["type"], "session")
-            self.assertEqual(nested_header["parentSession"], str(parent_session))
-            nested_recovery = json.loads(launch_descriptor(nested_status_path).read_text())
-            self.assertEqual(nested_recovery["maxSubagentDepth"], 2)
-            self.assertEqual(nested_recovery["capabilityCeiling"]["allowedAgents"], parent_recovery["allowedAgents"])
-            self.assertEqual(nested_status["steps"][0]["agent"], "worker")
-            self.assertEqual(nested_status["launcher"]["name"], "nopush")
-            print("NESTED ASYNC: fresh nested worker wrapper denied script push", flush=True)
+            for marker in ("FOREGROUND", "ASYNC", "RESUME"):
+                launch = prompt(f"{marker}_ROOT")
+                self.assertFalse(launch.get("isError", False), launch)
+                parent_session, result = child_result(f"{marker}_PARENT", "subagent")
+                self.assertTrue(result.get("isError"), result)
+                self.assertIn("only the root may launch or resume lanes", json.dumps(result))
+                terminal_runs()
+                parent_status_path, _ = run_for_session(parent_session)
+                parent_recovery = json.loads(launch_descriptor(parent_status_path).read_text())
+                self.assertEqual(parent_recovery["agent"], "senior")
+                self.assertEqual(parent_recovery["maxSubagentDepth"], 1)
+            self.assertEqual(list((home / "tmp/nested-subagent-runs").rglob("status.json")), [])
+            print("NESTED: lane guard refused foreground, async and resume requests", flush=True)
             result = prompt("ROOT_PUSH")
             self.assertFalse(result.get("isError", False), result)
             self.assertEqual(git("--git-dir", str(local), "rev-parse", "rootpush"), sha)
@@ -820,11 +770,8 @@ class NopushNativeCanary(unittest.TestCase):
             (root / "canary-receipt.json").write_text(json.dumps({"base": m.source_commit(HERE.parent),
                 "fixtureSha": sha, "prefix": str(prefix), "statuses": statuses, "pushReceipts": receipts,
                 "provider": "faux/faux-1", "networkOrigin": "https://127.0.0.1:9/canary.git",
-                "sentinelIntact": True, "complexParentMaxDepth": parent_recovery["maxSubagentDepth"],
-                "nestedParentRunId": parent_status["runId"], "nestedChildRunId": nested_status["runId"],
-                "nestedParentRouteId": parent_route_id, "nestedParentSession": str(parent_session),
-                "wrongParentRootControlRejected": True,
-                "nestedStatusPath": str(nested_status_path)}, indent=2) + "\n")
+                "sentinelIntact": True, "laneMaxDepth": parent_recovery["maxSubagentDepth"],
+                "nestedLaunchAndResumeRefused": True}, indent=2) + "\n")
             print("ROOT PUSH: the root alone pushed a local bare ref, receipt matches fixture SHA, no lane receipt", flush=True)
             print(f"CANARY PASS: scratch install, full transcripts and receipt at {root}", flush=True)
         finally:
@@ -1440,13 +1387,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(fields["async"], "true", name)
             self.assertEqual(fields["launcher"], "nopush", name)
             self.assertEqual(fields["inheritGlobalContext"], "false", name)
-            # Only senior is a parent, and only of the three read/write leaves (depth 2).
-            if name == "senior":
-                self.assertEqual(fields["allowedAgents"], "scout, worker, reviewer")
-                self.assertEqual(fields["maxSubagentDepth"], "2")
-            else:
-                self.assertNotIn("subagent", fields["tools"].split(", "), name)
-                self.assertNotIn("allowedAgents", fields, name)
+            # Senior retains the management tool, not a special delegation allowance.
+            self.assertNotIn("allowedAgents", fields, name)
+            self.assertNotIn("maxSubagentDepth", fields, name)
 
     def test_root_route_and_family_come_from_settings(self):
         agents = {"loopPi": {"modelFamily": {"provider": "example", "pattern": "^m7-[a-z]+$", "name": "m7"},
