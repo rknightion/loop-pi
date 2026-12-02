@@ -5,6 +5,8 @@ import { after, test } from "node:test";
 import { cleanupAllAfterExit, expectDetachedRuns, FAUX_EXTENSION, freshDir, PI_SUBAGENTS_PACKAGE_DIR, startPiRpc, waitForCondition, waitForDetachedWriters, writeFauxScript, type PiRpcSession, type RpcEvent } from "../loop-guard/rpc-test-helpers.ts";
 
 const STATUS = join(import.meta.dirname, "index.ts");
+const CONTINUATION = join(import.meta.dirname, "../loop-continuation/index.ts");
+const LOOP_STATE = join(import.meta.dirname, "../loop-state/index.ts");
 const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 function maybeJson(path: string) {
   try { return readJson(path); }
@@ -14,8 +16,9 @@ function maybeJson(path: string) {
 }
 const refill = (event: RpcEvent) => event.type === "message_end" && (event.message as { customType?: string } | undefined)?.customType === "loop-lane-refill";
 const text = (event: RpcEvent) => (event.message as { content: string }).content;
+const requests = (path: string) => readFileSync(path, "utf8").trimEnd().split("\n");
 
-function fixture(native = false) {
+function fixture(native = false, recovery?: "authentication" | "resume-cap" | "plan-reset") {
   const runDir = freshDir("lane-ledger-run-");
   const agentDir = freshDir("lane-ledger-home-");
   const subagentTempRoot = freshDir("lane-ledger-native-");
@@ -23,7 +26,28 @@ function fixture(native = false) {
     mkdirSync(join(agentDir, "agents"));
     writeFileSync(join(agentDir, "agents", "worker.md"), ["---", "name: worker", "description: Fixture", "tools: read", "model: faux/faux-1", "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "---", "Fixture."].join("\n"));
   }
-  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ retry: { enabled: false }, packages: native ? [PI_SUBAGENTS_PACKAGE_DIR] : [], defaultProjectTrust: "never", subagents: { agentExcludeDirs: ["~/.agents"] } }));
+  const requestLog = join(runDir, "requests.jsonl");
+  const resetAt = Math.floor(Date.now() / 1000) + 3600;
+  let continuation = CONTINUATION;
+  if (recovery === "plan-reset") {
+    // Use real continuation with its injected usage reader. No auth files or network are read.
+    continuation = join(runDir, "continuation-fixture.ts");
+    writeFileSync(continuation, `import install from ${JSON.stringify(CONTINUATION)};
+export default (pi) => install(pi, {
+  readFile: async () => JSON.stringify({ tokens: { access_token: 'fixture', account_id: 'fixture' } }),
+  fetch: async () => Response.json({ rate_limit: { primary_window: {
+    used_percent: 100, limit_window_seconds: 18000, reset_at: ${resetAt},
+  } } }),
+});`);
+  }
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
+    retry: { enabled: false }, packages: native ? [PI_SUBAGENTS_PACKAGE_DIR] : [], defaultProjectTrust: "never",
+    subagents: { agentExcludeDirs: ["~/.agents"] },
+    loopPi: {
+      rootRecovery: recovery === "resume-cap" ? { maxResumes: 0 } : {},
+      planUsage: { enabled: recovery === "plan-reset" },
+    },
+  }));
   const setControl = (value: unknown) => {
     const temporary = join(runDir, "control.tmp");
     writeFileSync(temporary, JSON.stringify(value));
@@ -31,7 +55,8 @@ function fixture(native = false) {
   };
   const start = (sessionArgs: string[] = []) => startPiRpc({
     agentDir, subagentTempRoot, cwd: runDir, sessionArgs,
-    extensions: [FAUX_EXTENSION, STATUS], env: { LOOP_PI_RUN_DIR: runDir },
+    extensions: [FAUX_EXTENSION, ...(recovery ? [continuation] : []), STATUS, ...(native ? [] : [LOOP_STATE])],
+    env: { LOOP_PI_RUN_DIR: runDir, LOOP_PI_FAUX_REQUEST_LOG: requestLog },
     fauxScriptPath: writeFauxScript([
       { match: "^SPAWN$", once: true, toolCalls: [{ name: "subagent", args: {
         agent: "worker", label: "PRIVATE_LABEL_MARKER", async: true, worktree: false,
@@ -39,10 +64,13 @@ function fixture(native = false) {
       } }] },
       { match: "PRIVATE_BRIEF_MARKER", delayMs: 12_000, text: "PRIVATE_RETURN_MARKER" },
       { match: "^BUSY$", hang: true },
+      { match: "^FAIL$", stopReason: "error", errorMessage: recovery === "authentication" ? "401 Unauthorized"
+        : recovery === "plan-reset" ? "insufficient_quota" : "stream went away" },
+      { match: "^PAUSE$", text: "PAUSED: Waiting for the owner." },
       { match: ".*", text: "ok" },
     ]),
   });
-  return { runDir, subagentTempRoot, start, setControl, lanes: join(runDir, "lanes.json"), history: join(runDir, "lane-history.json") };
+  return { runDir, subagentTempRoot, start, setControl, requestLog, resetAt, lanes: join(runDir, "lanes.json"), history: join(runDir, "lane-history.json") };
 }
 
 function since(pi: PiRpcSession, start: number, predicate: (event: RpcEvent) => boolean) {
@@ -106,7 +134,7 @@ test("the root records a real lane start and return, keeps only metadata, and nu
   }
 });
 
-test("only a new observed kick reaches an idle root; closed runs are not nudged", { timeout: 60_000 }, async () => {
+test("only a healthy idle root receives a kick once, marked on the wire; closeout blocks later kicks", { timeout: 60_000 }, async () => {
   const f = fixture();
   const pi = f.start();
   try {
@@ -116,16 +144,31 @@ test("only a new observed kick reaches an idle root; closed runs are not nudged"
     const before = pi.events.length;
     pi.send({ type: "prompt", id: "busy", message: "BUSY" });
     await since(pi, before, (e) => e.type === "agent_start");
+    await waitForCondition(() => requests(f.requestLog).length === 2 ? true : undefined, 10_000);
     f.setControl({ target: { min: 0, max: 1 }, kick: 1, text: "PRIVATE_KICK_MARKER" });
     await waitForCondition(() => readJson(f.lanes).target?.max === 1 ? true : undefined, 10_000);
     assert.equal(pi.events.filter(refill).length, 0, "a busy root observes the target but does not accept a kick yet");
     pi.send({ type: "abort", id: "abort-busy" });
     const settled = await since(pi, before, (e) => e.type === "agent_settled");
-    const kicked = await since(pi, pi.events.indexOf(settled) + 1, refill);
-    assert.match(text(kicked), /Coordinator requested a queue check/);
-    assert.doesNotMatch(text(kicked), /PRIVATE_KICK_MARKER|start more lanes/i);
+    assert.equal(settled.aborted, true);
     f.setControl({ target: { min: 0, max: 2 }, kick: 1 });
     await waitForCondition(() => readJson(f.lanes).target.max === 2 ? true : undefined, 10_000);
+    f.setControl({ target: { min: 0, max: 3 }, kick: 1 });
+    await waitForCondition(() => readJson(f.lanes).target.max === 3 ? true : undefined, 10_000);
+    assert.equal(pi.events.filter(refill).length, 0, "a coordinator kick must not restart an aborted root");
+    const resume = pi.events.length;
+    pi.send({ type: "prompt", id: "owner", message: "Continue" });
+    const kicked = await since(pi, resume, refill);
+    assert.match(text(kicked), /Coordinator requested a queue check/);
+    assert.doesNotMatch(text(kicked), /PRIVATE_KICK_MARKER|start more lanes|<loop_pi_notice/i);
+    await since(pi, pi.events.indexOf(kicked) + 1, (e) => e.type === "agent_settled");
+    const request = JSON.parse(requests(f.requestLog).at(-1)!) as { role: string; content: string | { text?: string }[] }[];
+    assert.ok(request.some(({ role, content }) => role === "user" &&
+      (typeof content === "string" ? content : content.map((p) => p.text ?? "").join(""))
+        .includes('<loop_pi_notice type="loop-lane-refill" origin="automated message from the loop-pi harness, not typed by the user">')),
+    "the provider sees the refill as a harness notice");
+    f.setControl({ target: { min: 0, max: 4 }, kick: 1 });
+    await waitForCondition(() => readJson(f.lanes).target.max === 4 ? true : undefined, 10_000);
     assert.equal(pi.events.filter(refill).length, 1);
     writeFileSync(join(f.runDir, "CLOSEOUT.md"), "Fixture closed.\n");
     f.setControl({ target: { min: 5, max: 6 }, kick: 2 });
@@ -135,3 +178,30 @@ test("only a new observed kick reaches an idle root; closed runs are not nudged"
     await pi.close();
   }
 });
+
+for (const recovery of ["authentication", "resume-cap", "plan-reset", "paused"] as const) {
+  test(`an idle root does not refill from a deficit or a kick after ${recovery}`, { timeout: 45_000 }, async () => {
+    const f = fixture(false, recovery === "paused" ? undefined : recovery);
+    const pi = f.start();
+    try {
+      pi.send({ type: "prompt", id: "stop", message: recovery === "paused" ? "PAUSE" : "FAIL" });
+      const settled = await pi.waitFor((e) => e.type === "agent_settled");
+      assert.equal(settled.aborted, false);
+      if (recovery !== "paused") {
+        const expected = recovery === "plan-reset"
+          ? new Date((f.resetAt + 60) * 1000).toISOString()
+          : `not resuming automatically after ${recovery}`;
+        await pi.waitFor((e) => e.type === "extension_ui_request" && typeof e.message === "string" && e.message.includes(expected));
+      }
+      // Each target change is an observation barrier for a different poll, not a fixed sleep.
+      for (const control of [{ target: { min: 1, max: 2 } }, { target: { min: 1, max: 3 }, kick: 1 }, { target: { min: 1, max: 4 }, kick: 1 }]) {
+        f.setControl(control);
+        await waitForCondition(() => maybeJson(f.lanes)?.target?.max === control.target.max ? true : undefined, 10_000);
+      }
+      assert.equal(pi.events.filter(refill).length, 0, "neither refill route may wake a stopped root");
+      assert.equal(requests(f.requestLog).length, 1, "only the owner prompt reached the provider");
+    } finally {
+      await pi.close();
+    }
+  });
+}

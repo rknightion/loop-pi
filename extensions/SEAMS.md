@@ -1559,9 +1559,11 @@ has received a prompt, it can send an idle `loop-lane-refill` turn below the min
 once per five minutes. A fresh kick uses the same delivery path, bypasses the automatic cooldown
 once, and is acknowledged in the session only when sent. The prompt honours the root's queue and
 authority rules; it never asks for additional lanes at or above the minimum. Busy roots defer
-delivery and recheck the conditions when idle. A run closed by its protocol is not nudged, and
-an operator abort suspends automatic refill until the next operator prompt. Orca mail remains the
-fallback when the hook is unavailable.
+delivery and recheck the conditions when idle. Either path requires a clean final assistant stop
+on the active branch, not a failed, truncated, or `PAUSED:` reply. A closed run or a pending
+continuation resume also blocks both paths. An operator abort suspends delivery until the owner
+prompts again and the root settles cleanly. The refill notice is marked as harness-origin in the
+model request. Orca mail remains the fallback when the hook is unavailable.
 
 ## Loop status line
 

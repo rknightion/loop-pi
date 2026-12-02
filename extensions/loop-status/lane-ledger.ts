@@ -4,6 +4,8 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readSync, rename
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { finalMarker } from "../loop-continuation/report-status.ts";
+import { lastAssistantText } from "../loop-continuation/stop-controls.ts";
 import { subagentFields } from "../loop-guard/subagent-view.ts";
 import { parseBrief } from "../loop-state/core.ts";
 import { activeOwnRunRecords, asyncRunsDir, ownRunRecord, type OwnRunRecord } from "./descendants.ts";
@@ -112,6 +114,13 @@ function readControl(path: string): { target: Target | null; kick: number } {
   return { target, kick };
 }
 
+function hasCleanReply(ctx: ExtensionContext): boolean {
+  const entry = ctx.sessionManager.getBranch().findLast((e) => e.type === "message" &&
+    (e.message.role === "assistant" || e.message.role === "user"));
+  if (entry?.type !== "message" || entry.message.role !== "assistant" || entry.message.stopReason !== "stop") return false;
+  return finalMarker(lastAssistantText([entry.message])) !== "paused";
+}
+
 export function installLaneLedger(pi: ExtensionAPI): void {
   const dir = process.env.LOOP_PI_RUN_DIR;
   if (!dir || process.env.PI_SUBAGENT_CHILD === "1") return;
@@ -127,6 +136,7 @@ export function installLaneLedger(pi: ExtensionAPI): void {
   let lastKick = 0;
   let lastRefill = 0;
   let ready = false;
+  let clean = false;
   let aborted = false;
   let waitingForUI = false;
   const live = new Map<string, Live>();
@@ -189,22 +199,25 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     }
   }
 
-  function isClosed(): boolean {
+  function continuationBlocksRefill(): boolean {
     if (existsSync(join(folder, "CLOSEOUT.md"))) return true;
-    let closed = false;
-    pi.events.emit("loop-continuation:query-launch", { closed: true, reply: (launch: unknown) => { closed ||= object(launch).closed === true; } });
-    return closed;
+    let blocked = false;
+    pi.events.emit("loop-continuation:query-launch", { closed: true, reply: (launch: unknown) => {
+      const { closed, resumeDueAt } = object(launch);
+      blocked ||= closed === true || typeof resumeDueAt === "string";
+    } });
+    return blocked;
   }
 
   function poll(): void {
     if (!ctx) return;
     reconcile();
     const { target, kick } = readControl(join(folder, "lane-control.json"));
-    if (!publish(target) || !ready || waitingForUI || !ctx.isIdle()) return;
+    if (!publish(target) || !ready || !clean || aborted || waitingForUI || !ctx.isIdle()) return;
     const now = Date.now();
     const manual = kick > lastKick;
     const deficit = target ? Math.max(0, target.min - live.size) : 0;
-    if ((!manual && (aborted || deficit === 0 || now - lastRefill < COOLDOWN_MS)) || isClosed()) return;
+    if ((!manual && (deficit === 0 || now - lastRefill < COOLDOWN_MS)) || continuationBlocksRefill()) return;
     const summary = `Live ${live.size}${target ? `, target ${target.min} to ${target.max}` : ""}.`;
     const action = deficit > 0
       ? `Check your queue and start up to ${deficit} eligible lanes to reach the minimum. Follow your queue and authority rules; do not invent or unblock work to meet the target.`
@@ -243,7 +256,7 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     const state = object(refill?.type === "custom" ? refill.data : null);
     lastRefill = counter(state.at) ? state.at : 0;
     lastKick = counter(state.kick) ? state.kick : 0;
-    ready = entries.some((entry) => entry.type === "message" && entry.message.role === "user");
+    restoreReply(c);
     aborted = false;
     waitingForUI = false;
     reconcile();
@@ -260,13 +273,30 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     timer = undefined;
     ctx = undefined;
   });
+  function restoreReply(c: ExtensionContext): void {
+    ready = c.sessionManager.getBranch().some((entry) => entry.type === "message" && entry.message.role === "user");
+    clean = hasCleanReply(c);
+  }
+
+  pi.on("session_tree", (_event, c) => { restoreReply(c); });
   pi.on("input", (event) => {
     if (event.source !== "extension") {
       ready = true;
+      clean = false;
       aborted = false;
     }
   });
-  pi.on("agent_settled", (event) => { if (event.aborted) aborted = true; });
+  pi.on("before_agent_start", () => { clean = false; });
+  pi.on("agent_start", () => { clean = false; });
+  // Refill is not recovery. Withhold both routes unless the final reply positively proves progress,
+  // even when recovery has no timer (hard stop, cap, or a plan usage read still in flight).
+  pi.on("agent_before_settle", (event, c) => { clean = event.outcome === "completed" && hasCleanReply(c); });
+  pi.on("agent_settled", (event) => {
+    if (event.aborted) {
+      clean = false;
+      aborted = true;
+    }
+  });
   pi.on("ui_prompt_start", () => { waitingForUI = true; });
   pi.on("ui_prompt_end", () => { waitingForUI = false; });
 

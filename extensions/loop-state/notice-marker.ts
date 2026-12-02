@@ -7,7 +7,7 @@
 /** Every custom message type loop-pi sends to the model. notice-marker.test.ts checks the sources. */
 export const LOOP_PI_NOTICE_TYPES: ReadonlySet<string> = new Set([
   "loop-continuation", "loop-root-recovery", "loop-closeout-audit",
-  "loop-wake", "loop-watch",
+  "loop-wake", "loop-watch", "loop-lane-refill",
   "loop-request-incident",
   "loop-state-digest", "loop-model-time-notice", "loop-child-observation",
   // Sent in a senior lane (loop-wait/lane-children.ts). Only the root runs this marker, so it is
