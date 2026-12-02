@@ -52,7 +52,11 @@ export function runIdFromText(text: string): string | null {
   return m ? m[1] : null;
 }
 
-const STATUSES = new Set(["complete", "partial", "blocked", "failed"]);
+const STATUSES = new Set(["complete", "candidate", "partial", "blocked", "failed"]);
+
+export function isLaneReturnStatus(value: unknown): value is string {
+  return typeof value === "string" && STATUSES.has(value);
+}
 
 /** The last ```lane-return block that holds a JSON object: v3 (lane.md), v2, or legacy without `v`. */
 export function parseLaneReturn(text: string): Record<string, unknown> | null {
@@ -85,15 +89,15 @@ export function runFailed(data: Record<string, unknown>): boolean {
  *  re-admits a task whose lane may already have pushed. */
 export function failedRunBlock(block: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!block) return block;
-  return { ...block, status: block.status === "complete" ? "failed" : block.status };
+  return { ...block, status: block.status === "complete" || block.status === "candidate" ? "failed" : block.status };
 }
 
 /** The `return` event for a finished run. The status is the block's: a run with no block, or with
- *  a block whose status is not one of the four, is `failed` whatever pi-subagents reported, as the
+ *  a block whose status is not recognised, is `failed` whatever pi-subagents reported, as the
  *  root reads it. Fields of a block that do not fit the schema are dropped. */
 export function returnEvent(lane: string, run: string, block: Record<string, unknown> | null, artifact?: string | null): Record<string, unknown> {
   const ev: Record<string, unknown> = { ev: "return", lane, run };
-  const fromBlock = block && typeof block.status === "string" && STATUSES.has(block.status) ? block.status : null;
+  const fromBlock = block && isLaneReturnStatus(block.status) ? block.status : null;
   ev.status = fromBlock ?? "failed";
   if (typeof artifact === "string" && isAbsolute(artifact) && !artifact.includes("\0")) ev.artifact = artifact;
   if (!block) return ev;

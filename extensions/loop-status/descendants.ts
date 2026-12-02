@@ -37,6 +37,7 @@ interface RawStatus {
   sessionFile?: unknown;
   mode?: unknown;
   startedAt?: unknown;
+  endedAt?: unknown;
   lastUpdate?: unknown;
   steps?: unknown;
 }
@@ -184,6 +185,28 @@ export function listNestedRuns(runsDir: string | null, sessionKey: string | null
     if (nested) live.push(nested);
   }
   return live.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id));
+}
+
+export interface OwnRunRecord {
+  id: string;
+  agent: string | null;
+  state: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+}
+
+/** Read a single native record without reconciling or consulting any output or transcript. */
+export function ownRunRecord(runsDir: string, keys: readonly string[], id: string): OwnRunRecord | null {
+  const status = readStatus(runsDir, id);
+  if (!status || typeof status.sessionId !== "string" || !keys.includes(status.sessionId) || status.runId !== id) return null;
+  return { id, agent: agentOf(status), state: str(status.state), startedAt: num(status.startedAt), endedAt: num(status.endedAt) };
+}
+
+export function activeOwnRunRecords(runsDir: string, keys: readonly string[]): OwnRunRecord[] {
+  return activeIds(runsDir).flatMap((id) => {
+    const run = ownRunRecord(runsDir, keys, id);
+    return run && (run.state === "queued" || run.state === "running") ? [run] : [];
+  });
 }
 
 /**
