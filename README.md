@@ -151,12 +151,12 @@ where they disagree.
 |---|---|---|---|
 | `worker` | `gpt-6.2-sol` / medium | yes | the default route for every task, guarded paths included; one task in its own worktree, handed back as an uncommitted candidate |
 | `composer` | `gpt-6.2-sol` / medium | yes | composes reviewed candidates into a landing batch, or writes a board batch; commits locally only and returns the commit SHA; spawns nothing |
-| `senior` | `gpt-6.2-sol` / high | yes | freezing a shared contract, an unknown cause, a security or privacy call, a design return, or a worker or composer failure escalated by the root; the only agent that may spawn children (`scout`, `worker`, `reviewer`), at most two levels deep, when its brief grants a count |
+| `senior` | `gpt-6.2-sol` / high | yes | freezing a shared contract, an unknown cause, a security or privacy call, a design return, or a worker or composer failure escalated by the root |
 | `senior-escalation` | `gpt-6.2-astra` / high | yes | the same work after repair rounds failed, or when the owner names it |
 | `reviewer` | `gpt-6.2-sol` / high | no | reads a diff or patch and returns PASS or FAIL with findings by severity |
 | `scout` | `gpt-6.2-sol` / medium | no | read-only mapping, sweeps, wave drafts, CI or log reduction |
 
-Dispatch shapes: the root launches `worker`, `composer`, `senior` and `senior-escalation` lanes as
+Only the root launches or resumes lanes. The root launches `worker`, `composer`, `senior` and `senior-escalation` lanes as
 `subagent {agent, task, worktree: true}` with a `Landing: returns candidate` line in the brief (the header
 `Lane: <id> · Task: <ID> (<title>) · Tier: ...` makes the launch governed). The lane then runs in a
 worktree the loop keeps until the root lands or parks it. A governed launch of those agents without

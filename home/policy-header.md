@@ -12,10 +12,9 @@ mention Codex- or Claude-only tools, use the pi equivalent.
   `watch_start` and `wake_at`.
 - Models: only the model family this home's settings allow (`loopPi.modelFamily`, by default
   `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6.2-astra`). Never pass a `model` override to `subagent`.
-- Delegation rights are fixed per agent file: `senior` is the only agent that spawns children
-  (`scout`, `worker`, `reviewer`). No lane pushes; only the root runs `git push`. Spawn only the
-  agents this home defines.
-- Dispatch: launch each lane as its own async `subagent` call with `{agent, task}`. That is the
+- Only the root launches or resumes lanes. No lane pushes; only the root runs `git push`.
+- Root dispatch: launch each lane as its own async `subagent` call with `{agent, task}`. Use only the
+  agents this home defines. That is the
   operator-authorised protocol here. Never launch a workflow (the `workflow` field, or the older
   `workflowScript` / `workflowScriptPath`); pi-subagents' "exactly one top-level workflow call" guidance does not apply in this home.
 - Scratch paths: call `scratch_register(path, kind, keep?, disposable?)` for every scratch worktree,

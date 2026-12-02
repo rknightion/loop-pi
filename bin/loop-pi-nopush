@@ -2,6 +2,8 @@
 # Honest-mistake fence for network Git pushes from a background runner and its tools.
 # Not an OS boundary: explicit pushurl, scrubbed env, Git libraries and API writes bypass it.
 set -eu
+# The claim holder belongs to the root, not this runner or its tools.
+unset LOOP_PI_SESSION_ID
 # pi-subagents records no boot id for a launcher run, since a broker launcher may start the runner
 # under another kernel. This wrapper execs on the same machine, so it adds the boot id pi-subagents
 # itself reads (/proc/sys/kernel/random/boot_id on Linux, sysctl kern.bootsessionuuid on macOS,

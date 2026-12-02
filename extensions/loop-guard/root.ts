@@ -96,6 +96,7 @@ export default function (pi: ExtensionAPI) {
     wake();
     lanePins = pinLanes(ctx);
     const sessionId = ctx.sessionManager.getSessionId();
+    process.env.LOOP_PI_SESSION_ID = sessionId;
     try {
       const replacement = registerSubagentCapabilityCeiling({
         sessionId, source: "loop-guard", ceiling: { allowedAgents: [...C3_AGENTS] },
@@ -134,6 +135,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", () => {
+    delete process.env.LOOP_PI_SESSION_ID;
     capabilityRegistration?.dispose();
     capabilityRegistration = undefined;
     childRegistration?.dispose();

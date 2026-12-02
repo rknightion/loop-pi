@@ -9,7 +9,7 @@ const writerTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "wat
 const expectations: Record<string, { tools: string[]; allowedAgents?: string[] }> = {
   worker: { tools: writerTools },
   composer: { tools: writerTools },
-  senior: { tools: [...writerTools, "subagent"], allowedAgents: ["scout", "worker", "reviewer"] },
+  senior: { tools: [...writerTools, "subagent"] },
   "senior-escalation": { tools: writerTools },
   reviewer: { tools: ["read", "grep", "find", "ls", "bash"] },
   scout: { tools: ["read", "grep", "find", "ls", "bash"] },

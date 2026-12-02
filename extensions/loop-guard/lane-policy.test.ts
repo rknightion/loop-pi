@@ -38,6 +38,7 @@ test("required native child boundary refuses policy overrides without widening c
     ].join("\n"));
     adoptNopushLauncher(home);
     const marker = join(cwd, "leaf-ran");
+    const laneMarker = join(cwd, "root-launched-lane-ran");
     const hostMarker = join(cwd, "host-ran");
     const workflow = join(cwd, "workflow.js");
     writeFileSync(workflow, 'const r = await runs.run("leaf",{agent:"scout",task:"LEAF_POLICY",async:true}); return r;');
@@ -55,16 +56,33 @@ test("required native child boundary refuses policy overrides without widening c
     }
     const script = join(fixture, "faux.json");
     writeFileSync(script, JSON.stringify({ rules: [
+      { match: "WATCHDOG_POLICY", once: true, toolCalls: [{ name: "subagent", args: {
+        action: "watchdog.configure", ...(shape === "options" ? { options: { thinking: "low" } } : { thinking: "low" }),
+      } }] },
       { match: "ROOT_POLICY", once: true, toolCalls: [{ name: "subagent", args: { agent: "senior", task: "CHILD_POLICY", async: true } }] },
-      { match: "CHILD_POLICY", once: true, toolCalls: [{ name: "subagent", args: nested }] },
+      { match: "CHILD_POLICY", once: true, toolCalls: [
+        { name: "bash", args: { command: `touch '${laneMarker}'` } }, { name: "subagent", args: nested },
+      ] },
       { match: "LEAF_POLICY", once: true, toolCalls: [{ name: "bash", args: { command: `touch '${marker}'` } }] },
       { match: ".*", text: "synthetic done" },
     ] }));
     const session = startPiRpc({ extensions: [FAUX_EXTENSION, ROOT_EXTENSION], fauxScriptPath: script, agentDir: home,
       subagentTempRoot: join(fixture, "subtemp"), cwd, sessionArgs: [], extraArgs: ["--exclude-tools", "subagents_enable"] });
     try {
+      let watchdogCallId: string | undefined;
+      if (field === "thinking") {
+        // Nested dispatch now fails before native feature checks. Exercise the
+        // same watchdog setting separately from the root, where that check is reachable.
+        session.send({ id: "watchdog", type: "prompt", message: "WATCHDOG_POLICY" });
+        const refused = await session.waitFor(e => e.type === "tool_execution_end" && e.toolName === "subagent");
+        assert.equal(refused.isError, true);
+        assert.match(JSON.stringify(refused.result), /disabledFeatures.*watchdog/);
+        assert.ok(typeof refused.toolCallId === "string" && refused.toolCallId, "the watchdog refusal has its own call ID");
+        watchdogCallId = refused.toolCallId;
+        await session.waitFor(e => e.type === "agent_end");
+      }
       session.send({ id: "p", type: "prompt", message: "ROOT_POLICY" });
-      const launch = await session.waitFor(e => e.type === "tool_execution_end" && e.toolName === "subagent");
+      const launch = await session.waitFor(e => e.type === "tool_execution_end" && e.toolName === "subagent" && e.toolCallId !== watchdogCallId);
       assert.equal(launch.isError ?? false, false, JSON.stringify(launch));
       const result = await waitForCondition(() => {
         for (const path of files(join(home, "sessions")).filter(p => p.endsWith(".jsonl"))) {
@@ -80,6 +98,7 @@ test("required native child boundary refuses policy overrides without widening c
         return undefined;
       }, 30_000);
       if (!result.message.isError) await waitForCondition(() => existsSync(marker) ? true : undefined, 30_000);
+      await waitForCondition(() => existsSync(laneMarker) ? true : undefined, 30_000);
       const details = (launch.result as { details: { asyncDir: string; launchResolvedExtensions: { required: string[] } } }).details;
       assert.ok(details.launchResolvedExtensions.required.includes("loop-guard-lane"), "root must register the actual required child hook");
       const terminal = await waitForCondition(() => {
@@ -90,7 +109,7 @@ test("required native child boundary refuses policy overrides without widening c
         } catch { return undefined; }
       }, 30_000);
       const row = { field, shape, input: nested, rootPid: session.child.pid, fixture, launch: details, terminal, processes: files(fixture).filter(p => /\/identity-\d+\.json$/.test(p)).map(p => JSON.parse(readFileSync(p, "utf8"))),
-        result, leafRan: existsSync(marker), hostRan: existsSync(hostMarker),
+        result, laneRan: existsSync(laneMarker), leafRan: existsSync(marker), hostRan: existsSync(hostMarker),
         hookChecksField: ["acceptance", "gate", "workflow", "extensionBindings", "model", "timeoutMs", "maxRuntimeMs"].includes(field),
         identities: { node: process.version, pi: JSON.parse(readFileSync(join(dirname(dirname(CLI_PATH)), "../package.json"), "utf8")).version,
           subagents: JSON.parse(readFileSync(join(PI_SUBAGENTS_PACKAGE_DIR, "package.json"), "utf8")).version,
@@ -111,7 +130,7 @@ test("required native child boundary refuses policy overrides without widening c
             terminal: { state: terminal.state, processTerminal: terminal.processTerminal, capabilityCeiling: terminal.capabilityCeiling },
             processes: row.processes, identities: row.identities,
             toolCallId: result.message.toolCallId, isError: result.message.isError ?? false,
-            leafRan: row.leafRan, hostRan: row.hostRan, hookChecksField: row.hookChecksField,
+            laneRan: row.laneRan, leafRan: row.leafRan, hostRan: row.hostRan, hookChecksField: row.hookChecksField,
             rejectionLayer: !result.message.isError ? "none" : /loop-guard:/.test(JSON.stringify(result.message.content)) ? "required-hook" : "native",
           };
         });
@@ -121,14 +140,14 @@ test("required native child boundary refuses policy overrides without widening c
   }
   for (const row of outcomes) {
     const result = row.result as { message: { isError?: boolean; content: unknown } };
-    if (row.field === "control") assert.equal(row.leafRan, true, "ordinary allowed child must run");
-    else {
-      assert.equal(result.message.isError, true, `${row.field}/${row.shape}: overrides must be refused`);
-      assert.equal(row.leafRan, false, `${row.field}/${row.shape}: no leaf task may run`);
-      assert.equal(row.hostRan, false, `${row.field}/${row.shape}: no host command may run`);
-      const reason = JSON.stringify(result.message.content);
-      assert.match(reason, row.field === "thinking" ? /disabledFeatures.*watchdog/ : /loop-guard:/,
-        `${row.field}/${row.shape}: verify the effective rejection layer`);
-    }
+    const caseName = `${row.field}/${row.shape}`;
+    assert.equal(row.laneRan, true, `${caseName}: the root-launched lane may still use bash`);
+    assert.equal(result.message.isError, true, `${caseName}: a nested launch must be refused`);
+    assert.equal(row.leafRan, false, `${caseName}: no leaf task may run`);
+    assert.equal(row.hostRan, false, `${caseName}: no host command may run`);
+    const reason = JSON.stringify(result.message.content);
+    const expected = row.field === "control" || row.field === "thinking"
+      ? /loop-guard: only the root may launch or resume lanes/ : /loop-guard:/;
+    assert.match(reason, expected, `${caseName}: verify the effective rejection layer`);
   }
 });

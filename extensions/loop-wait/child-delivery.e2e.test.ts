@@ -1,7 +1,8 @@
 // End-to-end: a senior lane that launches a child gets the child's result back in the same lane
 // run. pi-subagents gives a child runtime no completion notifier, and loop-pi turns its `bg_wait`
 // off, so without loop-wait's lane delivery the senior settles still waiting and its work is lost.
-// Real pinned pi CLI, real pi-subagents, faux provider; root -> senior -> scout (depth 2).
+// Real pinned pi CLI, real pi-subagents, faux provider. The fixture permits legacy nested work;
+// the managed root and lane guards intentionally do not.
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,7 +11,6 @@ import { adoptNopushLauncher } from "../test-support/lane-agents.ts";
 import {
   FAUX_EXTENSION,
   PI_SUBAGENTS_PACKAGE_DIR,
-  ROOT_EXTENSION,
   cleanupAll,
   freshDir,
   readTextFile,
@@ -21,6 +21,7 @@ import {
 
 after(() => cleanupAll());
 
+const WAIT_LANE = join(import.meta.dirname, "lane.ts");
 const SEED = "CHILD_SEED_4242";
 const SEED2 = "CHILD_SEED_9999";
 
@@ -71,13 +72,13 @@ function setupHome(): { agentDir: string; subagentTemp: string; cwd: string } {
     join(agentDir, "settings.json"),
     JSON.stringify({ packages: [PI_SUBAGENTS_PACKAGE_DIR], subagents: { agentExcludeDirs: ["~/.agents"] } }),
   );
-  // Same wait setting as the installed home: no `bg_wait` for any runtime.
+  // Keep the shipped wait setting. Only this fixture permits depth 2 to watch legacy delivery.
   mkdirSync(join(agentDir, "extensions", "subagent"), { recursive: true });
   writeFileSync(join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ waitTool: false, maxSubagentDepth: 2 }));
   const agent = (name: string, extra: string[]) =>
     writeFileSync(
       join(agentDir, "agents", `${name}.md`),
-      ["---", `name: ${name}`, `description: faux ${name}`, ...extra, "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "", `You are a test ${name}.`].join("\n"),
+      ["---", `name: ${name}`, `description: faux ${name}`, ...extra, "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}, ${WAIT_LANE}`, "model: faux/faux-1", "---", "", `You are a test ${name}.`].join("\n"),
     );
   agent("senior", ["tools: bash, subagent", "allowedAgents: scout", "maxSubagentDepth: 2"]);
   agent("scout", ["tools: bash"]);
@@ -201,7 +202,7 @@ for (const shape of SHAPES) {
       { match: ".*", text: "ok" },
     ]);
     const session = startPiRpc({
-      extensions: [FAUX_EXTENSION, ROOT_EXTENSION],
+      extensions: [FAUX_EXTENSION],
       fauxScriptPath: fauxScript,
       agentDir,
       subagentTempRoot: subagentTemp,

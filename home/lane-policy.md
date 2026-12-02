@@ -16,6 +16,7 @@ never. A status change or acceptance tick you want goes in your lane return. The
 
 - Work in the worktree LANE.md or the brief names, and only there. Put evidence and logs under
   `<run dir>/<lane>/` (a reviewer or scout writes none).
+- Do not launch or resume other lanes. Ask the root if another lane is needed.
 - Stay inside the brief's Scope. Another live lane may be in the files listed under "Others live
   in": keep your change inside your own functions there. For a root-owned file, write the hunk to
   `<run dir>/<lane>/<file>.hunk.patch`, say so, and do not apply it.
