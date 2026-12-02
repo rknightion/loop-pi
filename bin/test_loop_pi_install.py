@@ -1209,7 +1209,9 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(m.missing_extensions(prefix).count(entry), 1)
         manifest = {"label": "x", "missing_extensions": []}
         root = m.launcher_text(prefix, self.tmp / "h", "/usr/bin/node", manifest, "loop-pi", "loop-pi-install")
-        self.assertIn(f"--extension '{prefix}/extensions/{entry}'", root)
+        speed_flag = f"--extension '{prefix}/extensions/{entry}'"
+        timing_flag = f"--extension '{prefix}/extensions/call-timing/index.ts'"
+        self.assertLess(root.index(speed_flag), root.index(timing_flag))
         rels = {rel for rel, _ in m.source_files()}
         # tier.ts is also imported by loop-guard/lane.ts in every lane.
         self.assertTrue({f"extensions/{entry}", "extensions/speed/tier.ts"} <= rels)

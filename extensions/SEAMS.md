@@ -383,7 +383,7 @@ arguments last, after its provider, model and thinking flags, so explicit caller
 ## Recorded timing seam
 
 `extensions/call-timing/index.ts` retains assistant metadata `loopPiTiming` with
-`{firstTokenAt: epoch ms | null, attempts: null, processingMs: int | null, headers: {x-request-id?, x-ratelimit-remaining-requests?, x-ratelimit-reset-requests?, service-tier?}}`.
+`{firstTokenAt: epoch ms | null, attempts: null, processingMs: int | null, headers: {x-request-id?, x-ratelimit-remaining-requests?, x-ratelimit-reset-requests?, service-tier?}, requestedServiceTier?: "priority" | "ultrafast"}`.
 The root launcher loads it, and loop-guard root registers it as a required
 child extension (including children declaring `extensions: []`).
 
@@ -401,8 +401,11 @@ child extension (including children declaring `extensions: []`).
 - Only the four named response headers are retained, matched case-insensitively and stored with
   lowercase names. No request headers or full response headers are recorded. `processingMs` is the
   nonnegative 32-bit integer supplied by `openai-processing-ms`, or null if absent/invalid; no
-  rounding, truncation or inference from elapsed time. `service-tier` is a response header only,
-  never substituted from the request setting or response body.
+  rounding, truncation or inference from elapsed time. `headers["service-tier"]` records the
+  provider’s response header when present.
+- `requestedServiceTier` records `service_tier` from the request payload after speed is applied.
+  It is absent when the payload has no supported paid tier. It records what the request asked for
+  even when the provider supplies no response header or reports a different tier.
 - `droppedReasoning` is an additive field: `{count: int, reasons: {<reason>: int}}`, summed over every
   `openai_input_transformations` diagnostic (pi-ai 1.6.0) on the assistant message, one count per
   removed reasoning item (`type: "reasoning"`, `action: "removed"`), keyed by its reason (e.g.
@@ -1510,7 +1513,9 @@ provider's business; nothing here checks it.
 - **Requests.** The root adds its tier in `before_provider_request`. `loop-guard/lane.ts` reads
   `speed.json` from the lane's run dir (its environment's, else the one the root bound) before every
   request and adds the lanes' tier, so a change reaches running lanes at their next request. The root's
-  tier never reaches a lane. A nested child with no run dir stays Standard.
+  tier never reaches a lane. A nested child with no run dir stays Standard. Pi passes each hook the
+  preceding hook’s payload, so the root launcher loads speed before call-timing, and the required
+  child extensions load the lane guard before call-timing. See [Recorded timing seam](#recorded-timing-seam).
 - **Status.** Status key `speed`, `speed root <std|fast|ultra> · lanes <std|fast|ultra>`, shown while a run
   dir exists and cleared at `session_shutdown`.
 - pi prices `priority` at its Fast multiplier but has none for `ultrafast`, so pi's own session cost

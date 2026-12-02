@@ -19,6 +19,7 @@ export interface CallTiming {
   attempts: null;
   processingMs: number | null;
   headers: Record<string, string>;
+  requestedServiceTier?: "priority" | "ultrafast";
   /** Additive: present only when pi reported dropped OpenAI reasoning items. Counts and reasons only. */
   droppedReasoning?: DroppedReasoning;
 }
@@ -158,6 +159,13 @@ export default function (pi: ExtensionAPI) {
     closeProgress("abandoned", null);
   });
 
+  // The launcher and child registration put the speed hook before this observer.
+  pi.on("before_provider_request", ({ payload }) => {
+    if (!timing) return;
+    const tier = (payload as { service_tier?: unknown } | null | undefined)?.service_tier;
+    if (tier === "priority" || tier === "ultrafast") timing.requestedServiceTier = tier;
+    else delete timing.requestedServiceTier;
+  });
   pi.on("after_provider_response", (event) => {
     if (progress) observeResponse(progress, headerValue(event.headers, "x-request-id"), Date.now());
     if (!timing) return;
