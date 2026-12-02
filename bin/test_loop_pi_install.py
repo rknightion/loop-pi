@@ -193,6 +193,7 @@ m.render_policy(prefix, "the loop-pi home templates")
             self.assertIn("bin/loop-pi-nopush", receipt["files"])
             config = json.loads((home / "extensions/subagent/config.json").read_text())
             self.assertEqual(config["runnerLaunchers"], {"nopush": [str(wrapper)]})
+            self.assertEqual(config["maxActiveAsyncRunsPerSession"], 35)
             for path in (home / "agents").glob("*.md"):
                 front = path.read_text().split("---", 2)[1].splitlines()
                 # No push twins exist: every lane agent runs behind the wrapper, and none grants a push.
