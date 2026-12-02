@@ -17,7 +17,7 @@ const fresh = (prefix: string) => {
   dirs.push(d);
   return d;
 };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 }).trim();
 
 function setup(opts: { marker?: boolean } = {}) {
   const repo = fresh("lw-repo-");
@@ -157,6 +157,45 @@ test("other launches are left alone: no isolation, an unsupported landing, no br
     assert.equal(input.isolation, "worktree", "a legacy run keeps pi-subagents' own worktree");
   } finally {
     legacy.restore();
+  }
+});
+
+test("fresh lane base preflight refreshes tracking refs, fetches exact commits, and refuses missing bases", async () => {
+  const s = setup();
+  try {
+    const origin = fresh("lw-origin-");
+    git(s.repo, "clone", "-q", s.repo, origin);
+    git(origin, "config", "user.email", "t@example.com");
+    git(origin, "config", "user.name", "t");
+    git(origin, "config", "commit.gpgsign", "false");
+    git(s.repo, "remote", "add", "origin", origin);
+    git(s.repo, "fetch", "-q", "origin");
+    const original = git(s.repo, "rev-parse", "HEAD");
+    git(origin, "commit", "-qm", "exact base", "--allow-empty");
+    const exact = git(origin, "rev-parse", "HEAD");
+    git(origin, "commit", "-qm", "fresh tip", "--allow-empty");
+    const tip = git(origin, "rev-parse", "HEAD");
+    assert.equal(git(s.repo, "rev-parse", "origin/main"), original);
+
+    const pinned = await s.launch(brief("L1", "T1"), { worktree: true, options: { baseRef: exact } });
+    assert.equal(pinned.result, undefined, "fetch an absent full commit from origin");
+    assert.equal(git(s.path("L1"), "rev-parse", "HEAD"), exact, "never substitute the remote tip for a pin");
+    assert.equal((pinned.input.options as Record<string, unknown>).baseRef, undefined, "native pi-subagents does not accept a full commit as baseRef");
+
+    const tracked = await s.launch(brief("L2", "T2"), { worktree: true, baseRef: "origin/main" });
+    assert.equal(tracked.result, undefined);
+    assert.equal(git(s.path("L2"), "rev-parse", "HEAD"), tip);
+    assert.equal(git(s.repo, "rev-parse", "HEAD"), original, "fetch does not advance the root branch");
+
+    const existing = branches(s.repo);
+    git(s.repo, "update-ref", "refs/remotes/origin/gone", original);
+    const missing = await s.launch(brief("L3", "T3"), { worktree: true, baseRef: "refs/remotes/origin/gone" });
+    assert.equal(missing.result?.block, true, "a cached tip must not hide a deleted remote branch");
+    assert.match(missing.result?.reason ?? "", /base .*origin\/gone.*could not be fetched.*origin/);
+    assert.equal(missing.input.cwd, undefined);
+    assert.deepEqual(branches(s.repo), existing, "refusal does not allocate another branch");
+  } finally {
+    s.restore();
   }
 });
 
