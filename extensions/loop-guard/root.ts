@@ -111,6 +111,7 @@ export default function (pi: ExtensionAPI) {
     childRegistration?.dispose();
     childRegistration = undefined;
     childRegistrationFailed = false;
+    // Call-timing observes the payload after the lane guard sets the tier.
     const extensions: { id: string; path: string }[] = [
       { id: "loop-guard-lane", path: fileURLToPath(new URL("./lane.ts", import.meta.url)) },
       { id: "loop-call-timing", path: fileURLToPath(new URL("../call-timing/index.ts", import.meta.url)) },

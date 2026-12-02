@@ -8,6 +8,7 @@ import { cleanupAll, freshDir, PI_SUBAGENTS_PACKAGE_DIR, ROOT_EXTENSION, startPi
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENTRY = join(HERE, "index.ts");
 const PROVIDER = join(HERE, "test-support", "provider.ts");
+const SPEED = join(HERE, "..", "speed", "index.ts");
 after(cleanupAll);
 
 function setup(script: object) {
@@ -82,6 +83,37 @@ for (const kind of ["text", "thinking"]) {
   });
 }
 
+test("root persists the provider request tier across /speed changes", async () => {
+  const f = setup({ responses: [{ "service-tier": "default" }] });
+  const session = startPiRpc({
+    extensions: [PROVIDER, SPEED, ENTRY], fauxScriptPath: f.path, agentDir: f.home,
+    subagentTempRoot: join(f.home, "tmp"), cwd: f.cwd, sessionArgs: [],
+    extraArgs: ["--provider", "timing-fixture", "--model", "fixture"],
+    env: { LOOP_PI_TIMING_SCRIPT: f.path },
+  });
+  try {
+    const changes = [["fast", "priority"], ["ultrafast", "ultrafast"], ["standard", undefined]];
+    for (const [index, [speed, tier]] of changes.entries()) {
+      const id = `speed-${index}`;
+      session.send({ id, type: "prompt", message: `/speed root ${speed}` });
+      const response = await session.waitFor((event) => event.type === "response" && event.id === id);
+      assert.equal(response.success, true);
+      session.send({ id: `timing-${index}`, type: "prompt", message: "Exercise scripted timing stream." });
+      await session.waitFor((event) => event.type === "agent_settled" &&
+        session.events.filter((seen) => seen.type === "agent_settled").length > index);
+      const trace = JSON.parse(readFileSync(f.trace, "utf8"));
+      assert.equal(trace.serviceTier, tier, "fixture provider sees the wire tier");
+      const timing = assistants(f.home).at(-1)?.loopPiTiming;
+      assert.ok(timing, `assistant timing must be persisted; stderr=${session.stderr.join("")}`);
+      assert.equal(timing.requestedServiceTier, tier, "assistant timing matches the provider payload");
+      assert.equal(Object.hasOwn(timing, "requestedServiceTier"), tier !== undefined);
+      assert.equal(timing.headers["service-tier"], "default");
+    }
+  } finally {
+    await session.close();
+  }
+});
+
 test("empty stream has null first token and absent/invalid metadata is not invented", async () => {
   const f = await run({ kind: "empty", responses: [{ "openai-processing-ms": "47ms" }] });
   assert.deepEqual(f.message?.loopPiTiming, { firstTokenAt: null, attempts: null, processingMs: null, headers: {} });
@@ -111,13 +143,17 @@ test("empty stream has null first token and absent/invalid metadata is not inven
     // flag in the child; only the host's required-child registration can install the emitter.
     const probe = join(HERE, "test-support", "spawn.ts");
     const spawnResult = join(f.home, "spawn.json");
+    const runDir = freshDir("call-timing-run-");
     const session = startPiRpc({
-      extensions: [PROVIDER, probe, host], fauxScriptPath: f.path, agentDir: f.home,
+      extensions: [PROVIDER, probe, host, SPEED], fauxScriptPath: f.path, agentDir: f.home,
       subagentTempRoot: join(f.home, "tmp"), cwd: f.cwd, sessionArgs: [],
       extraArgs: ["--provider", "timing-fixture", "--model", "fixture"],
-      env: { LOOP_PI_TIMING_SCRIPT: f.path, LOOP_PI_TIMING_SPAWN_RESULT: spawnResult },
+      env: { LOOP_PI_TIMING_SCRIPT: f.path, LOOP_PI_TIMING_SPAWN_RESULT: spawnResult, LOOP_PI_RUN_DIR: runDir },
     });
     try {
+      session.send({ id: "lane-speed", type: "prompt", message: "/speed lanes ultrafast" });
+      const response = await session.waitFor((event) => event.type === "response" && event.id === "lane-speed");
+      assert.equal(response.success, true);
       session.send({ id: "spawn", type: "prompt", message: "SPAWN_TIMING" });
       const message = await waitForCondition(() => assistants(f.home).find((m) => m.provider === "timing-fixture"), 30_000);
       assert.equal(message.loopPiTiming?.attempts, null, `child metadata missing; stderr=${session.stderr.join("")}`);
@@ -145,6 +181,8 @@ test("empty stream has null first token and absent/invalid metadata is not inven
         return { terminal, status };
       }, 30_000);
       assert.equal(completed.status.state, "complete", `timing child must finish successfully before parent teardown: ${JSON.stringify({ error: completed.status.error, steps: completed.status.steps, stderr: session.stderr.join("") })}`);
+      assert.equal(trace.serviceTier, "ultrafast", "fixture child provider sees the lane tier");
+      assert.equal(message.loopPiTiming.requestedServiceTier, trace.serviceTier);
       assert.equal(completed.status.runId, runId);
       assert.equal(completed.status.steps.length, 1);
       const acceptance = completed.status.steps[0].acceptance;

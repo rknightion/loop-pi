@@ -11,7 +11,7 @@ export default function (pi: ExtensionAPI) {
     void (async () => {
       const script = JSON.parse(readFileSync(process.env.LOOP_PI_TIMING_SCRIPT!, "utf8"));
       const message = { ...fauxAssistantMessage(""), provider: model.provider, model: model.id, api: model.api, timestamp: Date.now() };
-      await options?.onPayload?.({ fixture: true }, model);
+      const payload = await options?.onPayload?.({ fixture: true }, model) as { service_tier?: string } | undefined;
       for (const headers of script.responses ?? []) await options?.onResponse?.({ status: 200, headers }, model);
       output.push({ type: "start", partial: message });
       const kind = script.kind ?? "text";
@@ -32,7 +32,7 @@ export default function (pi: ExtensionAPI) {
         else message.content = [{ type: "thinking", thinking: content }];
         output.push({ type: kind === "text" ? "text_delta" : "thinking_delta", contentIndex: 0, delta: secondDelta, partial: message });
         output.push({ type: kind === "text" ? "text_end" : "thinking_end", contentIndex: 0, content, partial: message });
-        if (script.trace) writeFileSync(script.trace, JSON.stringify({ first, second }));
+        if (script.trace) writeFileSync(script.trace, JSON.stringify({ first, second, serviceTier: payload?.service_tier }));
       }
       message.stopReason = "stop";
       output.push({ type: "done", reason: "stop", message });
