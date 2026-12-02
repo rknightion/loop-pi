@@ -17,6 +17,7 @@ import { parseLaneBinding } from "./push-grant.ts";
 import { bashProtectedPath, isLoopControlToolPath, protoActive, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { laneIdFromBrief, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush } from "./push-log.ts";
 import { capLaneAssistantMessage } from "../loop-state/return-cap.ts";
+import { readSpeed, withTier } from "../speed/tier.ts";
 
 export { isLoopControlToolPath };
 
@@ -179,6 +180,12 @@ export default function (pi: ExtensionAPI) {
   });
 
   installModelFamily(pi);
+  // The owner's lane speed (SEAMS "Speed"), read before every request so a /speed change in the root
+  // applies from this lane's next request. No run dir or no file: the provider's default tier.
+  pi.on("before_provider_request", (event) => {
+    const speed = readSpeed(runDir);
+    return speed ? withTier(event.payload, speed.lanes) : undefined;
+  });
   installRequestCeiling(pi);
   installRetryBackoff(pi);
 }

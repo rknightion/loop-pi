@@ -1487,6 +1487,35 @@ off no file outside settings is read and nothing is fetched.
 - loop-continuation calls `readPlanUsage` itself, fresh and outside this throttle, for a quota failure
   ("Automatic root recovery").
 
+## Speed
+
+`extensions/speed/` is a root-only extension (the installer's root extension set; it does nothing in a
+`PI_SUBAGENT_CHILD=1` process) that sets the OpenAI service tier the owner chose for the root and for
+the lanes. Tiers: `standard` (no `service_tier` is sent, so the provider's default applies), `fast`
+(`"priority"`) and `ultrafast` (`"ultrafast"`). Which tiers a model and account accept is the
+provider's business; nothing here checks it.
+
+- **State.** `<run dir>/speed.json`, `{root, lanes, at}`, replaced whole by rename (`speed/tier.ts`).
+  The root writes it; the model cannot, as everything under the run dir outside a lane worktree is
+  harness-only. A malformed or missing file reads as Standard for both. Each change is also appended to
+  the session as a `loop-pi-speed` entry `{root, lanes}`.
+- **Launch question.** At `session_start` with reason `startup`, in the terminal UI only
+  (`ctx.mode === "tui"`), with a run dir and no `speed.json` yet, the root asks for the root's tier,
+  then the lanes', each with a 60 s timeout; a dismissed or timed-out question is Standard. It is not
+  awaited, so startup is never held up. RPC, print and `--plain` sessions are never asked. A restarted
+  root with a `speed.json` keeps it.
+- **`/speed [root|lanes|both] [standard|fast|ultrafast]`** (`normal` and `default` mean standard)
+  changes either or both; with no arguments it asks for both, keeping a dismissed one. Without a run dir
+  it sets the root only.
+- **Requests.** The root adds its tier in `before_provider_request`. `loop-guard/lane.ts` reads
+  `speed.json` from the lane's run dir (its environment's, else the one the root bound) before every
+  request and adds the lanes' tier, so a change reaches running lanes at their next request. The root's
+  tier never reaches a lane. A nested child with no run dir stays Standard.
+- **Status.** Status key `speed`, `speed root <std|fast|ultra> · lanes <std|fast|ultra>`, shown while a run
+  dir exists and cleared at `session_shutdown`.
+- pi prices `priority` at its Fast multiplier but has none for `ultrafast`, so pi's own session cost
+  understates Ultrafast requests. The provider's response tier is what was served.
+
 ## Loop status line
 
 `extensions/loop-status/` is a root-only extension (listed in the installer's root extension set

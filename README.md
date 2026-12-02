@@ -72,6 +72,10 @@ Three pi extensions, a home template and an installer:
   on, instead of the `done` pi reports each time a run settles; a root that settles with nothing
   left to wait on reports that it needs the owner, and only a closed loop reports done. Each lane
   shows as a child row while it runs and is cleared when it ends.
+- `extensions/speed` sets the OpenAI speed (Standard, Fast or Ultrafast) for the root and for the lanes.
+  A terminal launch asks for both (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
+  `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
+  the run dir before every request.
 - `extensions/plan-usage` (off by default) shows the ChatGPT plan usage in the status bar, such as
   `codex 82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`, or `codex ?` when it cannot be read. pi's own
   ChatGPT sign-in exposes no usage, so it reads the Codex CLI's sign-in (`auth.json` in `$CODEX_HOME`,
