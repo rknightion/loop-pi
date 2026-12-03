@@ -215,7 +215,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@bd1afed34c6e9f33f4d91b4ec90ba1ebbe6bc5b0 # v1.42.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@7ce34ce87be8025f55507231f7835e4f4ca2e5ee # v1.42.1
 
   zizmor:
     name: zizmor
@@ -223,7 +223,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@bd1afed34c6e9f33f4d91b4ec90ba1ebbe6bc5b0 # v1.42.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@7ce34ce87be8025f55507231f7835e4f4ca2e5ee # v1.42.1
 
   # The single required check. It fails unless every gate above succeeded; macOS may be skipped
   # only when the changes job succeeded and decided that only README.md changed; actionlint runs on
