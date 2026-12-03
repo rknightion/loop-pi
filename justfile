@@ -17,19 +17,19 @@ setup:
 [group('dev')]
 fmt:
     just --fmt
-    uv run --locked ruff format {{ python_tools }}
+    uv run --locked ruff format --no-cache {{ python_tools }}
 
 # Fail if the justfile or adopted Python tools are not formatted
 [group('check')]
 fmt-check:
     just --fmt --check
-    uv run --locked ruff format --check {{ python_tools }}
+    uv run --locked ruff format --check --no-cache {{ python_tools }}
 
 # Type-check the extensions, lint adopted tools and parse the legacy tools and scanner
 [group('check')]
 lint:
     npx tsc --noEmit -p tsconfig.json
-    uv run --locked ruff check {{ python_tools }}
+    uv run --locked ruff check --no-cache {{ python_tools }}
     uv run --locked python -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' bin/loop-pi-install bin/loop-pi-preflight bin/loop-pi-audit bin/leak-scan bin/leak-terms-hash bin/loop-state bin/loop-gate-lock
 
 # Type-check the adopted Python tools
