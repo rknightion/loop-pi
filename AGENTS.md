@@ -95,8 +95,14 @@ git hooks.
 
 ## Python
 
-The floor is Python 3.15, pinned in `.python-version` and used by CI. The Python tools in `bin/`
-carry an identical `python-floor` block that re-runs them under `python3.15` (on `PATH`, absolute entries
+The floor is Python 3.15, pinned in `.python-version` and used by CI. From the checkout, use
+`uv run --locked python` for Python utilities and tests. The `just` format, lint and type-check
+recipes currently adopt Ruff and ty for the progress reader only. The legacy tools and fixtures
+keep their existing parse and test checks until they can be adopted without changing the scanner
+or removing those checks.
+
+Installed and cross-checkout launchers must not run through a uv project. The native Python
+entry points in `bin/` carry an identical `python-floor` block that re-runs them under `python3.15` (on `PATH`, absolute entries
 only so `.` or an empty entry never runs a file from the current directory; then in Homebrew) or a 3.15 that `uv python find` resolves, and otherwise exits non-zero saying how to get 3.15.
 uv only ever resolves a path, run from `/` with `--directory /` (which beats `UV_WORKING_DIR`), `VIRTUAL_ENV` and
 `CONDA_PREFIX` emptied and `--no-project --no-config`; the tool then execs that path and keeps the caller's directory. Never run uv from the caller's
@@ -105,7 +111,9 @@ steer or run code from whatever repository the user is in. The hooks resolve the
 A new tool in `bin/` carries the block too; `bin/test_python_floor.py` pins it. `bin/leak-scan` is the
 one exception and stays stdlib and version-agnostic, because the git hooks run it and must keep
 scanning on a host without 3.15. The hooks prefer 3.15 and fall back to `python3`; never make them
-refuse a commit for want of 3.15. No shims or CI legs for older versions.
+refuse a commit for want of 3.15. The separate vended privacy sweep also stays as delivered by
+its owner. Neither scanner is formatted or type-checked by this project. No shims or CI legs
+for older versions.
 
 ## Task tracking
 
