@@ -6,6 +6,11 @@
       "description": "pi and pi-subagents change their extension API between minor versions. A bump needs the extension tests and a live loop, so it waits for approval on the dependency dashboard instead of opening on its own.",
       "matchPackageNames": ["@earendil-works/pi-coding-agent", "pi-subagents"],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "cross-spawn 8 has no default export and the extensions import it that way, so the update fails every test job. Remove this rule once that import is changed.",
+      "matchPackageNames": ["cross-spawn"],
+      "allowedVersions": "<8"
     }
   ],
   "customManagers": [
