@@ -96,7 +96,8 @@ script payload and the settings keys.
 ## Install
 
 You need Node 22.19 or later, npm, Python 3.15 or later and git, on macOS or Linux. The checkout pins
-`.python-version` to 3.15 for [uv](https://docs.astral.sh/uv/). The Python tools in `bin/` re-run
+`.python-version` to 3.15 for [uv](https://docs.astral.sh/uv/). Use uv for commands run from the
+checkout. The native entry points in `bin/` re-run
 themselves under the first of `python3.15` on `PATH` (absolute entries only), Homebrew's `python3.15` or a 3.15 that uv
 resolves (installing a managed one when none exists) when `python3` is older, and otherwise exit with a
 message saying how to install 3.15. uv is only asked for a path, from `/` with its environment and
@@ -106,9 +107,12 @@ hooks keep scanning on a host without 3.15.
 
 ```sh
 git clone https://github.com/rknightion/loop-pi && cd loop-pi
-python3 bin/loop-pi-install --home ~/.loop-pi --launcher loop-pi
+uv run --locked python bin/loop-pi-install --home ~/.loop-pi --launcher loop-pi
 loop-pi --version
 ```
+
+If you are using a trusted Python 3.15 directly, you can run `python3.15 bin/loop-pi-install`
+with the same arguments. Installed launchers do not use `uv run` in the target repository.
 
 Then give the home provider credentials the way pi documents them for its agent directory, or
 supply a `models.json` through an overlay (below).

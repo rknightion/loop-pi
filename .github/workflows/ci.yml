@@ -74,11 +74,17 @@ jobs:
         with:
           python-version-file: .python-version
 
-      - name: Require Python 3.15
-        run: python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 15))'
-
       - name: Set up just
         uses: rknightion/.github/.github/actions/setup-just@47daba3c58a92980a69a843ce966a3d3e6192ab5 # v1.42.2
+
+      - name: Set up uv
+        uses: rknightion/.github/.github/actions/setup-uv@47daba3c58a92980a69a843ce966a3d3e6192ab5 # v1.42.2
+
+      - name: Sync locked Python tools
+        run: uv sync --locked
+
+      - name: Require Python 3.15
+        run: uv run --locked python -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 15))'
 
       - name: just setup
         run: just setup
@@ -111,8 +117,8 @@ jobs:
 
       # The leak leg of `just check` runs in the leak-scan job, which holds the term list; a CI
       # checkout has no installed hooks to verify.
-      - name: just fmt-check lint test
-        run: just fmt-check lint test
+      - name: just fmt-check lint typecheck test
+        run: just fmt-check lint typecheck test
 
   macos-test:
     name: just test (macOS)
@@ -142,6 +148,12 @@ jobs:
 
       - name: Set up just
         uses: rknightion/.github/.github/actions/setup-just@47daba3c58a92980a69a843ce966a3d3e6192ab5 # v1.42.2
+
+      - name: Set up uv
+        uses: rknightion/.github/.github/actions/setup-uv@47daba3c58a92980a69a843ce966a3d3e6192ab5 # v1.42.2
+
+      - name: Sync locked Python tools
+        run: uv sync --locked
 
       - name: just setup
         run: just setup
