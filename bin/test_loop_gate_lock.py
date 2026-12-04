@@ -1,28 +1,30 @@
-#!/usr/bin/env python3
 """Exercise the public gate CLI with real subprocesses in linked worktrees."""
+
 from __future__ import annotations
 
+import hashlib
 import importlib.machinery
 import importlib.util
-import hashlib
 import json
 import os
+import select
 import shlex
 import signal
-import select
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import patch
 
 CLI = Path(__file__).resolve().with_name("loop-gate-lock")
 loader = importlib.machinery.SourceFileLoader("gate_lock", str(CLI))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-m = importlib.util.module_from_spec(spec)
+# SourceFileLoader supports filename-backed specs, despite the loader protocol stub mismatch.
+spec = importlib.util.spec_from_loader(loader.name, loader)  # ty: ignore[invalid-argument-type]
+m = importlib.util.module_from_spec(cast(importlib.machinery.ModuleSpec, spec))
 loader.exec_module(m)
 
 
@@ -35,12 +37,26 @@ class GateLockTests(unittest.TestCase):
         self.repo = self.base / "repo"
         self.repo.mkdir()
         self.git("init", "-q", cwd=self.repo)
-        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture" + chr(64) + "example.invalid",
-                 "commit", "-q", "--allow-empty", "-m", "fixture", cwd=self.repo)
+        self.git(
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture" + chr(64) + "example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "fixture",
+            cwd=self.repo,
+        )
         self.other = self.base / "worktree"
         self.git("worktree", "add", "-q", "--detach", str(self.other), cwd=self.repo)
-        self.env = {**os.environ, "LOOP_PI_GATE_LOCK_DIR": str(self.base / "locks"),
-                    "LOOP_PI_RUN_DIR": "root-only", "LOOP_PI_REPO": "root-only"}
+        self.env = {
+            **os.environ,
+            "LOOP_PI_GATE_LOCK_DIR": str(self.base / "locks"),
+            "LOOP_PI_RUN_DIR": "root-only",
+            "LOOP_PI_REPO": "root-only",
+        }
         self.children = []
         self.addCleanup(self.stop_children)
 
@@ -54,11 +70,19 @@ class GateLockTests(unittest.TestCase):
             child.wait(timeout=10)
 
     def declare(self, repo, name, command):
-        (repo / "LOOP.md").write_text(f"# Loop\n## Mutexes\n- ordinary prose: advisory\n- gate: {self.name_prefix + name} | {command}\n")
+        (repo / "LOOP.md").write_text(
+            f"# Loop\n## Mutexes\n- ordinary prose: advisory\n- gate: {self.name_prefix + name} | {command}\n"
+        )
 
     def spawn(self, repo, name):
-        child = subprocess.Popen([sys.executable, str(CLI), self.name_prefix + name], cwd=repo, env=self.env,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = subprocess.Popen(
+            [sys.executable, str(CLI), self.name_prefix + name],
+            cwd=repo,
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         self.children.append(child)
         return child
 
@@ -77,18 +101,26 @@ class GateLockTests(unittest.TestCase):
         return line
 
     def timings(self, text, name):
-        records = [json.loads(line) for line in text.splitlines() if line.startswith('{"type":"loop_gate_timing"')]
+        records = [
+            json.loads(line)
+            for line in text.splitlines()
+            if line.startswith('{"type":"loop_gate_timing"')
+        ]
         self.assertEqual([r["event"] for r in records], ["waiting", "acquired", "finished"])
         self.assertEqual(len({r["invocation_uid"] for r in records}), 1)
         for record in records:
             self.assertEqual(record["v"], 1)
-            self.assertEqual(record["lock_id"], hashlib.sha256((self.name_prefix + name).encode()).hexdigest())
+            self.assertEqual(
+                record["lock_id"], hashlib.sha256((self.name_prefix + name).encode()).hexdigest()
+            )
             self.assertIsInstance(record["observed_at_ms"], int)
             self.assertNotIn(str(self.base), json.dumps(record))
             self.assertNotIn(self.name_prefix + name, json.dumps(record))
         acquired, finished = records[1:]
         self.assertEqual(acquired["wait_ms"], finished["wait_ms"])
-        self.assertGreaterEqual(finished["elapsed_ms"], finished["wait_ms"] + finished["execution_ms"])
+        self.assertGreaterEqual(
+            finished["elapsed_ms"], finished["wait_ms"] + finished["execution_ms"]
+        )
         return finished
 
     def fixture_command(self, tag, *, exit_code=0, ignore_term=False):
@@ -101,7 +133,8 @@ class GateLockTests(unittest.TestCase):
             + f"Path(base + '/{tag}-started').write_text(json.dumps(dict(os.environ)))\n"
             + "deadline = time.monotonic() + 15\n"
             + f"while not Path(base + '/{tag}-finish').exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
-            + f"sys.exit({exit_code})\n")
+            + f"sys.exit({exit_code})\n"
+        )
         return f"exec {shlex.quote(sys.executable)} {shlex.quote(str(script))}"
 
     def test_same_name_serializes_worktrees_and_failure_releases(self):
@@ -131,22 +164,33 @@ class GateLockTests(unittest.TestCase):
         self.assertGreaterEqual(second_timing["wait_ms"], 250)
         self.assertGreaterEqual(second_timing["execution_ms"], 180)
         self.assertNotEqual(first_timing["invocation_uid"], second_timing["invocation_uid"])
-        lock_path = m.account_lock_directory() / (hashlib.sha256((self.name_prefix + "shared-heavy").encode()).hexdigest() + ".lock")
+        lock_path = m.account_lock_directory() / (
+            hashlib.sha256((self.name_prefix + "shared-heavy").encode()).hexdigest() + ".lock"
+        )
         self.assertTrue(lock_path.is_file())
         self.assertFalse((self.base / "locks").exists(), "caller lock override was used")
 
     def test_caller_environment_cannot_split_lock_domain(self):
         self.declare(self.repo, "environment-domain", self.fixture_command("first"))
         self.declare(self.other, "environment-domain", self.fixture_command("second"))
-        self.env.update(HOME=str(self.base / "home-first"), TMPDIR=str(self.base / "tmp-first"),
-                        LOOP_PI_GATE_LOCK_DIR=str(self.base / "locks-first"))
+        self.env.update(
+            HOME=str(self.base / "home-first"),
+            TMPDIR=str(self.base / "tmp-first"),
+            LOOP_PI_GATE_LOCK_DIR=str(self.base / "locks-first"),
+        )
         first = self.spawn(self.repo, "environment-domain")
         self.wait_file(self.base / "first-started")
-        self.env.update(HOME=str(self.base / "home-second"), TMPDIR=str(self.base / "tmp-second"),
-                        LOOP_PI_GATE_LOCK_DIR=str(self.base / "locks-second"))
+        self.env.update(
+            HOME=str(self.base / "home-second"),
+            TMPDIR=str(self.base / "tmp-second"),
+            LOOP_PI_GATE_LOCK_DIR=str(self.base / "locks-second"),
+        )
         second = self.spawn(self.other, "environment-domain")
         time.sleep(0.3)
-        self.assertFalse((self.base / "second-started").exists(), "caller environment split the production domain")
+        self.assertFalse(
+            (self.base / "second-started").exists(),
+            "caller environment split the production domain",
+        )
         (self.base / "first-finish").touch()
         first.communicate(timeout=10)
         self.wait_file(self.base / "second-started")
@@ -216,16 +260,22 @@ class GateLockTests(unittest.TestCase):
             "cli = importlib.util.module_from_spec(spec); loader.exec_module(cli)\n"
             "real_write = os.write\n"
             "def scheduling_window(fd, data):\n"
-            "    if fd == 2 and b'\"event\":\"acquired\"' in data:\n"
+            '    if fd == 2 and b\'"event":"acquired"\' in data:\n'
             + f"        Path({str(ready)!r}).touch()\n"
             "        deadline = time.monotonic() + 10\n"
             + f"        while not Path({str(filled)!r}).exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
             "    return real_write(fd, data)\n"
             "os.write = scheduling_window\n"
-            "sys.exit(cli.main())\n")
+            "sys.exit(cli.main())\n"
+        )
         read_fd, write_fd = os.pipe()
-        child = subprocess.Popen([sys.executable, str(wrapper), self.name_prefix + "backpressure"],
-                                 cwd=self.repo, env=self.env, stderr=write_fd, stdout=subprocess.PIPE)
+        child = subprocess.Popen(
+            [sys.executable, str(wrapper), self.name_prefix + "backpressure"],
+            cwd=self.repo,
+            env=self.env,
+            stderr=write_fd,
+            stdout=subprocess.PIPE,
+        )
         self.children.append(child)
         try:
             self.wait_file(ready)
@@ -244,8 +294,10 @@ class GateLockTests(unittest.TestCase):
             deadline = time.monotonic() + 2
             while not (self.base / "sink-started").exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
-            self.assertTrue((self.base / "sink-started").exists(),
-                            "telemetry backpressure stalled the acquired gate before child execution")
+            self.assertTrue(
+                (self.base / "sink-started").exists(),
+                "telemetry backpressure stalled the acquired gate before child execution",
+            )
             (self.base / "sink-finish").touch()
             child.communicate(timeout=2)
             self.assertEqual(child.returncode, 0)
@@ -273,17 +325,24 @@ class GateLockTests(unittest.TestCase):
 class LockPathSafetyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(
-            prefix="gate-path-safety-", dir=m.pwd.getpwuid(os.getuid()).pw_dir)
+            prefix="gate-path-safety-", dir=m.pwd.getpwuid(os.getuid()).pw_dir
+        )
         # Model an account home under trusted ancestors, not a world-writable TMPDIR.
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.patch = patch.object(m.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home)))
+        self.patch = patch.object(
+            m.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))
+        )
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.directory = self.home / ".local/state/loop-pi/gate-locks"
         # Explicit modes: mkdir(parents=True) would create the ancestors under the invoking umask,
         # and a group-writable ancestor (umask 0002) is correctly refused by the code under test.
-        for directory in (self.home / ".local", self.home / ".local/state", self.home / ".local/state/loop-pi"):
+        for directory in (
+            self.home / ".local",
+            self.home / ".local/state",
+            self.home / ".local/state/loop-pi",
+        ):
             directory.mkdir()
             directory.chmod(0o755)
         self.directory.mkdir()
@@ -297,7 +356,9 @@ class LockPathSafetyTests(unittest.TestCase):
 
     def test_closed_stderr_does_not_write_timing_into_reused_lock_fd(self):
         (self.home / ".git").mkdir()
-        (self.home / "LOOP.md").write_text("## Mutexes\n- gate: closed-output | printf gate-output\n")
+        (self.home / "LOOP.md").write_text(
+            "## Mutexes\n- gate: closed-output | printf gate-output\n"
+        )
         code = (
             "import importlib.machinery, importlib.util, os, sys\n"
             "from types import SimpleNamespace\n"
@@ -308,13 +369,21 @@ class LockPathSafetyTests(unittest.TestCase):
             "cli.pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=account_home)\n"
             "sys.argv = [sys.argv[1], 'closed-output']\n"
             "os.close(2)\n"
-            "sys.exit(cli.main())\n")
-        child = subprocess.run([sys.executable, "-c", code, str(CLI), str(self.home)],
-                               cwd=self.home, stdout=subprocess.PIPE, timeout=10)
+            "sys.exit(cli.main())\n"
+        )
+        child = subprocess.run(
+            [sys.executable, "-c", code, str(CLI), str(self.home)],
+            cwd=self.home,
+            stdout=subprocess.PIPE,
+            timeout=10,
+            check=False,
+        )
         self.assertEqual(child.returncode, 0)
         self.assertEqual(child.stdout, b"gate-output")
         lock = self.directory / (hashlib.sha256(b"closed-output").hexdigest() + ".lock")
-        self.assertEqual(lock.read_bytes(), b"", "telemetry wrote into a reused closed-stderr descriptor")
+        self.assertEqual(
+            lock.read_bytes(), b"", "telemetry wrote into a reused closed-stderr descriptor"
+        )
 
     def test_symlink_parent_is_refused(self):
         self.directory.rmdir()
@@ -355,9 +424,13 @@ class LockPathSafetyTests(unittest.TestCase):
         self.assertEqual(target.read_text(), "untouched")
 
     def test_wrong_owner_is_refused(self):
-        with patch.object(m.os, "fstat", return_value=SimpleNamespace(st_mode=0o40700, st_uid=os.getuid() + 1)):
-            with self.assertRaisesRegex(ValueError, "owner"):
-                m.validate_directory(0, account_owned=True)
+        with (
+            patch.object(
+                m.os, "fstat", return_value=SimpleNamespace(st_mode=0o40700, st_uid=os.getuid() + 1)
+            ),
+            self.assertRaisesRegex(ValueError, "owner"),
+        ):
+            m.validate_directory(0, account_owned=True)
 
 
 class LockPathSafetyUnderGroupUmaskTests(LockPathSafetyTests):
@@ -375,8 +448,13 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual(m.parse_gates(text), {"heavy": "printf hello | wc -c", "other": "true"})
 
     def test_malformed_or_duplicate_entries_fail_closed(self):
-        for entries in ("- gate: broken", "- gate: unsafe/name | true", "- gate: empty | ",
-                        "- gate: a | true\n- gate: a | false", "- gate: a | true\n- gate: b | true"):
+        for entries in (
+            "- gate: broken",
+            "- gate: unsafe/name | true",
+            "- gate: empty | ",
+            "- gate: a | true\n- gate: a | false",
+            "- gate: a | true\n- gate: b | true",
+        ):
             with self.subTest(entries=entries), self.assertRaises(ValueError):
                 m.parse_gates("## Mutexes\n" + entries)
 

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Sample PreToolUse guard for tests and as an example of the loop-guard hook contract.
 
 loop-guard runs `python3 <home>/scripts/backlog-guard.py` with a JSON payload on stdin:
@@ -8,18 +7,34 @@ denies two Backlog.md mistakes: a section-replacing flag (--notes, --plan, --fin
 `backlog task edit`, and a hand edit of a CLI-owned backlog/ directory. It fails open on input it
 cannot parse, like the guards it stands in for.
 """
+
 import json
 import re
 import shlex
 import sys
 
-REPLACING = {"--notes": "--append-notes", "--plan": "--append-plan", "--final-summary": "--append-final-summary"}
-CLI_OWNED = re.compile(r"(^|/)backlog/(tasks|drafts|docs|decisions|milestones|completed|archive)/", re.IGNORECASE)
+REPLACING = {
+    "--notes": "--append-notes",
+    "--plan": "--append-plan",
+    "--final-summary": "--append-final-summary",
+}
+CLI_OWNED = re.compile(
+    r"(^|/)backlog/(tasks|drafts|docs|decisions|milestones|completed|archive)/", re.IGNORECASE
+)
 
 
 def deny(reason: str) -> None:
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                             "permissionDecisionReason": reason}}))
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }
+        )
+    )
     sys.exit(0)
 
 

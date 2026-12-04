@@ -2,9 +2,11 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 python_tests := "bin.test_loop_pi_install bin.test_loop_pi_preflight bin.test_loop_pi_audit bin.test_leak_scan bin.test_loop_state bin.test_loop_gate_lock bin.test_python_floor bin.test_installed_python"
 # Adopt Python paths that pass the existing rules. Keep the legacy parse and test checks.
-python_ruff := "bin/verify-pi-progress.py bin/test_installed_python.py bin/test_loop_pi_audit.py bin/test_loop_pi_preflight.py"
+python_format := "bin/verify-pi-progress.py bin/test_installed_python.py bin/test_loop_pi_audit.py bin/test_loop_pi_preflight.py bin/test_loop_pi_install.py bin/test_loop_state.py"
+# Lint preflight without reformatting its pinned floor block.
+python_ruff := python_format + " bin/loop-pi-preflight"
 # Type-check the adopted native entry points without reformatting their pinned floor blocks.
-python_ty := python_ruff + " bin/loop-pi-audit bin/loop-pi-preflight bin/loop-state"
+python_ty := python_format + " bin/loop-pi-audit bin/loop-pi-preflight bin/loop-state"
 
 # List the recipes
 default:
@@ -19,13 +21,13 @@ setup:
 [group('dev')]
 fmt:
     just --fmt
-    uv run --locked ruff format --no-cache {{ python_ruff }}
+    uv run --locked ruff format --no-cache {{ python_format }}
 
 # Fail if the justfile or adopted Python files are not formatted
 [group('check')]
 fmt-check:
     just --fmt --check
-    uv run --locked ruff format --check --no-cache {{ python_ruff }}
+    uv run --locked ruff format --check --no-cache {{ python_format }}
 
 # Type-check the extensions, lint adopted Python files and parse the legacy tools and scanner
 [group('check')]
