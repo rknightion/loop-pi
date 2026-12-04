@@ -26,6 +26,7 @@ named by `--external-managed` is exempt. A retired dispatcher launcher (`loop-pi
 `<launcher>-dispatch`, generated with the in-process `loop-dispatch` provider) in `--bin` is moved
 the same way, to `<home>/backups/launchers-<UTC timestamp>/`.
 """
+
 from __future__ import annotations
 
 # python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
@@ -104,9 +105,17 @@ PI_CLI = f"node_modules/{PI_PACKAGE}/dist/bundle/cli.js"
 BUILD_MANIFEST = ".loop-pi-build.json"
 HOME_MANIFEST = ".loop-pi-managed.json"
 # Root extensions, loaded by launcher flags. Call-timing observes the payload after speed sets the tier.
-ROOT_EXTENSIONS = ("loop-guard/root.ts", "loop-wait/root.ts", "loop-continuation/index.ts", "loop-state/index.ts",
-                   "lane-worktrees/index.ts", "speed/index.ts", "call-timing/index.ts", "loop-status/index.ts",
-                   "plan-usage/index.ts")
+ROOT_EXTENSIONS = (
+    "loop-guard/root.ts",
+    "loop-wait/root.ts",
+    "loop-continuation/index.ts",
+    "loop-state/index.ts",
+    "lane-worktrees/index.ts",
+    "speed/index.ts",
+    "call-timing/index.ts",
+    "loop-status/index.ts",
+    "plan-usage/index.ts",
+)
 # Lane entries, registered by the root guard as required child extensions.
 LANE_EXTENSIONS = ("loop-guard/lane.ts", "loop-wait/lane.ts", "call-timing/index.ts")
 # The telemetry extension's entry, relative to the build prefix. The root loads it by launcher flag.
@@ -148,7 +157,11 @@ NODE_CANDIDATES = ("/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/no
 AGENT_SET = {"worker", "composer", "senior", "senior-escalation", "reviewer", "scout"}
 SMOKE_COMMAND = "loop-closeout"
 # Defaults for settings.json `loopPi`; the extensions use the same ones (model-family.ts).
-DEFAULT_FAMILY = {"provider": "openai", "pattern": r"^(gpt-6\.2-sol|gpt-6\.1-terra|gpt-6\.2-astra)$", "name": "gpt-6"}
+DEFAULT_FAMILY = {
+    "provider": "openai",
+    "pattern": r"^(gpt-6\.2-sol|gpt-6\.1-terra|gpt-6\.2-astra)$",
+    "name": "gpt-6",
+}
 DEFAULT_ROOT_ROUTE = {"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}
 EXCLUDED_PARTS = {"node_modules", "__tests__", "test-support", "fixtures"}
 
@@ -174,8 +187,12 @@ def _tree(base: Path, prefix: str) -> List[Tuple[str, Path]]:
         rel = path.relative_to(base)
         if path.is_dir() or EXCLUDED_PARTS & set(rel.parts):
             continue
-        if (path.name.endswith((".test.ts", ".test.mjs", "test-helpers.ts")) or path.name.startswith("test-")
-                or path.name == ".DS_Store" or "__pycache__" in rel.parts):
+        if (
+            path.name.endswith((".test.ts", ".test.mjs", "test-helpers.ts"))
+            or path.name.startswith("test-")
+            or path.name == ".DS_Store"
+            or "__pycache__" in rel.parts
+        ):
             continue
         files.append((f"{prefix}/{rel.as_posix()}", path))
     return files
@@ -184,14 +201,23 @@ def _tree(base: Path, prefix: str) -> List[Tuple[str, Path]]:
 def source_files(src: Path = SRC, overlay: Optional[Path] = None) -> List[Tuple[str, Path]]:
     """Every file copied into a build, as (build-relative path, source path). Overlay files that
     replace a template come after it, so a copy in order leaves the overlay's bytes."""
-    files = [("package.json", src / "package.json"), ("package-lock.json", src / "package-lock.json")]
+    files = [
+        ("package.json", src / "package.json"),
+        ("package-lock.json", src / "package-lock.json"),
+    ]
     files += _tree(src / "extensions", "extensions") + _tree(src / "home", "home")
     files += [(f"bin/{name}", src / "bin" / name) for name in CLI_TOOLS]
-    files += [(f"bin/{name}", src / "bin" / name) for name in HOME_TOOLS if (src / "bin" / name).is_file()]
+    files += [
+        (f"bin/{name}", src / "bin" / name) for name in HOME_TOOLS if (src / "bin" / name).is_file()
+    ]
     if overlay is not None:
         if not overlay.is_dir():
             raise InstallError(f"overlay {overlay} is not a directory")
-        files += [(rel, path) for rel, path in _tree(overlay / "home", "home") if rel != "home/settings.json"]
+        files += [
+            (rel, path)
+            for rel, path in _tree(overlay / "home", "home")
+            if rel != "home/settings.json"
+        ]
         files += _tree(overlay / "scripts", "home/scripts")
         for name in ("home/settings.json", "policy.md"):
             if (overlay / name).is_file():
@@ -224,9 +250,11 @@ def render_policy(staging: Path, policy_source: str) -> None:
     """Write home/AGENTS.md from home/policy-header.md and the overlay's policy.md."""
     header = staging / "home/policy-header.md"
     policy = staging / "overlay/policy.md"
-    body = [f"<!-- GENERATED FILE: edit {policy_source}, not this file. -->\n",
-            header.read_text() if header.is_file() else "",
-            policy.read_text() if policy.is_file() else ""]
+    body = [
+        f"<!-- GENERATED FILE: edit {policy_source}, not this file. -->\n",
+        header.read_text() if header.is_file() else "",
+        policy.read_text() if policy.is_file() else "",
+    ]
     (staging / "home/AGENTS.md").write_text("".join(body))
     header.unlink(missing_ok=True)
 
@@ -242,8 +270,9 @@ def build_label(files: List[Tuple[str, Path]], pin: Dict[str, str], extra: str =
 
 def node_version(node: str) -> str:
     try:
-        result = subprocess.run([node, "--version"], capture_output=True, text=True,
-                                check=True, timeout=15)
+        result = subprocess.run(
+            [node, "--version"], capture_output=True, text=True, check=True, timeout=15
+        )
     except (OSError, subprocess.SubprocessError) as error:
         raise InstallError(f"cannot run node {node}: {error}") from error
     raw = result.stdout.strip()
@@ -307,7 +336,9 @@ def stable_node(path: Path) -> str:
     if link is not None:
         if link.is_file() and link.resolve() == resolved:
             return str(link)
-        raise InstallError("stable Homebrew node link is missing or does not match the selected executable")
+        raise InstallError(
+            "stable Homebrew node link is missing or does not match the selected executable"
+        )
     return str(resolved)
 
 
@@ -334,15 +365,28 @@ ROOT_ENTRIES = ROOT_EXTENSIONS + (TELEMETRY_EXTENSION,)
 
 
 def missing_extensions(prefix: Path) -> List[str]:
-    return [rel for rel in dict.fromkeys(ROOT_ENTRIES + LANE_EXTENSIONS)
-            if not extension_path(prefix, rel).is_file()]
+    return [
+        rel
+        for rel in dict.fromkeys(ROOT_ENTRIES + LANE_EXTENSIONS)
+        if not extension_path(prefix, rel).is_file()
+    ]
 
 
 def telemetry_export_timeout_ms(prefix: Path) -> int:
     value = loop_pi_settings(prefix).get("telemetry", {})
-    value = value.get("exportTimeoutMs", DEFAULT_TELEMETRY_EXPORT_TIMEOUT_MS) if isinstance(value, dict) else value
-    if not isinstance(value, int) or isinstance(value, bool) or not 500 <= value <= MAX_TELEMETRY_EXPORT_TIMEOUT_MS:
-        raise InstallError(f"loopPi.telemetry.exportTimeoutMs must be an integer from 500 to {MAX_TELEMETRY_EXPORT_TIMEOUT_MS}")
+    value = (
+        value.get("exportTimeoutMs", DEFAULT_TELEMETRY_EXPORT_TIMEOUT_MS)
+        if isinstance(value, dict)
+        else value
+    )
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 500 <= value <= MAX_TELEMETRY_EXPORT_TIMEOUT_MS
+    ):
+        raise InstallError(
+            f"loopPi.telemetry.exportTimeoutMs must be an integer from 500 to {MAX_TELEMETRY_EXPORT_TIMEOUT_MS}"
+        )
     return value
 
 
@@ -360,11 +404,13 @@ def keep_runtime_settings(data: bytes, target: Path) -> bytes:
     """Carry the keys pi writes into settings.json at runtime over the rendered template."""
     try:
         current = json.loads(target.read_text())
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return data
     template = json.loads(data)
     # A key the template sets is managed: the template wins.
-    kept = {key: current[key] for key in PI_RUNTIME_SETTINGS if key in current and key not in template}
+    kept = {
+        key: current[key] for key in PI_RUNTIME_SETTINGS if key in current and key not in template
+    }
     if not kept:
         return data
     return (json.dumps({**template, **kept}, indent=2) + "\n").encode()
@@ -373,7 +419,7 @@ def keep_runtime_settings(data: bytes, target: Path) -> bytes:
 def same_json(target: Path, data: bytes) -> bool:
     try:
         return json.loads(target.read_text()) == json.loads(data)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return False
 
 
@@ -381,7 +427,9 @@ def append_lane_policy(text: str, policy: str) -> str:
     """Append `policy` after the marker line to an agent file that sets `inheritGlobalContext: false`.
     Idempotent: anything already after the marker is replaced. Other files come back unchanged."""
     front = re.match(r"---\n(.*?)\n---\n", text, re.DOTALL)
-    if not front or not re.search(r"^inheritGlobalContext:\s*false\s*$", front.group(1), re.MULTILINE):
+    if not front or not re.search(
+        r"^inheritGlobalContext:\s*false\s*$", front.group(1), re.MULTILINE
+    ):
         return text
     head = text.partition("\n" + LANE_POLICY_MARKER)[0]
     return head.rstrip("\n") + "\n\n" + LANE_POLICY_MARKER + "\n" + policy.strip("\n") + "\n"
@@ -401,7 +449,9 @@ def home_plan(prefix: Path, home: Path, variables: Dict[str, str]) -> Dict[str, 
         if rel in NEVER_MANAGED:
             raise InstallError(f"home template must never carry {rel}")
         if any(rel == link or rel.startswith(link + "/") for link in HOME_LINKS):
-            raise InstallError(f"home template must never carry {rel}: the installer links that path")
+            raise InstallError(
+                f"home template must never carry {rel}: the installer links that path"
+            )
         data = path.read_bytes()
         try:
             data = render(data.decode(), values).encode()
@@ -462,7 +512,7 @@ def apply_change(path: Path, data, mode: int) -> None:
 def loop_pi_settings(prefix: Path) -> dict:
     try:
         value = json.loads((prefix / "home/settings.json").read_text()).get("loopPi", {})
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -478,13 +528,15 @@ def root_route(prefix: Path) -> Tuple[str, str, str]:
 def node_major_guard(node: str) -> List[str]:
     """A keg link follows its formula across major versions; refuse to start on a different major
     rather than switch runtimes silently. Other node paths are fixed binaries and need no guard."""
-    if not CELLAR_NODE.fullmatch(str(Path(node).resolve())) or keg_link(str(Path(node).resolve())) != Path(node):
+    if not CELLAR_NODE.fullmatch(str(Path(node).resolve())) or keg_link(
+        str(Path(node).resolve())
+    ) != Path(node):
         return []
     major = node_version(node).lstrip("v").split(".")[0]
     return [
         f"case \"$('{node}' --version 2>/dev/null || true)\" in",
         f"  v{major}.*) ;;",
-        f"  *) echo \"loop-pi: {node} is no longer node {major}; re-run the installer\" >&2; exit 78 ;;",
+        f'  *) echo "loop-pi: {node} is no longer node {major}; re-run the installer" >&2; exit 78 ;;',
         "esac",
     ]
 
@@ -512,7 +564,7 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
         'for loop_pi_arg in "$@"; do',
         '  case "$loop_pi_arg" in',
         "    --) break ;;",
-        f"    --agent-dir|--agent-dir=*) echo \"loop-pi: --agent-dir is not supported; this launcher pins its own home ({home})\" >&2; exit 64 ;;",
+        f'    --agent-dir|--agent-dir=*) echo "loop-pi: --agent-dir is not supported; this launcher pins its own home ({home})" >&2; exit 64 ;;',
         "  esac",
         "done",
         "unset loop_pi_arg",
@@ -531,7 +583,9 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
     ]
 
 
-def loop_run_lines(prefix: Path, home: Path, node: str, name: str, indent: str, hint: str = "") -> List[str]:
+def loop_run_lines(
+    prefix: Path, home: Path, node: str, name: str, indent: str, hint: str = ""
+) -> List[str]:
     """Run dir, preflight and audit snapshot for a loop start in "$repo"."""
     lines = [
         f"mkdir -p '{home}/runs'",
@@ -555,11 +609,15 @@ def loop_run_lines(prefix: Path, home: Path, node: str, name: str, indent: str, 
 
 def incomplete_lines(manifest: dict, name: str) -> List[str]:
     missing = ", ".join(manifest["missing_extensions"])
-    return [f"echo '{name}: build {manifest['label']} is incomplete (missing: {missing}); only --version runs.' >&2",
-            "exit 78"]
+    return [
+        f"echo '{name}: build {manifest['label']} is incomplete (missing: {missing}); only --version runs.' >&2",
+        "exit 78",
+    ]
 
 
-def launcher_text(prefix: Path, home: Path, node: str, manifest: dict, name: str, generated_by: str) -> str:
+def launcher_text(
+    prefix: Path, home: Path, node: str, manifest: dict, name: str, generated_by: str
+) -> str:
     pi = prefix / PI_CLI
     lines = launcher_preamble(prefix, home, node, generated_by)
     if manifest["missing_extensions"]:
@@ -574,7 +632,14 @@ def launcher_text(prefix: Path, home: Path, node: str, manifest: dict, name: str
             "plain=0",
             'if [ "${1-}" = "--plain" ]; then plain=1; shift; fi',
             'if [ "$plain" = 0 ] && repo=$(git rev-parse --show-toplevel 2>/dev/null); then',
-            *loop_run_lines(prefix, home, node, name, "  ", f" Fix it, or run {name} --plain for a non-loop session."),
+            *loop_run_lines(
+                prefix,
+                home,
+                node,
+                name,
+                "  ",
+                f" Fix it, or run {name} --plain for a non-loop session.",
+            ),
             "fi",
         ]
         # subagent is loaded up front and bg_wait is never declared: some OpenAI-compatible proxies
@@ -582,16 +647,20 @@ def launcher_text(prefix: Path, home: Path, node: str, manifest: dict, name: str
         # that), and `waitTool: false` leaves bg_wait declared although the root waits by push.
         # contact_supervisor is a stub at the top level (it only returns an error); a child registers
         # the working tool itself, and children do not inherit this flag.
-        lines.append(f"exec '{node}' '{pi}' {flags} --exclude-tools subagents_enable,bg_wait,contact_supervisor "
-                     f"--provider {provider} --model {model} "
-                     f'--thinking {thinking} "$@"')
+        lines.append(
+            f"exec '{node}' '{pi}' {flags} --exclude-tools subagents_enable,bg_wait,contact_supervisor "
+            f"--provider {provider} --model {model} "
+            f'--thinking {thinking} "$@"'
+        )
     return "\n".join(lines) + "\n"
 
 
 def run(cmd: List[str], cwd: Path) -> str:
     result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if result.returncode:
-        raise InstallError(f"{' '.join(cmd)} failed ({result.returncode}):\n{result.stderr[-2000:]}")
+        raise InstallError(
+            f"{' '.join(cmd)} failed ({result.returncode}):\n{result.stderr[-2000:]}"
+        )
     return result.stdout
 
 
@@ -599,14 +668,18 @@ def check_model_family(prefix: Path) -> None:
     family = {**DEFAULT_FAMILY, **loop_pi_settings(prefix).get("modelFamily", {})}
     try:
         pattern = re.compile(family["pattern"])
-    except (re.error, TypeError):
+    except re.error, TypeError:
         raise InstallError("loopPi.modelFamily.pattern does not compile") from None
     provider = re.escape(family["provider"])
     for path in sorted((prefix / "home/agents").glob("*.md")):
         front = re.match(r"---\n(.*?)\n---\n", path.read_text(), re.DOTALL)
-        match = front and re.search(rf"^model:\s*{provider}/(\S+)\s*$", front.group(1), re.MULTILINE)
+        match = front and re.search(
+            rf"^model:\s*{provider}/(\S+)\s*$", front.group(1), re.MULTILINE
+        )
         if not match or not pattern.search(match.group(1)):
-            raise InstallError(f"agent {path.stem} must name a {family['provider']}/{family['name']} family model")
+            raise InstallError(
+                f"agent {path.stem} must name a {family['provider']}/{family['name']} family model"
+            )
     _, model, _ = root_route(prefix)
     if not pattern.search(model):
         raise InstallError(f"loopPi.rootRoute.model is outside the {family['name']} family")
@@ -628,7 +701,7 @@ def frontmatter_list(text: str, key: str) -> Optional[List[str]]:
         value = match.group(1)
         if value in ("", "[]"):
             items = []
-            for follow in lines[index + 1:]:
+            for follow in lines[index + 1 :]:
                 item = re.fullmatch(r"\s+-\s+(.*?)\s*", follow)
                 if not item:
                     break
@@ -648,22 +721,30 @@ def check_agent_extensions(prefix: Path) -> None:
         except InstallError as error:
             raise InstallError(f"agent {path.stem}: {error}") from None
         if listed is None:
-            raise InstallError(f"agent {path.stem} must set extensions: (an omitted key loads every ambient extension)")
+            raise InstallError(
+                f"agent {path.stem} must set extensions: (an omitted key loads every ambient extension)"
+            )
         extra = [item for item in listed if item not in allowed]
         if extra:
-            raise InstallError(f"agent {path.stem} lists extensions outside the allowlist: {', '.join(extra)}")
+            raise InstallError(
+                f"agent {path.stem} lists extensions outside the allowlist: {', '.join(extra)}"
+            )
 
 
 def check_agent_set(prefix: Path) -> None:
     found = {path.stem for path in (prefix / "home/agents").glob("*.md")}
     if found != AGENT_SET:
-        raise InstallError(f"agent set differs from the loop-pi set: extra {sorted(found - AGENT_SET)}, "
-                           f"missing {sorted(AGENT_SET - found)}")
+        raise InstallError(
+            f"agent set differs from the loop-pi set: extra {sorted(found - AGENT_SET)}, "
+            f"missing {sorted(AGENT_SET - found)}"
+        )
 
 
 def required_hook_scripts(prefix: Path) -> List[str]:
     value = loop_pi_settings(prefix).get("requiredHookScripts", [])
-    if not isinstance(value, list) or not all(isinstance(item, str) and "/" not in item for item in value):
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and "/" not in item for item in value
+    ):
         raise InstallError("loopPi.requiredHookScripts must be a list of script file names")
     return value
 
@@ -671,7 +752,9 @@ def required_hook_scripts(prefix: Path) -> List[str]:
 def check_hook_scripts(prefix: Path) -> None:
     for name in required_hook_scripts(prefix):
         if not (prefix / "home/scripts" / name).is_file():
-            raise InstallError(f"required hook script {name} is missing from the build (add it to overlay/scripts/)")
+            raise InstallError(
+                f"required hook script {name} is missing from the build (add it to overlay/scripts/)"
+            )
 
 
 LEGACY_PI_PEERS = ("@mariozechner/pi-coding-agent", "@mariozechner/pi-ai")
@@ -682,7 +765,9 @@ def check_no_legacy_pi_peers(prefix: Path) -> None:
     packages must not be in it (a full install pulls them, with their advisories)."""
     for name in LEGACY_PI_PEERS:
         if (prefix / "node_modules" / name).exists():
-            raise InstallError(f"{name} is in the build: agento11y-pi's legacy peer must stay omitted (npm ci --omit=peer)")
+            raise InstallError(
+                f"{name} is in the build: agento11y-pi's legacy peer must stay omitted (npm ci --omit=peer)"
+            )
 
 
 def smoke_extensions(prefix: Path, node: str, entries: Tuple[str, ...]) -> None:
@@ -690,14 +775,31 @@ def smoke_extensions(prefix: Path, node: str, entries: Tuple[str, ...]) -> None:
     with tempfile.TemporaryDirectory(prefix="loop-pi-smoke-") as home:
         # Never export from a smoke: drop the caller's telemetry settings and point the telemetry
         # extension's config lookup (XDG_CONFIG_HOME/agento11y/config.env) at the empty home.
-        inherited = {key: value for key, value in os.environ.items()
-                     if not key.startswith(("AGENTO11Y_", "SIGIL_", "OTEL_"))}
-        env = {**inherited, "PI_CODING_AGENT_DIR": home, "PI_SUBAGENTS_TEMP_ROOT": f"{home}/tmp",
-               "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "XDG_CONFIG_HOME": home}
-        flags = [arg for rel in entries for arg in ("--extension", str(extension_path(prefix, rel)))]
-        proc = subprocess.Popen([node, str(prefix / PI_CLI), "--mode", "rpc", "--no-session", *flags],
-                                cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True)
+        inherited = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("AGENTO11Y_", "SIGIL_", "OTEL_"))
+        }
+        env = {
+            **inherited,
+            "PI_CODING_AGENT_DIR": home,
+            "PI_SUBAGENTS_TEMP_ROOT": f"{home}/tmp",
+            "PI_OFFLINE": "1",
+            "PI_SKIP_VERSION_CHECK": "1",
+            "XDG_CONFIG_HOME": home,
+        }
+        flags = [
+            arg for rel in entries for arg in ("--extension", str(extension_path(prefix, rel)))
+        ]
+        proc = subprocess.Popen(
+            [node, str(prefix / PI_CLI), "--mode", "rpc", "--no-session", *flags],
+            cwd=home,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         try:
             out, err = proc.communicate('{"id":"smoke","type":"get_commands"}\n', timeout=120)
         except subprocess.TimeoutExpired:
@@ -719,7 +821,9 @@ def smoke_extensions(prefix: Path, node: str, entries: Tuple[str, ...]) -> None:
 
 def validate(prefix: Path, pin: Dict[str, str], node: str, allow_missing: bool) -> List[str]:
     for name, version in pin.items():
-        installed = json.loads((prefix / "node_modules" / name / "package.json").read_text())["version"]
+        installed = json.loads((prefix / "node_modules" / name / "package.json").read_text())[
+            "version"
+        ]
         if installed != version:
             raise InstallError(f"{name} installed {installed}, pinned {version}")
     reported = run([node, str(prefix / PI_CLI), "--version"], prefix).strip()
@@ -736,24 +840,37 @@ def validate(prefix: Path, pin: Dict[str, str], node: str, allow_missing: bool) 
     check_model_family(prefix)
     if not missing:
         smoke_extensions(prefix, node, ROOT_ENTRIES)
-        smoke_extensions(prefix, node, tuple(dict.fromkeys(LANE_EXTENSIONS + (TELEMETRY_EXTENSION,))))
+        smoke_extensions(
+            prefix, node, tuple(dict.fromkeys(LANE_EXTENSIONS + (TELEMETRY_EXTENSION,)))
+        )
     return missing
 
 
 def source_commit(src: Path) -> str:
-    return subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True,
-                          text=True).stdout.strip()
+    return subprocess.run(
+        ["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
 
 
-def build(data: Path, label: str, files: List[Tuple[str, Path]], pin: Dict[str, str], node: str,
-          allow_missing: bool, policy_source: str, provenance: Dict[str, str]) -> Path:
+def build(
+    data: Path,
+    label: str,
+    files: List[Tuple[str, Path]],
+    pin: Dict[str, str],
+    node: str,
+    allow_missing: bool,
+    policy_source: str,
+    provenance: Dict[str, str],
+) -> Path:
     prefix = data / label
     if prefix.exists():
         manifest = json.loads((prefix / BUILD_MANIFEST).read_text())
         if manifest.get("label") != label:
             raise InstallError(f"{prefix} exists with a different build manifest")
         if manifest["missing_extensions"] and not allow_missing:
-            raise InstallError(f"{prefix} is an incomplete build; remove it or pass --allow-missing-extensions")
+            raise InstallError(
+                f"{prefix} is an incomplete build; remove it or pass --allow-missing-extensions"
+            )
         return prefix
     data.mkdir(parents=True, exist_ok=True)
     staging = data / f".staging-{label}"
@@ -770,13 +887,30 @@ def build(data: Path, label: str, files: List[Tuple[str, Path]], pin: Dict[str, 
         apply_overlay_settings(staging)
         render_policy(staging, policy_source)
         shutil.rmtree(staging / "overlay", ignore_errors=True)
-        run(["npm", "ci", "--omit=dev", "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund"], staging)
+        run(
+            [
+                "npm",
+                "ci",
+                "--omit=dev",
+                "--omit=peer",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+            ],
+            staging,
+        )
         missing = validate(staging, pin, node, allow_missing)
     except BaseException:
         # The staging tree holds only copies of source and overlay files, and npm output.
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    manifest = {"label": label, "pins": pin, "node": node, "missing_extensions": missing, **provenance}
+    manifest = {
+        "label": label,
+        "pins": pin,
+        "node": node,
+        "missing_extensions": missing,
+        **provenance,
+    }
     (staging / BUILD_MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
     os.rename(staging, prefix)
     return prefix
@@ -798,8 +932,16 @@ def atomic_write(path: Path, data: bytes, mode: int) -> None:
 class Target:
     """One home and its launcher: everything `drift` needs besides the build."""
 
-    def __init__(self, home: Path, bin_dir: Path, launcher: str, variables: Optional[Dict[str, str]] = None,
-                 generated_by: str = "loop-pi-install", external: Tuple[str, ...] = (), variant: str = ""):
+    def __init__(
+        self,
+        home: Path,
+        bin_dir: Path,
+        launcher: str,
+        variables: Optional[Dict[str, str]] = None,
+        generated_by: str = "loop-pi-install",
+        external: Tuple[str, ...] = (),
+        variant: str = "",
+    ):
         self.home, self.bin_dir, self.launcher = home, bin_dir, launcher
         self.variant = variant
         self.variables = dict(variables or {})
@@ -807,8 +949,9 @@ class Target:
         self.external = tuple(external)
 
 
-def drift(prefix: Path, target: Target, node: str,
-          version: Optional[str] = None) -> List[Tuple[Path, bytes, int]]:
+def drift(
+    prefix: Path, target: Target, node: str, version: Optional[str] = None
+) -> List[Tuple[Path, bytes, int]]:
     manifest = json.loads((prefix / BUILD_MANIFEST).read_text())
     home = target.home
     # Links first: agent files name them, and the receipt (last) marks the install complete.
@@ -821,10 +964,16 @@ def drift(prefix: Path, target: Target, node: str,
             data = keep_runtime_settings(data, path)
             if same_json(path, data):
                 continue
-        if (not path.is_file() or path.read_bytes() != data
-                or (rel == "bin/loop-pi-nopush" and path.stat().st_mode & 0o777 != mode)):
+        if (
+            not path.is_file()
+            or path.read_bytes() != data
+            or (rel == "bin/loop-pi-nopush" and path.stat().st_mode & 0o777 != mode)
+        ):
             changes.append((path, data, mode))
-    receipt = {"label": manifest["label"], "files": sorted(set(plan) | set(HOME_LINKS) | set(target.external))}
+    receipt = {
+        "label": manifest["label"],
+        "files": sorted(set(plan) | set(HOME_LINKS) | set(target.external)),
+    }
     if target.variant:
         receipt["variant"] = target.variant
     if version is not None:
@@ -837,7 +986,9 @@ def drift(prefix: Path, target: Target, node: str,
         path = target.bin_dir / name
         if not path.is_file() or path.read_bytes() != data:
             changes.append((path, data, 0o755))
-    launcher = launcher_text(prefix, home, node, manifest, target.launcher, target.generated_by).encode()
+    launcher = launcher_text(
+        prefix, home, node, manifest, target.launcher, target.generated_by
+    ).encode()
     path = target.bin_dir / target.launcher
     if not path.is_file() or path.read_bytes() != launcher:
         changes.append((path, launcher, 0o755))
@@ -847,7 +998,7 @@ def drift(prefix: Path, target: Target, node: str,
 def stale_managed(home: Path, plan_files: set, external: Tuple[str, ...] = ()) -> List[str]:
     try:
         previous = json.loads((home / HOME_MANIFEST).read_text())["files"]
-    except (OSError, ValueError, KeyError):
+    except OSError, ValueError, KeyError:
         return []
     return sorted(set(previous) - plan_files - set(external))
 
@@ -859,8 +1010,11 @@ def retired_agents(home: Path, plan_files: set, external: Tuple[str, ...] = ()) 
     if agents.is_symlink() or not agents.is_dir():
         return []
     keep = set(plan_files) | set(external)
-    return sorted(f"agents/{path.name}" for path in agents.glob("*.md")
-                  if (path.is_file() or path.is_symlink()) and f"agents/{path.name}" not in keep)
+    return sorted(
+        f"agents/{path.name}"
+        for path in agents.glob("*.md")
+        if (path.is_file() or path.is_symlink()) and f"agents/{path.name}" not in keep
+    )
 
 
 def backup_destination(home: Path, kind: str) -> Path:
@@ -900,7 +1054,11 @@ def retired_launchers(bin_dir: Path, launcher: str) -> List[Path]:
     for name in sorted(names):
         path = bin_dir / name
         try:
-            if path.is_symlink() or not path.is_file() or RETIRED_LAUNCHER_MARKER not in path.read_bytes():
+            if (
+                path.is_symlink()
+                or not path.is_file()
+                or RETIRED_LAUNCHER_MARKER not in path.read_bytes()
+            ):
                 continue
         except OSError:
             continue
@@ -923,14 +1081,21 @@ def parse_vars(items: List[str]) -> Dict[str, str]:
     variables = {}
     for item in items:
         key, sep, value = item.partition("=")
-        if not sep or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key) or key in ("HOME", "PREFIX", "USER_HOME"):
-            raise InstallError(f"--var takes KEY=VALUE with an upper-case KEY other than HOME, PREFIX, USER_HOME")
+        if (
+            not sep
+            or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key)
+            or key in ("HOME", "PREFIX", "USER_HOME")
+        ):
+            raise InstallError(
+                f"--var takes KEY=VALUE with an upper-case KEY other than HOME, PREFIX, USER_HOME"
+            )
         variables[key] = value
     return variables
 
 
-def check_candidate_destinations(scratch: Path, destinations: Tuple[Path, ...],
-                                 managed_links: Tuple[Path, ...] = ()) -> None:
+def check_candidate_destinations(
+    scratch: Path, destinations: Tuple[Path, ...], managed_links: Tuple[Path, ...] = ()
+) -> None:
     """Fence existing topology before any candidate build/home side effects.
 
     Never descend directory symlinks: even contained links could hide another escaping link.
@@ -941,7 +1106,11 @@ def check_candidate_destinations(scratch: Path, destinations: Tuple[Path, ...],
     """
     # Canonical parent plus the link's own name (never the link resolved), matching the canonical
     # paths the walk below yields when a destination is reached through an alias.
-    managed = {Path(os.path.realpath(path.expanduser().absolute().parent)) / path.name for path in managed_links}
+    managed = {
+        Path(os.path.realpath(path.expanduser().absolute().parent)) / path.name
+        for path in managed_links
+    }
+
     def walk_error(error: OSError) -> None:
         raise error
 
@@ -949,7 +1118,9 @@ def check_candidate_destinations(scratch: Path, destinations: Tuple[Path, ...],
         for destination in destinations:
             requested = destination.expanduser().absolute()
             if ".." in requested.parts:
-                raise InstallError(f"candidate destination {destination} must have a plain path suffix")
+                raise InstallError(
+                    f"candidate destination {destination} must have a plain path suffix"
+                )
             ancestor = requested
             missing = []
             while True:
@@ -966,7 +1137,9 @@ def check_candidate_destinations(scratch: Path, destinations: Tuple[Path, ...],
                 raise InstallError(f"candidate destination {ancestor} escapes --scratch-root")
             resolved = existing.joinpath(*reversed(missing))
             if resolved == scratch:
-                raise InstallError(f"candidate destination {destination} must be strictly inside --scratch-root")
+                raise InstallError(
+                    f"candidate destination {destination} must be strictly inside --scratch-root"
+                )
             # Check every existing ancestor as well, not only a final link that could re-enter
             # scratch after an earlier escaping directory. Scratch's own alias is canonical.
             cursor = ancestor
@@ -989,59 +1162,114 @@ def check_candidate_destinations(scratch: Path, destinations: Tuple[Path, ...],
                     if path.absolute() in managed:
                         link = Path(os.readlink(path))
                         landing = Path(os.path.realpath(path))
-                        if not link.is_absolute() or ".." in link.parts or scratch not in landing.parents:
-                            raise InstallError(f"candidate destination {path} escapes --scratch-root")
+                        if (
+                            not link.is_absolute()
+                            or ".." in link.parts
+                            or scratch not in landing.parents
+                        ):
+                            raise InstallError(
+                                f"candidate destination {path} escapes --scratch-root"
+                            )
                         continue
                     actual = path.resolve(strict=True)
                     if actual == scratch or scratch not in actual.parents:
                         raise InstallError(f"candidate destination {path} escapes --scratch-root")
                     if stat.S_ISDIR(path.stat().st_mode):
-                        raise InstallError(f"candidate destination {path} must not be a directory symlink")
+                        raise InstallError(
+                            f"candidate destination {path} must not be a directory symlink"
+                        )
     except (OSError, RuntimeError) as error:
         raise InstallError(f"candidate destination topology cannot be checked: {error}") from error
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--home", type=Path, required=True, help="the pi home to install (PI_CODING_AGENT_DIR)")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--home", type=Path, required=True, help="the pi home to install (PI_CODING_AGENT_DIR)"
+    )
     parser.add_argument("--launcher", required=True, help="launcher file name written into --bin")
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA, help="where builds live")
-    parser.add_argument("--bin", type=Path, default=DEFAULT_BIN, help="where the launcher and CLIs go")
+    parser.add_argument(
+        "--bin", type=Path, default=DEFAULT_BIN, help="where the launcher and CLIs go"
+    )
     parser.add_argument("--overlay", type=Path, help="overlay directory (see above)")
-    parser.add_argument("--var", action="append", default=[], metavar="KEY=VALUE", help="extra {{KEY}} substitution")
-    parser.add_argument("--generated-by", default="loop-pi-install", help="named in the launcher header")
-    parser.add_argument("--policy-source", default="the loop-pi home templates",
-                        help="named in the AGENTS.md banner as what to edit instead")
-    parser.add_argument("--external-managed", action="append", default=[], metavar="REL",
-                        help="home file another tool writes; recorded as managed, never written or reported stale")
-    parser.add_argument("--variant", default="", help="home variant name, recorded in the home receipt")
+    parser.add_argument(
+        "--var", action="append", default=[], metavar="KEY=VALUE", help="extra {{KEY}} substitution"
+    )
+    parser.add_argument(
+        "--generated-by", default="loop-pi-install", help="named in the launcher header"
+    )
+    parser.add_argument(
+        "--policy-source",
+        default="the loop-pi home templates",
+        help="named in the AGENTS.md banner as what to edit instead",
+    )
+    parser.add_argument(
+        "--external-managed",
+        action="append",
+        default=[],
+        metavar="REL",
+        help="home file another tool writes; recorded as managed, never written or reported stale",
+    )
+    parser.add_argument(
+        "--variant", default="", help="home variant name, recorded in the home receipt"
+    )
     parser.add_argument("--source-repo", default="", help="recorded in the build manifest")
     parser.add_argument("--overlay-commit", default="", help="recorded in the build manifest")
-    parser.add_argument("--node", help="absolute node executable (overrides LOOP_PI_NODE and recorded node)")
-    parser.add_argument("--candidate-source", action="store_true",
-                        help="validate this source candidate only under --scratch-root")
-    parser.add_argument("--scratch-root", type=Path,
-                        help="candidate fence: HOME and all install destinations must be inside this root")
+    parser.add_argument(
+        "--node", help="absolute node executable (overrides LOOP_PI_NODE and recorded node)"
+    )
+    parser.add_argument(
+        "--candidate-source",
+        action="store_true",
+        help="validate this source candidate only under --scratch-root",
+    )
+    parser.add_argument(
+        "--scratch-root",
+        type=Path,
+        help="candidate fence: HOME and all install destinations must be inside this root",
+    )
     parser.add_argument("--check", action="store_true", help="report drift, write nothing")
-    parser.add_argument("--allow-missing-extensions", action="store_true",
-                        help="bootstrap only: install a build whose launcher runs --version and nothing else")
+    parser.add_argument(
+        "--allow-missing-extensions",
+        action="store_true",
+        help="bootstrap only: install a build whose launcher runs --version and nothing else",
+    )
     args = parser.parse_args(argv)
     try:
         if args.candidate_source != (args.scratch_root is not None):
             raise InstallError("--candidate-source and --scratch-root must be supplied together")
         if args.candidate_source:
             scratch = args.scratch_root.expanduser().resolve()
-            if not scratch.is_dir() or scratch == Path(scratch.anchor) or scratch != USER_HOME.resolve():
-                raise InstallError("--scratch-root must be an existing throwaway HOME, not the filesystem root")
-            check_candidate_destinations(scratch, (args.home, args.bin, args.data),
-                                         tuple(args.home / rel for rel in HOME_LINKS))
+            if (
+                not scratch.is_dir()
+                or scratch == Path(scratch.anchor)
+                or scratch != USER_HOME.resolve()
+            ):
+                raise InstallError(
+                    "--scratch-root must be an existing throwaway HOME, not the filesystem root"
+                )
+            check_candidate_destinations(
+                scratch,
+                (args.home, args.bin, args.data),
+                tuple(args.home / rel for rel in HOME_LINKS),
+            )
         if not re.fullmatch(r"[A-Za-z0-9._-]+", args.launcher):
             raise InstallError("--launcher must be a plain file name")
         if args.variant and not re.fullmatch(r"[A-Za-z0-9._-]+", args.variant):
             raise InstallError("--variant must be a plain name")
         variables = parse_vars(args.var)
-        target = Target(args.home.expanduser(), args.bin.expanduser(), args.launcher, variables,
-                        args.generated_by, tuple(args.external_managed), args.variant)
+        target = Target(
+            args.home.expanduser(),
+            args.bin.expanduser(),
+            args.launcher,
+            variables,
+            args.generated_by,
+            tuple(args.external_managed),
+            args.variant,
+        )
         pin = pins()
         files = source_files(SRC, args.overlay)
         label = build_label(files, pin, f"{args.policy_source}\0{args.generated_by}")
@@ -1058,28 +1286,55 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"DRIFT: {path}")
             plan_files = managed_files(prefix, target.home, variables)
             retired = retired_agents(target.home, plan_files, target.external)
-            stale = [rel for rel in stale_managed(target.home, plan_files, target.external) if rel not in retired]
+            stale = [
+                rel
+                for rel in stale_managed(target.home, plan_files, target.external)
+                if rel not in retired
+            ]
             for rel in stale:
                 print(f"STALE: {target.home / rel} is no longer managed")
             for rel in retired:
-                print(f"STALE: {target.home / rel} is an agent this build no longer ships; install moves it to a backup")
+                print(
+                    f"STALE: {target.home / rel} is an agent this build no longer ships; install moves it to a backup"
+                )
             old_launchers = retired_launchers(target.bin_dir, target.launcher)
             for path in old_launchers:
-                print(f"STALE: {path} is a retired dispatcher launcher; install moves it to a backup")
+                print(
+                    f"STALE: {path} is a retired dispatcher launcher; install moves it to a backup"
+                )
             if not changes and not stale and not retired and not old_launchers:
                 print(f"OK: {label} installed; home and launcher match")
             return 1 if changes or stale or retired or old_launchers else 0
-        provenance = {"source_repo": args.source_repo, "source_commit": source_commit(SRC),
-                      "overlay_commit": args.overlay_commit}
-        prefix = build(data, label, files, pin, node, args.allow_missing_extensions, args.policy_source, provenance)
+        provenance = {
+            "source_repo": args.source_repo,
+            "source_commit": source_commit(SRC),
+            "overlay_commit": args.overlay_commit,
+        }
+        prefix = build(
+            data,
+            label,
+            files,
+            pin,
+            node,
+            args.allow_missing_extensions,
+            args.policy_source,
+            provenance,
+        )
         if args.candidate_source:
-            check_candidate_destinations(scratch, (target.home, target.bin_dir, data),
-                                         tuple(target.home / rel for rel in HOME_LINKS))
+            check_candidate_destinations(
+                scratch,
+                (target.home, target.bin_dir, data),
+                tuple(target.home / rel for rel in HOME_LINKS),
+            )
         target.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         (target.home / "tmp").mkdir(mode=0o700, exist_ok=True)
         plan_files = managed_files(prefix, target.home, variables)
         retired = retired_agents(target.home, plan_files, target.external)
-        stale = [rel for rel in stale_managed(target.home, plan_files, target.external) if rel not in retired]
+        stale = [
+            rel
+            for rel in stale_managed(target.home, plan_files, target.external)
+            if rel not in retired
+        ]
         for path, data_bytes, mode in drift(prefix, target, node, version):
             apply_change(path, data_bytes, mode)
             print(f"wrote {path}")
@@ -1094,7 +1349,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"STALE (left in place): {target.home / rel}")
         manifest = json.loads((prefix / BUILD_MANIFEST).read_text())
         if manifest["missing_extensions"]:
-            print("incomplete build, launcher runs --version only: " + ", ".join(manifest["missing_extensions"]))
+            print(
+                "incomplete build, launcher runs --version only: "
+                + ", ".join(manifest["missing_extensions"])
+            )
         print(f"installed {label} at {prefix}")
         return 0
     except InstallError as error:

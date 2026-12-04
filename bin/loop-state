@@ -17,6 +17,7 @@ Exit codes: 0 ok; 2 append rejected (validation error, a second `open`, a pre-gr
 unlicensed budget close) or usage error;
 1 digest/check failure (unreadable log, or the first invalid line for `check`).
 """
+
 from __future__ import annotations
 
 # python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
@@ -111,9 +112,16 @@ SCHEMA = {
     ),
     "dispatch": (
         {"lane": STR, "task": STR, "agent": STR, "run": STR, "base": STR},
-        {"deadline": STR, "model": STR, "effort": STR, "surface": STR,
-         "tier": TIER, "tasks": STRLIST, "kind": ("work", "review"),
-         "recovery_of": STR},
+        {
+            "deadline": STR,
+            "model": STR,
+            "effort": STR,
+            "surface": STR,
+            "tier": TIER,
+            "tasks": STRLIST,
+            "kind": ("work", "review"),
+            "recovery_of": STR,
+        },
     ),
     "return": (
         {"lane": STR, "run": STR, "status": STATUS},
@@ -321,7 +329,7 @@ def replayed_activity(data, event):
         try:
             previous = json.loads(raw)
             validate_event(previous, framed=True)
-        except (ValueError, Rejected):
+        except ValueError, Rejected:
             continue
         if previous["ev"] != event["ev"]:
             continue
@@ -462,7 +470,9 @@ def do_append(log_path, event, by, run_dir=None):
         for key, value in event.items():
             if key not in framed:
                 framed[key] = value
-        line = prefix + (json.dumps(framed, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        line = prefix + (
+            json.dumps(framed, separators=(",", ":"), ensure_ascii=False) + "\n"
+        ).encode("utf-8")
         view = memoryview(line)
         while view:
             written = os.write(fd, view)
@@ -515,7 +525,10 @@ def do_check(path):
     prev = 0
     for lineno, obj, err in read_events(path, True):
         if err == TORN:
-            sys.stderr.write("loop-state: %s: line %d: skipped a torn line (a cut-short write)\n" % (path, lineno))
+            sys.stderr.write(
+                "loop-state: %s: line %d: skipped a torn line (a cut-short write)\n"
+                % (path, lineno)
+            )
             continue
         if err is None:
             try:
@@ -586,19 +599,30 @@ def fold(path):
             st["close"] = obj
         elif ev == "admit" and isinstance(obj.get("task"), str):
             t = task(obj["task"])
-            t.update(state="admitted", dispatched=False, accepted=False, landed=False, parked=None,
-                     tier=obj.get("tier"), surfaces=obj.get("surfaces", []))
+            t.update(
+                state="admitted",
+                dispatched=False,
+                accepted=False,
+                landed=False,
+                parked=None,
+                tier=obj.get("tier"),
+                surfaces=obj.get("surfaces", []),
+            )
         elif ev == "dispatch" and isinstance(obj.get("recovery_of"), str):
             # Block generation is a separate live lifecycle, not implementation work.
             st["lanes"][obj.get("run")] = {
-                "lane": obj.get("lane"), "task": obj.get("task"),
-                "agent": obj.get("agent"), "deadline": obj.get("deadline"),
+                "lane": obj.get("lane"),
+                "task": obj.get("task"),
+                "agent": obj.get("agent"),
+                "deadline": obj.get("deadline"),
                 "recovery_of": obj["recovery_of"],
             }
         elif ev == "dispatch" and isinstance(obj.get("task"), str):
             t = task(obj["task"])
-            overlapping = any(i.get("task") == obj["task"] and not i.get("recovery_of")
-                              for i in st["lanes"].values())
+            overlapping = any(
+                i.get("task") == obj["task"] and not i.get("recovery_of")
+                for i in st["lanes"].values()
+            )
             t["overlap_runs"] = (t["overlap_runs"] if overlapping else set()) | {obj.get("run")}
             lane, run = obj.get("lane"), obj.get("run")
             t.update(
@@ -652,7 +676,9 @@ def fold(path):
             if obj.get("accepted") is True:
                 t.update(accepted=True, state="accepted", reason=obj.get("reason"))
             else:
-                t.update(accepted=False, dispatched=False, state="rejected", reason=obj.get("reason"))
+                t.update(
+                    accepted=False, dispatched=False, state="rejected", reason=obj.get("reason")
+                )
         elif ev == "park" and isinstance(obj.get("task"), str):
             t = task(obj["task"])
             t.update(parked=obj.get("needs"), state="parked", reason=obj.get("reason"))
@@ -663,7 +689,11 @@ def fold(path):
             tid = obj.get("task")
             if not isinstance(tid, str):
                 tid = next(
-                    (i for i, t in st["tasks"].items() if t["landed"] and t["sha"] == obj.get("sha")),
+                    (
+                        i
+                        for i, t in st["tasks"].items()
+                        if t["landed"] and t["sha"] == obj.get("sha")
+                    ),
                     None,
                 )
             if tid in st["tasks"]:
@@ -691,14 +721,24 @@ def fold(path):
             constituents = obj.get("tasks")
             if not isinstance(constituents, list) or not constituents:
                 constituents = [obj.get("task")]
-            tiers = [st["tasks"].get(tid, {}).get("tier") if isinstance(tid, str) else None
-                     for tid in constituents]
+            tiers = [
+                st["tasks"].get(tid, {}).get("tier") if isinstance(tid, str) else None
+                for tid in constituents
+            ]
             tier = obj.get("tier")
             if tier not in TIER:
-                tier = ("guarded" if "guarded" in tiers else "routine") if all(t in TIER for t in tiers) else "unknown"
+                tier = (
+                    ("guarded" if "guarded" in tiers else "routine")
+                    if all(t in TIER for t in tiers)
+                    else "unknown"
+                )
             st["audit_lanes"][obj.get("run")] = {
-                "lane": obj.get("lane"), "run": obj.get("run"), "tasks": constituents,
-                "tier": tier, "surface": obj.get("surface"), "kind": obj.get("kind"),
+                "lane": obj.get("lane"),
+                "run": obj.get("run"),
+                "tasks": constituents,
+                "tier": tier,
+                "surface": obj.get("surface"),
+                "kind": obj.get("kind"),
             }
     # Legacy logs lack explicit recovery linkage. A first unfinished outcome
     # from overlapping work must not disappear behind another run's success.
@@ -710,8 +750,9 @@ def fold(path):
         for run in sorted(t["overlap_runs"], key=str):
             outcome = st["returns"].get(run)
             if outcome and outcome.get("status") in ("partial", "blocked", "failed"):
-                t.update(status=outcome["status"], dispatched=False,
-                         lane=outcome.get("lane"), run=run)
+                t.update(
+                    status=outcome["status"], dispatched=False, lane=outcome.get("lane"), run=run
+                )
                 if not t["landed"]:
                     t["sha"] = outcome.get("sha")
                 break
@@ -838,7 +879,11 @@ def render_digest(st, judgements, task_level):
         out.append("## Tasks (%d, detail omitted)" % len(tasks))
     else:
         if task_level == 2:
-            shown = [t for t in tasks if t["state"] not in ("landed", "accepted") or _landed_unfinished(t)]
+            shown = [
+                t
+                for t in tasks
+                if t["state"] not in ("landed", "accepted") or _landed_unfinished(t)
+            ]
             out.append("## Tasks (%d, %d done omitted)" % (len(tasks), len(tasks) - len(shown)))
         else:
             shown = tasks
@@ -849,7 +894,9 @@ def render_digest(st, judgements, task_level):
     out.append("## Judgements (last %d)" % len(judgements))
     for j in judgements:
         scope = " ".join("%s=%s" % (k, j[k]) for k in ("task", "lane") if j.get(k))
-        out.append("- #%s%s %s" % (j.get("seq"), (" " + scope) if scope else "", _clip(j["text"], 400)))
+        out.append(
+            "- #%s%s %s" % (j.get("seq"), (" " + scope) if scope else "", _clip(j["text"], 400))
+        )
     return "\n".join(out) + "\n"
 
 
@@ -916,8 +963,10 @@ def cmd_append(args):
         # The environment's marked run dir is authoritative: an agent-supplied --run-dir must not
         # point the budget-close check at a dir without the marker or the facts.
         if run_dir and os.path.realpath(run_dir) != os.path.realpath(env_dir):
-            sys.stderr.write("loop-state: warning: ignoring --run-dir %s; LOOP_PI_RUN_DIR %s holds "
-                             "loop-pi-proto and is used instead\n" % (run_dir, env_dir))
+            sys.stderr.write(
+                "loop-state: warning: ignoring --run-dir %s; LOOP_PI_RUN_DIR %s holds "
+                "loop-pi-proto and is used instead\n" % (run_dir, env_dir)
+            )
         run_dir = env_dir
     else:
         run_dir = run_dir or env_dir
@@ -948,8 +997,10 @@ def telemetry_warnings(event):
     leaves the audit split unknown, so name the field."""
     out = []
     if event["ev"] == "admit" and "tier" not in event:
-        out.append("admit %s has no tier; pass tier=routine|guarded so its lanes and reviews "
-                   "are audited by tier" % event["task"])
+        out.append(
+            "admit %s has no tier; pass tier=routine|guarded so its lanes and reviews "
+            "are audited by tier" % event["task"]
+        )
     return out
 
 
