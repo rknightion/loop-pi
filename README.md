@@ -111,8 +111,13 @@ uv run --locked python bin/loop-pi-install --home ~/.loop-pi --launcher loop-pi
 loop-pi --version
 ```
 
-If you are using a trusted Python 3.15 directly, you can run `python3.15 bin/loop-pi-install`
-with the same arguments. Installed launchers do not use `uv run` in the target repository.
+For an install that will run across repositories, use a trusted Python 3.15 such as Homebrew's.
+Run `python3.15 -I bin/loop-pi-install` with the same arguments, using the absolute interpreter
+path if you are unsure of `PATH`. The installed Python tools use the absolute path to the
+installer's base interpreter, in isolated mode with site imports disabled. They do not look
+up Python on the target repository's `PATH` or use `uv run` there. The versioned Homebrew link
+survives patch upgrades. If the bound interpreter goes away, restore it or re-run the installer
+with a trusted replacement. The git-hook scanner still has its separate fallback.
 
 Then give the home provider credentials the way pi documents them for its agent directory, or
 supply a `models.json` through an overlay (below).
