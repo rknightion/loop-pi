@@ -1,22 +1,21 @@
-#!/usr/bin/env python3
 """Tests for loop-pi-install. Stdlib unittest, runnable as
 `python3 -m unittest bin.test_loop_pi_install -v` from the loop-pi source root."""
 
 from __future__ import annotations
 
 import importlib.machinery
-import importlib.util
 import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 loader = importlib.machinery.SourceFileLoader("loop_pi_install", str(HERE / "loop-pi-install"))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-m = importlib.util.module_from_spec(spec)
+m = ModuleType(loader.name)
+m.__file__ = loader.path
 loader.exec_module(m)
 
 
@@ -37,7 +36,7 @@ def fake_prefix(tmp: Path, missing=(), settings=None) -> Path:
     return prefix
 
 
-def target(tmp: Path, name: str = ".loop-pi-demo", **kwargs) -> "m.Target":
+def target(tmp: Path, name: str = ".loop-pi-demo", **kwargs) -> m.Target:
     return m.Target(tmp / name, tmp / "bin", kwargs.pop("launcher", "loop-pi"), **kwargs)
 
 
@@ -67,7 +66,13 @@ class NopushTests(unittest.TestCase):
             def git(*args, wrapped=False):
                 command = ([str(HERE / "loop-pi-nopush")] if wrapped else []) + ["git", *args]
                 return subprocess.run(
-                    command, cwd=root, env=env, text=True, capture_output=True, timeout=15
+                    command,
+                    cwd=root,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
                 )
 
             def ok(*args, **kwargs):
@@ -108,8 +113,10 @@ class NopushTests(unittest.TestCase):
                     str(HERE / "loop-pi-nopush"),
                     sys.executable,
                     "-c",
-                    "import os,sys; assert os.environ['GIT_TERMINAL_PROMPT']=='0'; "
-                    "assert sys.argv[1:]==['a b', ';']; sys.exit(23)",
+                    (
+                        "import os,sys; assert os.environ['GIT_TERMINAL_PROMPT']=='0'; "
+                        "assert sys.argv[1:]==['a b', ';']; sys.exit(23)"
+                    ),
                     "a b",
                     ";",
                 ],
@@ -117,6 +124,7 @@ class NopushTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             self.assertEqual(result.returncode, 23, result.stderr)
 
@@ -125,7 +133,8 @@ class NopushTests(unittest.TestCase):
         import sys
 
         node = shutil.which("node")
-        self.assertIsNotNone(node, "node is required to run the wrapper's config step")
+        if node is None:
+            self.fail("node is required to run the wrapper's config step")
         boot_module = (
             HERE.parent / "node_modules/pi-subagents/src/runs/background/boot-id.js"
         ).as_uri()
@@ -134,8 +143,10 @@ class NopushTests(unittest.TestCase):
                 node,
                 "--input-type=module",
                 "-e",
-                f"import {{ currentBootId }} from {json.dumps(boot_module)};"
-                " process.stdout.write(currentBootId() ?? '')",
+                (
+                    f"import {{ currentBootId }} from {json.dumps(boot_module)};"
+                    " process.stdout.write(currentBootId() ?? '')"
+                ),
             ],
             capture_output=True,
             text=True,
@@ -161,6 +172,7 @@ class NopushTests(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     timeout=15,
+                    check=False,
                 )
                 return config, result
 
@@ -199,6 +211,7 @@ class NopushTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             self.assertEqual(result.returncode, 23, result.stderr)
             self.assertEqual(bad.read_text(), "{not json")
@@ -213,6 +226,7 @@ class NopushTests(unittest.TestCase):
                         capture_output=True,
                         text=True,
                         timeout=15,
+                        check=False,
                     )
                 finally:
                     subprocess.run(["chflags", "nouchg", str(locked)], check=True, timeout=15)
@@ -249,6 +263,7 @@ m.render_policy(prefix, "the loop-pi home templates")
                 capture_output=True,
                 text=True,
                 timeout=30,
+                check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             home = root / "pi"
@@ -270,7 +285,12 @@ m.render_policy(prefix, "the loop-pi home templates")
 
             def install(*extra, expected=0):
                 result = subprocess.run(
-                    [*args, *extra], env=env, text=True, capture_output=True, timeout=30
+                    [*args, *extra],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 return result
@@ -334,6 +354,7 @@ m.render_policy(prefix, "the loop-pi home templates")
                 capture_output=True,
                 text=True,
                 timeout=30,
+                check=False,
             )
             self.assertEqual(built.returncode, 0, built.stderr)
             home = root / "pi"
@@ -355,7 +376,12 @@ m.render_policy(prefix, "the loop-pi home templates")
 
             def install(*extra, expected=0):
                 result = subprocess.run(
-                    [*args, *extra], env=env, text=True, capture_output=True, timeout=30
+                    [*args, *extra],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 return result
@@ -406,6 +432,7 @@ m.render_policy(prefix, "the loop-pi home templates")
                 capture_output=True,
                 text=True,
                 timeout=30,
+                check=False,
             )
             self.assertEqual(built.returncode, 0, built.stderr)
             home, bins = root / "pi", root / "bin"
@@ -427,7 +454,12 @@ m.render_policy(prefix, "the loop-pi home templates")
 
             def install(*extra, expected=0):
                 result = subprocess.run(
-                    [*args, *extra], env=env, text=True, capture_output=True, timeout=30
+                    [*args, *extra],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 return result
@@ -525,10 +557,10 @@ class ScratchContainmentTests(unittest.TestCase):
         import sys
 
         retained = os.environ.get("LOOP_PI_SCRATCH_EVIDENCE")
-        temporary = tempfile.TemporaryDirectory(prefix="scratch-containment-", dir=retained)
+        temporary = tempfile.TemporaryDirectory(
+            prefix="scratch-containment-", dir=retained, delete=not retained
+        )
         parent = Path(temporary.name).resolve()
-        if retained:
-            temporary._finalizer.detach()
         scratch, outside = parent / "scratch", parent / "outside"
         scratch.mkdir()
         outside.mkdir()
@@ -568,6 +600,7 @@ print(label)
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         label = result.stdout.strip()
@@ -640,7 +673,7 @@ print(label)
             "loop-pi-test",
         ]
         result = subprocess.run(
-            args, cwd=parent, env=env, capture_output=True, text=True, timeout=30
+            args, cwd=parent, env=env, capture_output=True, text=True, timeout=30, check=False
         )
         after, after_inside = hashes(outside), hashes(scratch)
         proof = {
@@ -787,14 +820,14 @@ class NopushNativeCanary(unittest.TestCase):
         import re
         import sys
         import time
+
         from bin.test_loop_smoke import Rpc
 
         retained = os.environ.get("LOOP_PI_NOPUSH_EVIDENCE")
-        temporary = tempfile.TemporaryDirectory(prefix="nopush-canary-", dir=retained)
+        temporary = tempfile.TemporaryDirectory(
+            prefix="nopush-canary-", dir=retained, delete=not retained
+        )
         root = Path(temporary.name).resolve()
-        if retained:
-            # Detach the cleanup finalizer only for explicitly retained evidence.
-            temporary._finalizer.detach()
         home, data, bins, repo, run_dir, overlay = [
             root / name
             for name in (
@@ -822,7 +855,7 @@ class NopushNativeCanary(unittest.TestCase):
 
         def command(*args, cwd=repo, expected=0, timeout=30):
             result = subprocess.run(
-                args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout
+                args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False
             )
             with transcript.open("a") as log:
                 log.write(
@@ -1176,8 +1209,10 @@ class NopushNativeCanary(unittest.TestCase):
                     node,
                     "--input-type=module",
                     "-e",
-                    f"import {{ currentBootId }} from {json.dumps(boot_module)};"
-                    " process.stdout.write(currentBootId() ?? '')",
+                    (
+                        f"import {{ currentBootId }} from {json.dumps(boot_module)};"
+                        " process.stdout.write(currentBootId() ?? '')"
+                    ),
                 ],
                 capture_output=True,
                 text=True,
@@ -1377,6 +1412,7 @@ print("PASS: PATH-invariant check/reinstall; explicit override; version drift; m
                 capture_output=True,
                 text=True,
                 timeout=60,
+                check=False,
             )
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1426,6 +1462,7 @@ m.render_policy(prefix, "the loop-pi home templates")
                     capture_output=True,
                     text=True,
                     timeout=30,
+                    check=False,
                 )
                 self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
                 home, bins = root / "pi", root / "bin"
@@ -1453,6 +1490,7 @@ m.render_policy(prefix, "the loop-pi home templates")
                     capture_output=True,
                     text=True,
                     timeout=30,
+                    check=False,
                 )
                 # Include any unsafe receipt in the fail-first output, not just the exit status.
                 receipt = home / ".loop-pi-managed.json"
@@ -1540,6 +1578,7 @@ print("PASS: keg link recorded; revision upgrade survives; same-major migration 
                 capture_output=True,
                 text=True,
                 timeout=60,
+                check=False,
             )
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1645,6 +1684,7 @@ class InstallerTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env={"PATH": "/usr/bin:/bin"},
+                check=False,
             )
 
         for args in (
@@ -2387,6 +2427,7 @@ class LauncherTests(unittest.TestCase):
             text=True,
             timeout=30,
             env=env,
+            check=False,
         )
         return proc, (log.read_text().splitlines() if log.exists() else []), home
 
@@ -2511,6 +2552,7 @@ class LauncherTests(unittest.TestCase):
             text=True,
             timeout=30,
             env={**base, **inherited},
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         env = json.loads(dump.read_text())
