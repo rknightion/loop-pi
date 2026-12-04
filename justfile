@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-python_tests := "bin.test_loop_pi_install bin.test_loop_pi_preflight bin.test_loop_pi_audit bin.test_leak_scan bin.test_loop_state bin.test_loop_gate_lock bin.test_python_floor"
+python_tests := "bin.test_loop_pi_install bin.test_loop_pi_preflight bin.test_loop_pi_audit bin.test_leak_scan bin.test_loop_state bin.test_loop_gate_lock bin.test_python_floor bin.test_installed_python"
 # First adoption slice. Keep legacy tools and fixtures under their existing checks.
 python_tools := "bin/verify-pi-progress.py"
 

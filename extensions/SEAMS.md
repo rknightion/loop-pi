@@ -59,6 +59,11 @@ public statement of those contracts.
   (pi-subagents at `<prefix>/node_modules/pi-subagents`). In the source checkout the same relative
   layout holds (`extensions`, `node_modules`). Resolve siblings with
   `new URL("./lane.ts", import.meta.url)`, never from `process.cwd()`.
+- The installed `loop-pi-preflight`, `loop-pi-audit`, `loop-gate-lock` and `loop-state` retain
+  their executable names in the build, launcher directory or home. Each uses the installer's
+  base Python 3.15 by absolute path in isolated, no-site mode. A missing or wrong interpreter
+  fails before the tool starts; there is no runtime lookup through `PATH` or uv. The payloads
+  live in the same immutable build. This does not change the separate git-hook scanner fallback.
 ### Shared hook scripts
 
 - Home dir: `getAgentDir()` exported by `@earendil-works/pi-coding-agent` (honours

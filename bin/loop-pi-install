@@ -83,6 +83,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -144,6 +145,13 @@ MAX_TELEMETRY_EXPORT_TIMEOUT_MS = 2000
 CLI_TOOLS = ("loop-pi-preflight", "loop-pi-audit", "loop-gate-lock")
 # Installed into <home>/bin/ (not next to the launcher) when the source carries it.
 HOME_TOOLS = ("loop-state", "loop-pi-nopush")
+PYTHON_TOOLS = (*CLI_TOOLS, "loop-state")
+PYTHON_FLOOR = (3, 15)
+HOMEBREW_BINS = (
+    Path("/opt/homebrew/bin"),
+    Path("/home/linuxbrew/.linuxbrew/bin"),
+    Path("/usr/local/bin"),
+)
 LANE_POLICY = "lane-policy.md"
 LANE_POLICY_MARKER = "<!-- lane-policy -->"
 NEVER_MANAGED = {"auth.json"}
@@ -259,8 +267,48 @@ def render_policy(staging: Path, policy_source: str) -> None:
     header.unlink(missing_ok=True)
 
 
+def installed_python() -> Path:
+    """Bind to the interpreter the operator chose, not the target's PATH or a project venv."""
+    # CPython records the real executable here even when the installer runs inside a venv.
+    executable = Path(vars(sys).get("_base_executable", sys.executable)).resolve()
+    for directory in HOMEBREW_BINS:
+        versioned = directory / "python3.15"
+        if versioned.is_file() and versioned.resolve() == executable:
+            return versioned  # Keep following Homebrew patch upgrades, not the old Cellar keg.
+    return executable
+
+
+def python_launcher(python: Path, payload: Path) -> bytes:
+    executable = shlex.quote(str(python))
+    version_check = shlex.quote(f"import sys; sys.exit(sys.version_info[:2] != {PYTHON_FLOOR!r})")
+    return (
+        "#!/bin/sh\n"
+        f"if ! {executable} -I -S -c {version_check} >/dev/null 2>&1; then\n"
+        '  echo "${0##*/}: trusted Python 3.15 is unavailable; restore it or re-run the installer" >&2\n'
+        "  exit 78\n"
+        "fi\n"
+        f'exec {executable} -I -S {shlex.quote(str(payload))} "$@"\n'
+    ).encode()
+
+
+def bind_python_tools(staging: Path, prefix: Path, python: Path) -> None:
+    for name in PYTHON_TOOLS:
+        tool = staging / "bin" / name
+        if not tool.is_file():
+            continue
+        payload = Path("libexec") / name
+        (staging / payload.parent).mkdir(exist_ok=True)
+        tool.rename(staging / payload)
+        tool.write_bytes(python_launcher(python, prefix.absolute() / payload))
+        tool.chmod(0o755)
+
+
 def build_label(files: List[Tuple[str, Path]], pin: Dict[str, str], extra: str = "") -> str:
     digest = hashlib.sha256()
+    # Wrapper changes or an interpreter change must not reuse an older immutable build.
+    python = installed_python()
+    for name in PYTHON_TOOLS:
+        digest.update(python_launcher(python, Path("libexec") / name) + b"\0")
     for rel, path in files:
         digest.update(rel.encode() + b"\0" + path.read_bytes() + b"\0")
     if extra:
@@ -884,6 +932,7 @@ def build(
             target = staging / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+        bind_python_tools(staging, prefix, installed_python())
         apply_overlay_settings(staging)
         render_policy(staging, policy_source)
         shutil.rmtree(staging / "overlay", ignore_errors=True)
@@ -1239,6 +1288,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        if sys.version_info[:2] != PYTHON_FLOOR:
+            raise InstallError("run the installer with trusted Python 3.15 (python3.15 -I)")
         if args.candidate_source != (args.scratch_root is not None):
             raise InstallError("--candidate-source and --scratch-root must be supplied together")
         if args.candidate_source:
