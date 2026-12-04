@@ -1,8 +1,10 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 python_tests := "bin.test_loop_pi_install bin.test_loop_pi_preflight bin.test_loop_pi_audit bin.test_leak_scan bin.test_loop_state bin.test_loop_gate_lock bin.test_python_floor bin.test_installed_python"
-# First adoption slice. Keep legacy tools and fixtures under their existing checks.
-python_tools := "bin/verify-pi-progress.py"
+# Adopt Python paths that pass the existing rules. Keep the legacy parse and test checks.
+python_ruff := "bin/verify-pi-progress.py bin/test_installed_python.py bin/test_loop_pi_audit.py bin/test_loop_pi_preflight.py"
+# Type-check the adopted native entry points without reformatting their pinned floor blocks.
+python_ty := python_ruff + " bin/loop-pi-audit bin/loop-pi-preflight bin/loop-state"
 
 # List the recipes
 default:
@@ -13,29 +15,29 @@ setup:
     npm ci --omit=peer --ignore-scripts --no-audit --no-fund
     just hooks
 
-# Format the justfile and adopted Python tools
+# Format the justfile and adopted Python files
 [group('dev')]
 fmt:
     just --fmt
-    uv run --locked ruff format --no-cache {{ python_tools }}
+    uv run --locked ruff format --no-cache {{ python_ruff }}
 
-# Fail if the justfile or adopted Python tools are not formatted
+# Fail if the justfile or adopted Python files are not formatted
 [group('check')]
 fmt-check:
     just --fmt --check
-    uv run --locked ruff format --check --no-cache {{ python_tools }}
+    uv run --locked ruff format --check --no-cache {{ python_ruff }}
 
-# Type-check the extensions, lint adopted tools and parse the legacy tools and scanner
+# Type-check the extensions, lint adopted Python files and parse the legacy tools and scanner
 [group('check')]
 lint:
     npx tsc --noEmit -p tsconfig.json
-    uv run --locked ruff check --no-cache {{ python_tools }}
+    uv run --locked ruff check --no-cache {{ python_ruff }}
     uv run --locked python -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' bin/loop-pi-install bin/loop-pi-preflight bin/loop-pi-audit bin/leak-scan bin/leak-terms-hash bin/loop-state bin/loop-gate-lock
 
-# Type-check the adopted Python tools
+# Type-check the adopted Python files and native entry points
 [group('check')]
 typecheck:
-    uv run --locked ty check {{ python_tools }}
+    uv run --locked ty check {{ python_ty }}
 
 # Run the extension tests (faux provider, no live model) and the Python tool tests
 [group('check')]

@@ -1,25 +1,44 @@
-#!/usr/bin/env python3
 """Tests for loop-state. Stdlib unittest, runnable as `python3 -m unittest bin.test_loop_state`
 from the repo root. Every test drives the CLI as a subprocess against a scratch repo."""
+
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from typing import ClassVar, cast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "loop-state")
 
-OPEN = ["open", "charter_sha256=" + "a" * 64, "tier=routine", "root=llm", "root_model=m", 'first_wave=["T1","T2"]']
+OPEN = [
+    "open",
+    "charter_sha256=" + "a" * 64,
+    "tier=routine",
+    "root=llm",
+    "root_model=m",
+    'first_wave=["T1","T2"]',
+]
 
 
 def legacy_audit(lanes):
     return {
-        "by_tier": {tier: {"lanes": len(lanes) if tier == "unknown" else 0, "reviews": 0}
-                    for tier in ("routine", "guarded", "unknown")},
-        "audit_lanes": [{"lane": lane, "run": run, "tasks": tasks, "tier": "unknown",
-                         "surface": None, "kind": None} for lane, run, tasks in lanes],
+        "by_tier": {
+            tier: {"lanes": len(lanes) if tier == "unknown" else 0, "reviews": 0}
+            for tier in ("routine", "guarded", "unknown")
+        },
+        "audit_lanes": [
+            {
+                "lane": lane,
+                "run": run,
+                "tasks": tasks,
+                "tier": "unknown",
+                "surface": None,
+                "kind": None,
+            }
+            for lane, run, tasks in lanes
+        ],
     }
 
 
@@ -27,9 +46,12 @@ def load_cli():
     """bin/loop-state as a module, to render digest detail levels a small log never reaches."""
     import importlib.machinery
     import importlib.util
+
     loader = importlib.machinery.SourceFileLoader("loop_state_cli", SCRIPT)
-    spec = importlib.util.spec_from_loader("loop_state_cli", loader)
-    mod = importlib.util.module_from_spec(spec)
+    # SourceFileLoader works here, but its stub does not match LoaderProtocol.
+    spec = importlib.util.spec_from_loader("loop_state_cli", loader)  # ty: ignore[invalid-argument-type]
+    # The explicit source loader has a filename, so spec_from_loader returns a spec.
+    mod = importlib.util.module_from_spec(cast(importlib.machinery.ModuleSpec, spec))
     loader.exec_module(mod)
     return mod
 
@@ -38,7 +60,13 @@ def run(*args, stdin=None, env=None):
     base = {k: v for k, v in os.environ.items() if k != "LOOP_PI_RUN_DIR"}
     base.update(env or {})
     return subprocess.run(
-        [sys.executable, SCRIPT, *args], input=stdin, capture_output=True, text=True, timeout=60, env=base
+        [sys.executable, SCRIPT, *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=base,
+        check=False,
     )
 
 
@@ -73,7 +101,9 @@ class CandidateReturnTests(Base):
         self.append("return", "lane=L1", "run=r1", "status=candidate", "landed=false", "exit=null")
         self.assertEqual(self.events()[-1]["status"], "candidate")
         self.assertEqual(run("check", self.log).returncode, 0)
-        self.assertIn("T1: returned status=candidate lane=L1 run=r1", run("digest", self.log).stdout)
+        self.assertIn(
+            "T1: returned status=candidate lane=L1 run=r1", run("digest", self.log).stdout
+        )
         self.assertNotIn("T1", json.loads(run("digest", self.log, "--json").stdout)["admissible"])
 
 
@@ -81,22 +111,54 @@ class TierSurfaceTests(Base):
     def test_malformed_constituent_does_not_break_tolerant_digest(self):
         self.append(*OPEN)
         with open(self.log, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ev": "dispatch", "task": "T1", "run": "r1", "tasks": [["T1"]]}) + "\n")
+            fh.write(
+                json.dumps({"ev": "dispatch", "task": "T1", "run": "r1", "tasks": [["T1"]]}) + "\n"
+            )
         result = run("digest", self.log, "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["by_tier"]["unknown"]["lanes"], 1)
 
     def test_tier_surface_audit_and_legacy(self):
         self.append(*OPEN)
-        self.append("admit", "task=T1", "source=first-wave", 'owned=["src/auth/**"]',
-                    "accept=ok", "tier=guarded", 'surfaces=["**/auth/**"]')
-        self.append("admit", "task=T2", "source=first-wave", "owned=b.ts", "accept=ok", "tier=routine")
-        self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=r1", "base=abc", "surface=**/auth/**")
-        self.append("return", "lane=L1", "run=r1", "status=complete",
-                    'coderabbit={"ran":true,"major":0,"unreviewed":0}')
+        self.append(
+            "admit",
+            "task=T1",
+            "source=first-wave",
+            'owned=["src/auth/**"]',
+            "accept=ok",
+            "tier=guarded",
+            'surfaces=["**/auth/**"]',
+        )
+        self.append(
+            "admit", "task=T2", "source=first-wave", "owned=b.ts", "accept=ok", "tier=routine"
+        )
+        self.append(
+            "dispatch",
+            "lane=L1",
+            "task=T1",
+            "agent=worker",
+            "run=r1",
+            "base=abc",
+            "surface=**/auth/**",
+        )
+        self.append(
+            "return",
+            "lane=L1",
+            "run=r1",
+            "status=complete",
+            'coderabbit={"ran":true,"major":0,"unreviewed":0}',
+        )
         self.append("dispatch", "lane=L2", "task=T2", "agent=worker", "run=r2", "base=abc")
-        self.append("dispatch", "lane=L3", "task=T1,T2", 'tasks=["T1","T2"]',
-                    "agent=reviewer", "run=r3", "base=abc", "kind=review")
+        self.append(
+            "dispatch",
+            "lane=L3",
+            "task=T1,T2",
+            'tasks=["T1","T2"]',
+            "agent=reviewer",
+            "run=r3",
+            "base=abc",
+            "kind=review",
+        )
         self.append("dispatch", "lane=L4", "task=old", "agent=reviewer", "run=r4", "base=abc")
         self.assertEqual(run("check", self.log).returncode, 0)
         summary = json.loads(run("digest", self.log, "--json").stdout)
@@ -124,16 +186,36 @@ class MissingTelemetryWarningTests(Base):
         self.assertEqual(self.events()[-1]["task"], "T1")
         self.assertIn("warning", r.stderr)
         self.assertIn("admit T1 has no tier", r.stderr)
-        quiet = self.append("admit", "task=T2", "source=first-wave", "owned=b.txt", "accept=ok", "tier=routine")
+        quiet = self.append(
+            "admit", "task=T2", "source=first-wave", "owned=b.txt", "accept=ok", "tier=routine"
+        )
         self.assertEqual(quiet.stderr, "")
 
     def test_no_warning_for_a_dispatch_with_or_without_a_surface(self):
         self.append(*OPEN)
-        self.append("admit", "task=T1", "source=first-wave", "owned=a.txt", "accept=ok", "tier=guarded")
+        self.append(
+            "admit", "task=T1", "source=first-wave", "owned=a.txt", "accept=ok", "tier=guarded"
+        )
         quiet = [
-            self.append("dispatch", "lane=L1", "task=T1", "agent=senior", "run=r1", "base=b", "surface=deploy:x"),
+            self.append(
+                "dispatch",
+                "lane=L1",
+                "task=T1",
+                "agent=senior",
+                "run=r1",
+                "base=b",
+                "surface=deploy:x",
+            ),
             self.append("dispatch", "lane=L2", "task=T1", "agent=worker", "run=r2", "base=b"),
-            self.append("dispatch", "lane=L3", "task=T1", "agent=reviewer", "run=r3", "base=b", "kind=review"),
+            self.append(
+                "dispatch",
+                "lane=L3",
+                "task=T1",
+                "agent=reviewer",
+                "run=r3",
+                "base=b",
+                "kind=review",
+            ),
         ]
         self.assertEqual([r.stderr for r in quiet], ["", "", ""])
         self.assertEqual(run("check", self.log).returncode, 0)
@@ -145,13 +227,17 @@ class ResumeIdentityTests(Base):
         self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=original", "base=b")
         self.append("return", "lane=L1", "run=original", "status=partial", "landed=false")
         self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=revived", "base=b")
-        self.append("return", "lane=L1", "run=original", "status=partial", "landed=true", "sha=pushed")
+        self.append(
+            "return", "lane=L1", "run=original", "status=partial", "landed=true", "sha=pushed"
+        )
         self.assertIn("T1: dispatched lane=L1 run=revived", run("digest", self.log).stdout)
         self.assertEqual(json.loads(run("digest", self.log, "--json").stdout)["live_lanes"], 1)
         self.append("return", "lane=L1", "run=revived", "status=failed", "landed=false")
         self.assertNotIn("T1", json.loads(run("digest", self.log, "--json").stdout)["admissible"])
         self.append("dispatch", "lane=L1", "task=T2", "agent=worker", "run=other", "base=b")
-        self.append("return", "lane=L1", "run=original", "status=failed", "landed=true", "sha=pushed")
+        self.append(
+            "return", "lane=L1", "run=original", "status=failed", "landed=true", "sha=pushed"
+        )
         self.append("return", "lane=L1", "run=other", "status=failed", "landed=false")
         self.assertIn("T2", json.loads(run("digest", self.log, "--json").stdout)["admissible"])
 
@@ -160,29 +246,57 @@ class ResumeIdentityTests(Base):
             with self.subTest(original_first=original_first):
                 log = self.log + str(original_first)
                 for run_id in ("original", "revived"):
-                    self.assertEqual(run("append", log, "dispatch", "lane=L1", "task=T1", "agent=worker",
-                                         "run=" + run_id, "base=b").returncode, 0)
+                    self.assertEqual(
+                        run(
+                            "append",
+                            log,
+                            "dispatch",
+                            "lane=L1",
+                            "task=T1",
+                            "agent=worker",
+                            "run=" + run_id,
+                            "base=b",
+                        ).returncode,
+                        0,
+                    )
                 returns = [("original", "failed"), ("revived", "complete")]
                 if not original_first:
                     returns.reverse()
                 for run_id, status in returns:
-                    self.assertEqual(run("append", log, "return", "lane=L1", "run=" + run_id, "status=" + status).returncode, 0)
+                    self.assertEqual(
+                        run(
+                            "append", log, "return", "lane=L1", "run=" + run_id, "status=" + status
+                        ).returncode,
+                        0,
+                    )
                 self.assertIn("T1: returned status=failed", run("digest", log).stdout)
                 summary = json.loads(run("digest", log, "--json").stdout)
                 self.assertEqual(summary["live_lanes"], 0)
-                self.assertIn("T1", summary["admissible"], "failed work must not induce drained closeout")
+                self.assertIn(
+                    "T1", summary["admissible"], "failed work must not induce drained closeout"
+                )
 
     def test_linked_recovery_is_live_but_never_replaces_the_work_outcome(self):
         self.seed()
         self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=original", "base=b")
-        self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=revived", "base=b", "recovery_of=original")
+        self.append(
+            "dispatch",
+            "lane=L1",
+            "task=T1",
+            "agent=worker",
+            "run=revived",
+            "base=b",
+            "recovery_of=original",
+        )
         self.assertIn("T1: dispatched lane=L1 run=original", run("digest", self.log).stdout)
         self.append("return", "lane=L1", "run=original", "status=failed")
         summary = json.loads(run("digest", self.log, "--json").stdout)
         self.assertEqual(summary["live_lanes"], 1)
         self.assertNotIn("T1", summary["admissible"], "recovery still owns a live lifecycle")
         self.append("return", "lane=L1", "run=revived", "status=complete", "landed=false")
-        self.assertIn("T1: returned status=failed lane=L1 run=original", run("digest", self.log).stdout)
+        self.assertIn(
+            "T1: returned status=failed lane=L1 run=original", run("digest", self.log).stdout
+        )
         summary = json.loads(run("digest", self.log, "--json").stdout)
         self.assertEqual(summary["live_lanes"], 0)
         self.assertIn("T1", summary["admissible"])
@@ -190,9 +304,25 @@ class ResumeIdentityTests(Base):
 
     def test_earlier_review_return_cannot_overwrite_a_live_resume(self):
         self.seed()
-        self.append("dispatch", "lane=L1", "task=T1", "agent=reviewer", "run=original", "base=b", "kind=review")
+        self.append(
+            "dispatch",
+            "lane=L1",
+            "task=T1",
+            "agent=reviewer",
+            "run=original",
+            "base=b",
+            "kind=review",
+        )
         self.append("return", "lane=L1", "run=original", "status=complete")
-        self.append("dispatch", "lane=L1", "task=T1", "agent=reviewer", "run=revived", "base=b", "kind=review")
+        self.append(
+            "dispatch",
+            "lane=L1",
+            "task=T1",
+            "agent=reviewer",
+            "run=revived",
+            "base=b",
+            "kind=review",
+        )
         self.append("return", "lane=L1", "run=original", "status=failed")
         digest = run("digest", self.log)
         self.assertEqual(digest.returncode, 0, digest.stderr)
@@ -228,13 +358,23 @@ class ValidationTests(Base):
 
     def test_valid_event_of_every_type(self):
         self.seed()
-        self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=r1", "base=abc", "model=m")
         self.append(
-            "return", "lane=L1", "run=r1", "status=partial", "sha=null", "landed=false", "exit=null",
+            "dispatch", "lane=L1", "task=T1", "agent=worker", "run=r1", "base=abc", "model=m"
+        )
+        self.append(
+            "return",
+            "lane=L1",
+            "run=r1",
+            "status=partial",
+            "sha=null",
+            "landed=false",
+            "exit=null",
             'questions=["why?"]',
         )
         self.append("accept", "task=T1", "accepted=false", "reason=needs work")
-        self.append("park", "task=T1", "reason=waiting", "needs=owner", "until=2026-10-04T00:00:00Z")
+        self.append(
+            "park", "task=T1", "reason=waiting", "needs=owner", "until=2026-10-04T00:00:00Z"
+        )
         self.append("land", "task=T2", "sha=abc", "gate=just check", "mode=after-green", "ci=123")
         self.append("revert", "sha=abc", "reverted_by=def", "reason=ci-red", "task=T2")
         self.append("judgement", "text=fine", "task=T1")
@@ -249,37 +389,92 @@ class ValidationTests(Base):
         self.assertIn("charter " + "a" * 64 + ", root llm (m)", run("digest", self.log).stdout)
 
     def test_retired_names_are_refused(self):
-        self.reject("open", "goal_sha256=" + "a" * 64, "root=llm", "root_model=m", "first_wave=T1",
-                    needle="unknown field goal_sha256")
-        self.reject("open", "charter_sha256=x", "root=llm", "root_model=m", "envelope=T1",
-                    needle="unknown field envelope")
-        self.reject("open", "charter_sha256=x", "root=dispatcher", "root_model=m", "first_wave=T1",
-                    needle="root must be one of llm")
+        self.reject(
+            "open",
+            "goal_sha256=" + "a" * 64,
+            "root=llm",
+            "root_model=m",
+            "first_wave=T1",
+            needle="unknown field goal_sha256",
+        )
+        self.reject(
+            "open",
+            "charter_sha256=x",
+            "root=llm",
+            "root_model=m",
+            "envelope=T1",
+            needle="unknown field envelope",
+        )
+        self.reject(
+            "open",
+            "charter_sha256=x",
+            "root=dispatcher",
+            "root_model=m",
+            "first_wave=T1",
+            needle="root must be one of llm",
+        )
         self.reject("gate", "scope=lane", "sha=a", "cmd=c", "exit=0", needle="ev must be one of")
-        self.reject("dispatch", "lane=L", "task=T", "agent=a", "run=r", "base=b", "kind=gate",
-                    needle="kind must be one of work|review")
-        self.reject("close", "reason=budget", "--by", "dispatcher", needle="by must be one of root|ext|daemon")
+        self.reject(
+            "dispatch",
+            "lane=L",
+            "task=T",
+            "agent=a",
+            "run=r",
+            "base=b",
+            "kind=gate",
+            needle="kind must be one of work|review",
+        )
+        self.reject(
+            "close",
+            "reason=budget",
+            "--by",
+            "dispatcher",
+            needle="by must be one of root|ext|daemon",
+        )
 
     def test_missing_required_field(self):
-        self.reject("admit", "task=T1", "source=first-wave", "owned=x", needle="missing required field accept")
+        self.reject(
+            "admit",
+            "task=T1",
+            "source=first-wave",
+            "owned=x",
+            needle="missing required field accept",
+        )
 
     def test_enum_violations(self):
         self.reject(*OPEN[:2], "tier=sloppy", *OPEN[3:], needle="tier must be one of")
         self.reject("park", "task=T", "reason=r", "needs=whenever", needle="needs must be one of")
-        self.reject("revert", "sha=a", "reverted_by=b", "reason=because", needle="reason must be one of")
+        self.reject(
+            "revert", "sha=a", "reverted_by=b", "reason=because", needle="reason must be one of"
+        )
         self.reject("close", "reason=bored", needle="reason must be one of")
         self.reject("return", "lane=L", "run=r", "status=done", needle="status must be one of")
 
     def test_type_violations(self):
-        self.reject("return", "lane=L", "run=r", "status=partial", "exit=zero", needle="exit must be an integer")
-        self.reject("accept", "task=T", "accepted=maybe", "reason=r", needle="accepted must be true or false")
+        self.reject(
+            "return",
+            "lane=L",
+            "run=r",
+            "status=partial",
+            "exit=zero",
+            needle="exit must be an integer",
+        )
+        self.reject(
+            "accept",
+            "task=T",
+            "accepted=maybe",
+            "reason=r",
+            needle="accepted must be true or false",
+        )
         self.reject(*OPEN[:5], "first_wave=[1,2]", needle="first_wave must be a list of strings")
 
     def test_retired_coderabbit_field_is_tolerated_and_ignored(self):
         # Older roots and logs still carry a CodeRabbit result on `return`; accept any shape, use none.
         self.seed()
         for value in ('{"ran":true,"major":0,"unreviewed":0}', "{}", "null", "skipped"):
-            self.append("return", "lane=L", "run=r-" + value[:2], "status=complete", "coderabbit=" + value)
+            self.append(
+                "return", "lane=L", "run=r-" + value[:2], "status=complete", "coderabbit=" + value
+            )
         self.assertEqual(run("check", self.log).returncode, 0)
         self.assertNotIn("coderabbit", run("digest", self.log).stdout)
 
@@ -291,7 +486,9 @@ class ValidationTests(Base):
     def test_numeric_looking_strings_stay_strings(self):
         self.append("dispatch", "lane=1", "task=2", "agent=a", "run=123456", "base=1234567")
         e = self.events()[0]
-        self.assertEqual((e["lane"], e["task"], e["run"], e["base"]), ("1", "2", "123456", "1234567"))
+        self.assertEqual(
+            (e["lane"], e["task"], e["run"], e["base"]), ("1", "2", "123456", "1234567")
+        )
 
     def test_judgement_limit(self):
         self.append("judgement", "text=" + "x" * 4096)
@@ -300,7 +497,9 @@ class ValidationTests(Base):
     def test_unknown_field_error_lists_the_allowed_fields(self):
         r = self.append("close", "reason=budget", "colour=red", ok=False)
         self.assertIn("allowed fields: reason", r.stderr)
-        r = self.append("land", "task=T", "sha=a", "gate=g", "mode=after-green", "colour=red", ok=False)
+        r = self.append(
+            "land", "task=T", "sha=a", "gate=g", "mode=after-green", "colour=red", ok=False
+        )
         for field in ("task", "sha", "gate", "mode", "lane", "ci"):
             self.assertIn(field, r.stderr.split("allowed fields:")[1])
 
@@ -351,16 +550,29 @@ class ActivityTests(Base):
         self.seed()
         legacy_json = run("digest", self.log, "--json").stdout
         legacy_text = run("digest", self.log).stdout
-        self.append("watch", "op=start", "what=watch instance: proof", "deadline=2026-10-04T00:00:00Z", "--by", "ext")
+        self.append(
+            "watch",
+            "op=start",
+            "what=watch instance: proof",
+            "deadline=2026-10-04T00:00:00Z",
+            "--by",
+            "ext",
+        )
         self.append("heartbeat", "at=2026-10-03T00:00:00.000Z", "--by", "ext")
-        self.append("watch", "op=stop", "what=watch instance: proof", "deadline=2026-10-04T00:00:00Z", "--by", "ext")
+        self.append(
+            "watch",
+            "op=stop",
+            "what=watch instance: proof",
+            "deadline=2026-10-04T00:00:00Z",
+            "--by",
+            "ext",
+        )
         self.assertEqual(run("check", self.log).returncode, 0)
         self.assertEqual(run("digest", self.log, "--json").stdout, legacy_json)
         self.assertIn("last heartbeat: 2026-10-03T00:00:00.000Z", run("digest", self.log).stdout)
         self.assertIn("## Root watches (0)", run("digest", self.log).stdout)
         with open(self.log, "w", encoding="utf-8") as fh:
-            for event in self.events_before_activity:
-                fh.write(json.dumps(event) + "\n")
+            fh.writelines(json.dumps(event) + "\n" for event in self.events_before_activity)
         self.assertEqual(run("check", self.log).returncode, 0)
         self.assertEqual(run("digest", self.log).stdout, legacy_text)
 
@@ -390,7 +602,9 @@ class ActivityTests(Base):
         # Each call is a new CLI process. Both already-written events can remain in a
         # durable outbox after lost acknowledgements, including start before the stop.
         self.assertEqual(self.append(*watch, "--by", "ext").stdout, start.stdout)
-        self.assertEqual(self.append("watch", "op=stop", *watch[2:], "--by", "ext").stdout, stop.stdout)
+        self.assertEqual(
+            self.append("watch", "op=stop", *watch[2:], "--by", "ext").stdout, stop.stdout
+        )
         self.assertEqual(self.events(), before)
         self.assertEqual(run("digest", self.log).stdout, digest)
         self.assertIn("## Root watches (0)", digest)
@@ -402,8 +616,15 @@ class ActivityTests(Base):
             ["heartbeat", "at=2026-10-03T00:00:00.000Z"],
             ["watch", "op=start", "what=watch concurrent: proof", "deadline=2026-10-04T00:00:00Z"],
         ]:
-            procs = [subprocess.Popen([sys.executable, SCRIPT, "append", self.log, *event, "--by", "ext"],
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) for _ in range(6)]
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, SCRIPT, "append", self.log, *event, "--by", "ext"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                )
+                for _ in range(6)
+            ]
             for proc in procs:
                 out, err = proc.communicate(timeout=60)
                 self.assertEqual(proc.returncode, 0, (out, err))
@@ -426,9 +647,9 @@ class ConcurrencyTests(Base):
         n = 25
         script = (
             "import subprocess,sys\n"
-            "for i in range(%d):\n"
-            "    subprocess.run([sys.executable, %r, 'append', %r, 'judgement', 'text=' + sys.argv[1] + str(i)], check=True, stdout=subprocess.DEVNULL)\n"
-        ) % (n, SCRIPT, self.log)
+            f"for i in range({n}):\n"
+            f"    subprocess.run([sys.executable, {SCRIPT!r}, 'append', {self.log!r}, 'judgement', 'text=' + sys.argv[1] + str(i)], check=True, stdout=subprocess.DEVNULL)\n"
+        )
         procs = [subprocess.Popen([sys.executable, "-c", script, tag]) for tag in ("a", "b")]
         for p in procs:
             self.assertEqual(p.wait(timeout=120), 0)
@@ -439,14 +660,27 @@ class ConcurrencyTests(Base):
 
 
 class LandModeTests(Base):
-    PRE = ["land", "task=T1", "sha=abc", "gate=just check", "mode=pre-green"]
-    LEGACY_LAND = {
-        "v": 1, "seq": 1, "ts": "2026-10-03T00:00:00Z", "ev": "land", "by": "root",
-        "task": "T1", "sha": "abc", "gate": "g", "mode": "pre-green",
+    PRE: ClassVar[list[str]] = ["land", "task=T1", "sha=abc", "gate=just check", "mode=pre-green"]
+    LEGACY_LAND: ClassVar[dict[str, int | str]] = {
+        "v": 1,
+        "seq": 1,
+        "ts": "2026-10-03T00:00:00Z",
+        "ev": "land",
+        "by": "root",
+        "task": "T1",
+        "sha": "abc",
+        "gate": "g",
+        "mode": "pre-green",
     }
-    LEGACY_REVERT = {
-        "v": 1, "seq": 2, "ts": "2026-10-03T00:00:01Z", "ev": "revert", "by": "daemon",
-        "sha": "abc", "reverted_by": "def", "reason": "ci-red",
+    LEGACY_REVERT: ClassVar[dict[str, int | str]] = {
+        "v": 1,
+        "seq": 2,
+        "ts": "2026-10-03T00:00:01Z",
+        "ev": "revert",
+        "by": "daemon",
+        "sha": "abc",
+        "reverted_by": "def",
+        "reason": "ci-red",
     }
 
     def test_pre_green_is_refused_with_the_exact_message(self):
@@ -463,7 +697,15 @@ class LandModeTests(Base):
         self.assertIn("lands-pre-green was removed", r.stderr)
 
     def test_after_green_needs_no_loop_md_and_log_may_live_anywhere(self):
-        r = run("append", os.path.join(self.repo, "state.jsonl"), "land", "task=T1", "sha=abc", "gate=g", "mode=after-green")
+        r = run(
+            "append",
+            os.path.join(self.repo, "state.jsonl"),
+            "land",
+            "task=T1",
+            "sha=abc",
+            "gate=g",
+            "mode=after-green",
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_legacy_log_with_pre_green_land_and_daemon_revert_still_checks_and_digests(self):
@@ -491,7 +733,14 @@ class OpenAndParkTests(Base):
 
     def test_a_second_open_is_refused_from_stdin_too(self):
         self.append(*OPEN)
-        body = {"ev": "open", "charter_sha256": "b" * 64, "tier": "guarded", "root": "llm", "root_model": "m", "first_wave": []}
+        body = {
+            "ev": "open",
+            "charter_sha256": "b" * 64,
+            "tier": "guarded",
+            "root": "llm",
+            "root_model": "m",
+            "first_wave": [],
+        }
         r = self.append(stdin=json.dumps(body), ok=False)
         self.assertEqual(r.returncode, 2)
         self.assertEqual(len(self.events()), 1)
@@ -519,8 +768,19 @@ class BudgetCloseTests(Base):
 
     def facts(self, *kinds):
         with open(os.path.join(self.run_dir, "harness-facts.jsonl"), "w", encoding="utf-8") as fh:
-            for kind in kinds:
-                fh.write(json.dumps({"v": 1, "ts": "2026-10-04T00:00:00Z", "kind": kind, "session": "s", "detail": "d"}) + "\n")
+            fh.writelines(
+                json.dumps(
+                    {
+                        "v": 1,
+                        "ts": "2026-10-04T00:00:00Z",
+                        "kind": kind,
+                        "session": "s",
+                        "detail": "d",
+                    }
+                )
+                + "\n"
+                for kind in kinds
+            )
 
     def close_budget(self, *extra, env=None):
         return run("append", self.log, "close", "reason=budget", *extra, env=env)
@@ -611,13 +871,26 @@ class CheckTests(Base):
         self.assertNotIn("line 3", r.stderr)
 
     def test_schema_violation_in_log(self):
-        self.write_lines([json.dumps({"v": 1, "seq": 1, "ts": "2026-10-03T00:00:00Z", "ev": "close", "by": "root"})])
+        self.write_lines(
+            [
+                json.dumps(
+                    {"v": 1, "seq": 1, "ts": "2026-10-03T00:00:00Z", "ev": "close", "by": "root"}
+                )
+            ]
+        )
         r = run("check", self.log)
         self.assertEqual(r.returncode, 1)
         self.assertIn("missing required field reason", r.stderr)
 
     def test_bad_ts_and_by(self):
-        base = {"v": 1, "seq": 1, "ts": "yesterday", "ev": "close", "by": "root", "reason": "budget"}
+        base = {
+            "v": 1,
+            "seq": 1,
+            "ts": "yesterday",
+            "ev": "close",
+            "by": "root",
+            "reason": "budget",
+        }
         self.write_lines([json.dumps(base)])
         self.assertIn("ts must be", run("check", self.log).stderr)
         base.update(ts="2026-10-03T00:00:00Z", by="me")
@@ -686,7 +959,15 @@ class DigestTests(Base):
         self.append("admit", "task=T3", "source=first-wave", "owned=c", "accept=ok")
         self.append("admit", "task=T4", "source=first-wave", "owned=d", "accept=ok")
         self.append("admit", "task=T5", "source=first-wave", "owned=e", "accept=ok")
-        self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=r1", "base=b", "deadline=2026-10-03T12:00:00Z")
+        self.append(
+            "dispatch",
+            "lane=L1",
+            "task=T1",
+            "agent=worker",
+            "run=r1",
+            "base=b",
+            "deadline=2026-10-03T12:00:00Z",
+        )
         self.append("dispatch", "lane=L2", "task=T3", "agent=worker", "run=r2", "base=b")
         self.append("return", "lane=L2", "run=r2", "status=complete", "sha=" + "c" * 40)
         self.append("accept", "task=T3", "accepted=true", "reason=ok")
@@ -705,20 +986,31 @@ class DigestTests(Base):
         self.assertIn("## Admissible (1)\nT2", text)
         self.assertEqual(
             json.loads(self.digest("--json")),
-            {"live_lanes": 1, "open_tasks": 2, "admissible": ["T2"], "parked": ["T4"],
-             **legacy_audit([("L1", "r1", ["T1"]), ("L2", "r2", ["T3"])])},
+            {
+                "live_lanes": 1,
+                "open_tasks": 2,
+                "admissible": ["T2"],
+                "parked": ["T4"],
+                **legacy_audit([("L1", "r1", ["T1"]), ("L2", "r2", ["T3"])]),
+            },
         )
 
     def test_landed_task_whose_run_failed_shows_its_status(self):
         self.seed()
         self.append("dispatch", "lane=L1", "task=T1", "agent=worker", "run=r1", "base=b")
-        self.append("return", "lane=L1", "run=r1", "status=failed", "landed=true", "sha=" + "e" * 40)
+        self.append(
+            "return", "lane=L1", "run=r1", "status=failed", "landed=true", "sha=" + "e" * 40
+        )
         text = self.digest()
         self.assertIn("- T1: landed:failed sha=" + "e" * 12, text)
         mod = load_cli()
         st = mod.fold(self.log)
         self.assertIn("- T1 landed:failed", mod.render_digest(st, [], 1))
-        self.assertIn("- T1 landed:failed", mod.render_digest(st, [], 2), "a size-limited digest still shows it")
+        self.assertIn(
+            "- T1 landed:failed",
+            mod.render_digest(st, [], 2),
+            "a size-limited digest still shows it",
+        )
         self.assertNotIn("T1", self.digest("--json").split('"admissible"')[1].split("]")[0])
 
     def test_failed_return_and_rejection_make_a_task_admissible_again(self):
@@ -750,25 +1042,25 @@ class DigestTests(Base):
     def test_only_last_five_judgements(self):
         self.seed()
         for i in range(7):
-            self.append("judgement", "text=judgement-number-%d" % i)
+            self.append("judgement", f"text=judgement-number-{i}")
         text = self.digest()
         self.assertNotIn("judgement-number-1\n", text)
         for i in range(2, 7):
-            self.assertIn("judgement-number-%d" % i, text)
+            self.assertIn("judgement-number-%d" % i, text)  # noqa: UP031 - preserve the original assertion expression.
 
     def test_truncation_drops_oldest_judgements_before_task_detail(self):
         self.append(*OPEN)
         for i in range(10):
-            self.append("admit", "task=T%d" % i, "source=first-wave", "owned=x", "accept=ok")
+            self.append("admit", f"task=T{i}", "source=first-wave", "owned=x", "accept=ok")
         for i in range(5):
-            self.append("judgement", "text=" + ("%d" % i) * 390)
+            self.append("judgement", "text=" + f"{i}" * 390)
         full = self.digest()
         self.assertLessEqual(len(full.encode("utf-8")), 4096)
         self.assertIn("- T0: admitted", full)
         self.assertIn("4" * 100, full)
         # Add enough task detail that the judgements alone no longer fit.
         for i in range(10, 70):
-            self.append("park", "task=T%d" % i, "reason=" + "r" * 200, "needs=defect")
+            self.append("park", f"task=T{i}", "reason=" + "r" * 200, "needs=defect")
         text = self.digest()
         self.assertLessEqual(len(text.encode("utf-8")), 4096)
         self.assertNotIn("0" * 100, text, "oldest judgement goes first")
@@ -778,7 +1070,9 @@ class DigestTests(Base):
     def test_truncation_reduces_task_detail_last(self):
         self.append(*OPEN)
         for i in range(300):
-            self.append("admit", "task=Task-number-%d" % i, "source=first-wave", "owned=x", "accept=ok")
+            self.append(
+                "admit", f"task=Task-number-{i}", "source=first-wave", "owned=x", "accept=ok"
+            )
         text = self.digest()
         self.assertLessEqual(len(text.encode("utf-8")), 4096)
         self.assertIn("charter " + "a" * 64, text)
@@ -817,7 +1111,18 @@ class ReturnArtifactTests(Base):
         self.assertEqual(run("check", self.log).returncode, 0)
         self.assertEqual(run("digest", self.log).returncode, 0)
         for invalid in (None, "", "relative.md", "/nul" + chr(0), 1, True, [], {}):
-            result = self.append("--by", "ext", ok=False, stdin=json.dumps({
-                "ev": "return", "lane": "L1", "run": "r1", "status": "complete", "artifact": invalid,
-            }))
+            result = self.append(
+                "--by",
+                "ext",
+                ok=False,
+                stdin=json.dumps(
+                    {
+                        "ev": "return",
+                        "lane": "L1",
+                        "run": "r1",
+                        "status": "complete",
+                        "artifact": invalid,
+                    }
+                ),
+            )
             self.assertEqual(result.returncode, 2, invalid)
