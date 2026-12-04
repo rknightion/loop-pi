@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Table-driven tests for loop-pi-preflight. Stdlib unittest,
 runnable as `python3 -m unittest bin.test_loop_pi_preflight -v` from `pi/`, or
 directly as a script. Builds scratch git repos under a temp dir; never touches
@@ -14,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import ClassVar, cast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "loop-pi-preflight")
@@ -68,6 +68,7 @@ def run_preflight(repo, agent_dir=None, extra_args=(), extra_env=None):
         env.pop("PI_CODING_AGENT_DIR", None)
     return subprocess.run(
         [sys.executable, SCRIPT, repo, *extra_args],
+        check=False,
         capture_output=True,
         text=True,
         env=env,
@@ -233,7 +234,7 @@ def table(*ids):
 
 
 class EnabledModelsTests(unittest.TestCase):
-    ENABLED = ["openai/gpt-6.2-sol", "openai/gpt-6.1-terra:high"]
+    ENABLED: ClassVar[list[str]] = ["openai/gpt-6.2-sol", "openai/gpt-6.1-terra:high"]
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-pi-preflight-models-")
@@ -366,8 +367,10 @@ class AgentSetParity(unittest.TestCase):
     @staticmethod
     def load(name, path):
         loader = importlib.machinery.SourceFileLoader(name, path)
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        module = importlib.util.module_from_spec(spec)
+        # The loader protocol still requires load_module, which Python 3.15 removed.
+        spec = importlib.util.spec_from_loader(loader.name, loader)  # ty: ignore[invalid-argument-type]
+        # An explicit source loader always produces a spec, even for extensionless files.
+        module = importlib.util.module_from_spec(cast("importlib.machinery.ModuleSpec", spec))
         loader.exec_module(module)
         return module
 

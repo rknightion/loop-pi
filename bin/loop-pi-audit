@@ -131,16 +131,17 @@ import argparse
 import fcntl
 import hashlib
 import json
-import re
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+from typing import Any, NotRequired, TypedDict, cast
 
 
-def run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
 
 
 def git_remotes(repo: str) -> list[str]:
@@ -285,6 +286,7 @@ def gh_release_list_in(repo: str) -> dict:
                 "--limit",
                 "1000",
             ],
+            check=False,
             capture_output=True,
             text=True,
             timeout=60,
@@ -379,6 +381,7 @@ def add_to_before(args: argparse.Namespace, fresh: bool) -> int:
 
 
 def add_locked(before_path: str, repo: str, fresh: bool, proto: bool = False) -> int:
+    before: dict[str, Any]
     if not fresh:
         with open(before_path, "r", encoding="utf-8") as fh:
             before = json.load(fh)
@@ -437,10 +440,12 @@ def cmd_retain_protocol(args: argparse.Namespace) -> int:
         try:
             with open(before_path, encoding="utf-8") as fh:
                 before = json.load(fh)
-            if not isinstance(before, dict) or not isinstance(before.get("repos"), dict):
-                raise ValueError("before-snapshot has no repository map")
-            before["protocol"] = 2
-            write_json(before_path, before)
+            match before:
+                case {"repos": dict()}:
+                    before["protocol"] = 2
+                    write_json(before_path, before)
+                case _:
+                    raise ValueError("before-snapshot has no repository map")
         except (OSError, ValueError) as exc:
             print(f"loop-pi-audit: could not retain protocol: {exc}", file=sys.stderr)
             return 2
@@ -501,7 +506,7 @@ def closeout_locked(
     )
 
 
-def diff_ref_map(before: dict, after: dict) -> list[tuple[str, str, str, str]]:
+def diff_ref_map(before: dict[str, str], after: dict[str, str]) -> list[tuple[str, str, str, str]]:
     """Returns (change, ref, before_sha, after_sha) tuples; change in
     {"added", "deleted", "moved"}."""
     changes = []
@@ -511,7 +516,7 @@ def diff_ref_map(before: dict, after: dict) -> list[tuple[str, str, str, str]]:
             changes.append(("added", ref, "", a))
         elif b is not None and a is None:
             changes.append(("deleted", ref, b, ""))
-        elif b != a:
+        elif b is not None and a is not None and b != a:
             changes.append(("moved", ref, b, a))
     return changes
 
@@ -1215,13 +1220,19 @@ def default_move_verdict(
     return not uncovered, notes + accounted + uncovered, kinds
 
 
+class _ProtocolEvidence(TypedDict):
+    push_log: list[dict]
+    authority: NotRequired[dict | None]
+    endpoints: NotRequired[dict[str, list[dict]]]
+
+
 def compare_repo(
     name: str,
     before: dict,
     after: dict,
     report: list[str],
     seen_granted: set | None = None,
-    proto: dict | None = None,
+    proto: _ProtocolEvidence | None = None,
 ) -> bool:
     """Returns True if every change is accounted for or foreign. `proto` is
     {"push_log": [...], "endpoints": {...}}: default-branch moves are then judged commit by commit;
@@ -1257,10 +1268,12 @@ def compare_repo(
             if not defaults:
                 defaults = {"refs/heads/main", "refs/heads/master"}
 
-        def default_verdict(ref: str) -> tuple[bool, list[str], set[str]]:
+        def default_verdict(
+            ref: str, *, b=b, a=a, remote=remote, verdicts=verdicts
+        ) -> tuple[bool, list[str], set[str]]:
             if ref not in verdicts:
                 before_sha, after_sha = b.get("refs", {}).get(ref), a.get("refs", {}).get(ref)
-                if before_sha and after_sha and before_sha != after_sha:
+                if proto is not None and before_sha and after_sha and before_sha != after_sha:
                     # A receipt names a remote, not a transferable URL alias. Missing/changed
                     # snapshot identity cannot spend it on the new endpoint. Backlog-only
                     # evidence is independent of the endpoint.
@@ -1282,7 +1295,9 @@ def compare_repo(
                     verdicts[ref] = (False, [], set())
             return verdicts[ref]
 
-        def accounted_release_commits() -> set[str]:
+        def accounted_release_commits(
+            *, defaults=defaults, default_verdict=default_verdict
+        ) -> set[str]:
             for default in sorted(defaults):
                 default_verdict(default)
             return release_shas
@@ -1318,11 +1333,14 @@ def compare_repo(
                     mark = "UNVERIFIED HEAD target"
                     all_covered = False
                 else:
+                    known_targets = cast("list[str]", targets)
                     covered = all(
                         proto is not None and t in defaults and default_verdict(t)[0]
-                        for t in targets
+                        for t in known_targets
                     )
-                    foreign = covered and any("foreign" in default_verdict(t)[2] for t in targets)
+                    foreign = covered and any(
+                        "foreign" in default_verdict(t)[2] for t in known_targets
+                    )
                     mark = (
                         ("FOREIGN derived HEAD" if foreign else "GRANTED derived HEAD")
                         if covered
@@ -1479,7 +1497,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         or after.get("protocol") == 2
         or getattr(args, "push_log", None) is not None
     )
-    proto = None
+    proto: _ProtocolEvidence | None = None
     if proto_run:
         log_path = getattr(args, "push_log", None) or (
             os.path.join(run_dir, "push-log.jsonl") if run_dir else None

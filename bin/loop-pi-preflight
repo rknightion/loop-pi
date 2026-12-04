@@ -23,6 +23,8 @@ Stdlib only. Exit 0 on a clean repository; exit 1 with every failing reason list
 stderr otherwise.
 """
 
+# The pinned floor block handles or deliberately ignores uv exit codes without raising.
+# ruff: disable[PLW1510]
 # python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
 import sys
 
@@ -70,6 +72,7 @@ if __name__ == "__main__" and sys.version_info < (3, 15):
                  + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again.")
     os.execv(_python, [_python] + sys.argv)
 # python-floor: end
+# ruff: enable[PLW1510]
 
 import argparse
 import json
@@ -125,6 +128,7 @@ def parse_frontmatter_name(path: str) -> str | None:
 def run_git(repo: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-C", repo, *args],
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -307,6 +311,7 @@ def list_pi_models(
     try:
         result = subprocess.run(
             [node, pi_cli, "--list-models"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=LIST_TIMEOUT_SECONDS,
@@ -326,6 +331,7 @@ def refresh_pi_models(node: str, pi_cli: str, agent_dir: str) -> str:
     try:
         result = subprocess.run(
             [node, pi_cli, "update", "--models"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=REFRESH_TIMEOUT_SECONDS,
