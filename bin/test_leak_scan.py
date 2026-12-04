@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
 """Tests for bin/leak-scan and bin/leak-terms-hash. Stdlib unittest only.
 
-Run from the repository root: `python3 -m unittest discover -s bin -p 'test_leak_scan.py'`.
+Run from the repository root: `uv run --locked python -m unittest bin.test_leak_scan`.
 Every term here is synthetic. Shapes the public patterns refuse (private addresses) are built at
 run time so this file never carries one in clear.
 """
+
 from __future__ import annotations
 
 import base64
@@ -27,29 +27,31 @@ HASH = BIN / "leak-terms-hash"
 
 def load(name: str, path: Path):
     loader = importlib.machinery.SourceFileLoader(name, str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
+    spec = importlib.machinery.ModuleSpec(name, loader, origin=str(path))
+    # Keep __file__ available to the extensionless script, as with a file-based spec.
+    spec.has_location = True
+    assert isinstance(spec.loader, importlib.machinery.SourceFileLoader)
     module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
+    spec.loader.exec_module(module)
     return module
 
 
-TERMS = "\n".join([
-    "# synthetic private list",
-    "customer#1\tlit:Zebracorp Holdings",
-    "host#1\tlit:vault-7.quillorchard.example",
-    "email#1\tlit:marlow.fenwick@quillorchard.example",
-    "id#1\tlit:4471902",
-    "task#1\tre:\\bQRX-\\d{4}\\b",
-]) + "\n"
+TERMS = (
+    "# synthetic private list\n"
+    "customer#1\tlit:Zebracorp Holdings\n"
+    "host#1\tlit:vault-7.quillorchard.example\n"
+    "email#1\tlit:marlow.fenwick@quillorchard.example\n"
+    "id#1\tlit:4471902\n"
+    "task#1\tre:\\bQRX-\\d{4}\\b\n"
+)
 
-PUBLIC = "\n".join([
-    "# generic shapes",
-    "rfc1918\tre:\\b10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\b",
-]) + "\n"
+PUBLIC = "# generic shapes\nrfc1918\tre:\\b10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\b\n"
 
 
 def private_ip() -> str:
-    return ".".join(["10", "20", "30", "40"])
+    # Build the address at runtime so the source itself passes the privacy scan.
+    first_octet = "10"
+    return f"{first_octet}.20.30.40"
 
 
 class Repo:
@@ -83,14 +85,31 @@ class Repo:
         return path
 
     def scan(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(self.root / "bin/leak-scan"), *args], cwd=self.root,
-                              env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=120)
+        return subprocess.run(
+            [sys.executable, str(self.root / "bin/leak-scan"), *args],
+            cwd=self.root,
+            env={**self.env, **(env or {})},
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
 
     def git(self, *args: str, env: dict | None = None) -> str:
-        base = {**self.env, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
-                "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"}
-        return subprocess.run(["git", "-C", str(self.root), *args], env={**base, **(env or {})}, check=True,
-                              capture_output=True, text=True).stdout
+        base = {
+            **self.env,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        return subprocess.run(
+            ["git", "-C", str(self.root), *args],
+            env={**base, **(env or {})},
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
 
     def init(self) -> None:
         self.git("init", "-q", "-b", "main")
@@ -175,11 +194,27 @@ class FailClosed(LeakScanTestCase):
         self.repo.write("a.txt", "two\n")
         self.repo.git("commit", "-q", "-am", "two")
         clone = self.tmp / "clone"
-        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{self.repo.root}", str(clone)], check=True,
-                       env=self.repo.env, capture_output=True)
-        proc = subprocess.run([sys.executable, str(self.repo.root / "bin/leak-scan"), "--history",
-                               "--root", str(self.repo.root)], cwd=clone, env=self.repo.env, capture_output=True,
-                              text=True, timeout=60)
+        subprocess.run(
+            ["git", "clone", "-q", "--depth", "1", f"file://{self.repo.root}", str(clone)],
+            check=True,
+            env=self.repo.env,
+            capture_output=True,
+        )
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(self.repo.root / "bin/leak-scan"),
+                "--history",
+                "--root",
+                str(self.repo.root),
+            ],
+            cwd=clone,
+            env=self.repo.env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("shallow", proc.stderr)
 
@@ -223,8 +258,13 @@ class Matching(LeakScanTestCase):
         self.repo.write("split.txt", "first Zebracorp\nHoldings second\n")
         self.repo.write("glued.txt", "ZEBRACORP-holdings\n")
         proc = self.repo.scan("--path", ".")
-        self.assertHit(proc, "zw.txt:1: customer#1", "fw.txt:1: customer#1", "split.txt:1: customer#1",
-                       "glued.txt:1: customer#1")
+        self.assertHit(
+            proc,
+            "zw.txt:1: customer#1",
+            "fw.txt:1: customer#1",
+            "split.txt:1: customer#1",
+            "glued.txt:1: customer#1",
+        )
 
     def test_regexes_also_run_on_the_zero_width_stripped_line(self):
         self.repo.write("a.txt", "see QRX-12\u200b34\n")
@@ -241,7 +281,9 @@ class Matching(LeakScanTestCase):
         self.repo.write("node_modules/pkg/index.js", "Zebracorp Holdings\n")
         self.repo.write(".git-not-a-repo/x", "clean\n")
         proc = self.repo.scan("--path", ".")
-        self.assertHit(proc, "reports/zebracorp-holdings.md:name: customer#1", ".env.example:1: host#1")
+        self.assertHit(
+            proc, "reports/zebracorp-holdings.md:name: customer#1", ".env.example:1: host#1"
+        )
         self.assertNotIn("node_modules", proc.stdout)
 
     def test_public_patterns_always_apply(self):
@@ -278,8 +320,13 @@ class Sources(LeakScanTestCase):
         self.assertIn("PUBLIC PATTERNS ONLY", proc.stderr)
 
     def test_hashed_terms_match_like_their_literals(self):
-        hashed = subprocess.run([sys.executable, str(HASH), "--salt", "s4lt"], input=TERMS, capture_output=True,
-                                text=True, check=True).stdout
+        hashed = subprocess.run(
+            [sys.executable, str(HASH), "--salt", "s4lt"],
+            input=TERMS,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
         self.assertNotIn("Zebracorp", hashed)
         self.assertNotIn("quillorchard", hashed.lower())
         self.assertIn("re:\\bQRX-\\d{4}\\b", hashed)
@@ -287,15 +334,32 @@ class Sources(LeakScanTestCase):
         self.repo.write("a.txt", "Zebracorp  Holdings\nvault-7.quillorchard.example\nqrx-0001\n")
         self.repo.write("b.txt", "MARLOW.FENWICK@quillorchard.example\nid 4471902\n")
         proc = self.repo.scan("--path", ".", env={"LEAK_TERMS": hashed})
-        self.assertHit(proc, "a.txt:1: customer#1", "a.txt:2: host#1", "a.txt:3: task#1", "b.txt:1: email#1",
-                       "b.txt:2: id#1")
+        self.assertHit(
+            proc,
+            "a.txt:1: customer#1",
+            "a.txt:2: host#1",
+            "a.txt:3: task#1",
+            "b.txt:1: email#1",
+            "b.txt:2: id#1",
+        )
 
     def test_hash_helper_refuses_a_literal_it_cannot_find(self):
-        proc = subprocess.run([sys.executable, str(HASH)], input="x\tlit:one two three four five six\n",
-                              capture_output=True, text=True)
+        proc = subprocess.run(
+            [sys.executable, str(HASH)],
+            input="x\tlit:one two three four five six\n",
+            check=False,
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(proc.returncode, 2)
         self.assertNotIn("three", proc.stdout + proc.stderr)
-        proc = subprocess.run([sys.executable, str(HASH)], input="x\tlit:   \n", capture_output=True, text=True)
+        proc = subprocess.run(
+            [sys.executable, str(HASH)],
+            input="x\tlit:   \n",
+            check=False,
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(proc.returncode, 2)
 
 
@@ -360,8 +424,10 @@ class GitModes(LeakScanTestCase):
 
     def test_linked_worktree_source_names_still_fail(self):
         worktree = self.linked_worktree()
-        for name, tracked in (("Zebracorp-Holdings-tracked", True),
-                              ("Zebracorp-Holdings-untracked", False)):
+        for name, tracked in (
+            ("Zebracorp-Holdings-tracked", True),
+            ("Zebracorp-Holdings-untracked", False),
+        ):
             with self.subTest(tracked=tracked):
                 path = worktree / name
                 path.write_text("clean\n")
@@ -376,10 +442,15 @@ class GitModes(LeakScanTestCase):
         original = control.read_text()
         admin = Path(original.removeprefix("gitdir: ").strip())
         backlink = admin / "gitdir"
-        cases = ("Zebracorp Holdings\n", original + "Zebracorp Holdings\n",
-                 "gitdir: " + str(self.tmp) + "\n", original.rstrip("\n"),
-                 "gitdir: ../repo/.git/worktrees/unregistered\n",
-                 original.replace("gitdir: ", "gitdir:\t"), original + "\n")
+        cases = (
+            "Zebracorp Holdings\n",
+            original + "Zebracorp Holdings\n",
+            "gitdir: " + str(self.tmp) + "\n",
+            original.rstrip("\n"),
+            "gitdir: ../repo/.git/worktrees/unregistered\n",
+            original.replace("gitdir: ", "gitdir:\t"),
+            original + "\n",
+        )
         for content in cases:
             with self.subTest(content=content):
                 control.write_text(content)
@@ -442,7 +513,13 @@ class GitModes(LeakScanTestCase):
     def test_history_checks_author_committer_and_message(self):
         self.repo.write("b.txt", "b\n")
         self.repo.git("add", "b.txt")
-        self.repo.git("commit", "-q", "-m", "b", env={"GIT_COMMITTER_EMAIL": "marlow.fenwick@quillorchard.example"})
+        self.repo.git(
+            "commit",
+            "-q",
+            "-m",
+            "b",
+            env={"GIT_COMMITTER_EMAIL": "marlow.fenwick@quillorchard.example"},
+        )
         proc = self.repo.scan("--history")
         self.assertHit(proc, "commit metadata: email#1")
         self.repo.git("commit", "-q", "--allow-empty", "-m", "fix QRX-1234")
