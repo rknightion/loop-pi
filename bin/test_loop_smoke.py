@@ -7,7 +7,6 @@ All homes, builds, sessions and repositories are disposable; no credentials used
 
 import json
 import os
-from pathlib import Path
 import queue
 import signal
 import subprocess
@@ -15,6 +14,8 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
+from typing import TextIO, cast
 
 SRC = Path(__file__).resolve().parents[1]
 
@@ -34,23 +35,24 @@ class Rpc:
             stderr=subprocess.PIPE,
         )
 
+        # All three streams are text pipes, not the optional inherited streams in Popen's type.
         def read_events():
-            for line in self.proc.stdout:
+            for line in cast(TextIO, self.proc.stdout):
                 try:
                     self.incoming.put(json.loads(line))
                 except ValueError:
                     self.errors.append(line)
 
         def read_errors():
-            self.errors.extend(self.proc.stderr)
+            self.errors.extend(cast(TextIO, self.proc.stderr))
 
         self.threads = [threading.Thread(target=read_events), threading.Thread(target=read_errors)]
         for thread in self.threads:
             thread.start()
 
     def send(self, **command):
-        self.proc.stdin.write(json.dumps(command) + "\n")
-        self.proc.stdin.flush()
+        cast(TextIO, self.proc.stdin).write(json.dumps(command) + "\n")
+        cast(TextIO, self.proc.stdin).flush()
 
     def wait(self, predicate, reason, start=0, timeout=30):
         deadline = time.monotonic() + timeout
@@ -67,7 +69,7 @@ class Rpc:
                 raise AssertionError(f"{reason}: timed out; stderr={''.join(self.errors)[-3000:]}")
 
     def close(self):
-        self.proc.stdin.close()
+        cast(TextIO, self.proc.stdin).close()
         try:
             self.proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
@@ -75,8 +77,8 @@ class Rpc:
             self.proc.wait(timeout=5)
         for thread in self.threads:
             thread.join(timeout=5)
-        self.proc.stdout.close()
-        self.proc.stderr.close()
+        cast(TextIO, self.proc.stdout).close()
+        cast(TextIO, self.proc.stderr).close()
         return self.proc.returncode
 
 
@@ -92,7 +94,11 @@ def wait_for_runners(root, timeout=30):
 
     def live():
         listing = subprocess.run(
-            ["ps", "-axww", "-o", "pid=,stat=,command="], capture_output=True, text=True, timeout=10
+            ["ps", "-axww", "-o", "pid=,stat=,command="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         ).stdout
         pids = set()
         for line in listing.splitlines():
@@ -158,7 +164,13 @@ class InstalledLoopSmoke(unittest.TestCase):
 
             def run(*command, cwd=repo, timeout=120):
                 result = subprocess.run(
-                    command, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout
+                    command,
+                    cwd=cwd,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=timeout,
+                    check=False,
                 )
                 self.assertEqual(
                     result.returncode, 0, f"{command}: {result.stdout}\n{result.stderr}"
