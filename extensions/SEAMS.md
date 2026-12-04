@@ -324,6 +324,33 @@ This historical citation refers to the once-unverified shared module instance fo
 `registerRequiredChildExtensions`. It is now verified by `loop-guard/e2e.test.ts` on a real
 pi process with the faux provider, as recorded under "Runtime facts"; it is not an open claim.
 
+## Optional post-edit advisory
+
+The root and the required lane guard entry each attach the same advisory observer. This does
+not add a required child extension, alter project trust, or widen the native launch routes.
+Only a trusted launcher may set `LOOP_PI_POST_EDIT_ADVISORY` to a JSON object with canonical
+absolute `interpreter` and `helper` paths. The launcher, not Pi, resolves any managed version
+links before setting the binding. Keep both paths and their parents under trusted control
+outside edited workspaces. Do not populate this variable from checkout startup files, tool
+arguments or project settings. Leave it unset to disable advice. This is not an OS sandbox
+against an operator, extension or process running as the same user.
+
+The observer accepts only successful, direct native `edit` and `write` results for a regular,
+unlinked local Python file below the session cwd. It skips paths that need alias or link
+resolution. The helper receives one bounded `{workspace, paths}` JSON object on stdin, using
+`-I`, a neutral cwd and an allowlisted environment. On successful exit it may emit a JSON object
+with `status: "findings"` and a `findings` list of `{code, path, line, column}`, or
+`status: "unavailable"` with `reason: "tool"` or `"timeout"`. Only validated codes and relative
+locations, or a fixed unavailable advisory, may be added to model-facing result content.
+All other fields stay intact. Missing configuration, empty stdout, clean results and transport
+failures are silent. No extra turn is requested. Excess parallel checks may be dropped rather
+than queueing more work. A helper must independently validate its inputs at use time; the
+observer's path check cannot protect it against later filesystem races.
+
+The hosted faux-provider fixture checks the immediately following request on the root and a
+native detached local lane. This is not proof of an installed helper, its eligibility policy,
+remote execution, nested calls through other tools, or delivery on a live provider.
+
 ## Telemetry
 
 The root and every lane load Grafana's Agent Observability extension, `@grafana/agento11y-pi`

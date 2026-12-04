@@ -16,6 +16,7 @@ import { installModelFamily, subagentOverrideBlock } from "./model-family.ts";
 import { deleteSubagentField, disableSteeringRecovery } from "./subagent-view.ts";
 import { installRequestCeiling, installRetryBackoff } from "../request-ceiling/index.ts";
 import { bindLaneIdentity } from "./push-grant.ts";
+import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
 import { C3_AGENTS, SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateBgWait, evaluateBriefHeader, evaluateSubagentCall, evaluateSubagentLaunchTool, evaluateWatchProcess, isAsyncSubagentLaunch, isSubagentLaunch, wrappedGateCommands, bindGateExecution } from "./rules.ts";
 import { bindRequiredLauncher, pinLaneDefinitions, readManagedLabel, unpinnedLaneReason, type LanePin } from "./launcher-pin.ts";
 import { loadGateDeclarations, worktreeContains } from "./gates.ts";
@@ -375,6 +376,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  installPostEditAdvisory(pi);
   installModelFamily(pi);
   installRequestCeiling(pi);
   installRetryBackoff(pi);

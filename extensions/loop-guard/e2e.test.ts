@@ -310,6 +310,8 @@ test("a required lane guard throwing at session_start refuses the child before i
   cpSync(join(dirname(ROOT_EXTENSION), "..", "call-timing"), join(fixture, "extensions", "call-timing"), { recursive: true });
   // hooks.ts finds Python 3.15 through python-start/core.ts.
   cpSync(join(dirname(ROOT_EXTENSION), "..", "python-start"), join(fixture, "extensions", "python-start"), { recursive: true });
+  // The root imports the advisory module even when no helper is configured.
+  cpSync(join(dirname(ROOT_EXTENSION), "..", "post-edit-advisory"), join(fixture, "extensions", "post-edit-advisory"), { recursive: true });
   symlinkSync(dirname(PI_SUBAGENTS_PACKAGE_DIR), join(fixture, "node_modules"), "dir");
   const startupMarker = join(cwd, "guard-started");
   const taskMarker = join(cwd, "task-ran");
