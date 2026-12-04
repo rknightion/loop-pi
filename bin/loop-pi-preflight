@@ -22,6 +22,7 @@ skipped.
 Stdlib only. Exit 0 on a clean repository; exit 1 with every failing reason listed on
 stderr otherwise.
 """
+
 # python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
 import sys
 
@@ -114,7 +115,9 @@ def parse_frontmatter_name(path: str) -> str | None:
     if not match:
         return None
     name = match.group(1).strip()
-    if (name.startswith('"') and name.endswith('"')) or (name.startswith("'") and name.endswith("'")):
+    if (name.startswith('"') and name.endswith('"')) or (
+        name.startswith("'") and name.endswith("'")
+    ):
         name = name[1:-1]
     return name or None
 
@@ -135,7 +138,7 @@ def is_git_checkout(repo: str) -> bool:
     ".git"))` so a worktree target is accepted."""
     try:
         result = run_git(repo, "rev-parse", "--git-dir")
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return False
     return result.returncode == 0
 
@@ -150,11 +153,18 @@ def check_no_pi_project_files(repo: str, failures: list[str]) -> None:
     ]
     for path, label in checks:
         if os.path.isfile(path):
-            failures.append(f"{repo} carries {label}, which would load into every child regardless of trust.")
+            failures.append(
+                f"{repo} carries {label}, which would load into every child regardless of trust."
+            )
 
-    for subdir, label in ((os.path.join(pi_dir, "extensions"), ".pi/extensions/"), (os.path.join(pi_dir, "agents"), ".pi/agents/")):
+    for subdir, label in (
+        (os.path.join(pi_dir, "extensions"), ".pi/extensions/"),
+        (os.path.join(pi_dir, "agents"), ".pi/agents/"),
+    ):
         if os.path.isdir(subdir) and any(os.scandir(subdir)):
-            failures.append(f"{repo} carries files under {label}, which would load into every child regardless of trust.")
+            failures.append(
+                f"{repo} carries files under {label}, which would load into every child regardless of trust."
+            )
 
     agents_dir = os.path.join(repo, ".agents")
     if os.path.isdir(agents_dir):
@@ -184,7 +194,9 @@ def check_pi_gitignored(repo: str, failures: list[str]) -> None:
         )
         return
     if result.returncode == 1:
-        failures.append(f"{repo} does not gitignore .pi/; pi-subagents writes .pi/subagents/ into the checkout.")
+        failures.append(
+            f"{repo} does not gitignore .pi/; pi-subagents writes .pi/subagents/ into the checkout."
+        )
 
 
 def check_clean_checkout(repo: str, failures: list[str]) -> None:
@@ -195,7 +207,9 @@ def check_clean_checkout(repo: str, failures: list[str]) -> None:
         failures.append(f"could not check git status in {repo}: {exc}")
         return
     if result.returncode != 0:
-        failures.append(f"`git status --porcelain` in {repo} exited {result.returncode}: {result.stderr.strip()}")
+        failures.append(
+            f"`git status --porcelain` in {repo} exited {result.returncode}: {result.stderr.strip()}"
+        )
         return
     if result.stdout.strip():
         dirty_lines = [line for line in result.stdout.splitlines() if line.strip()]
@@ -215,7 +229,9 @@ def check_c3_agent_set(failures: list[str]) -> None:
         return
     agents_glob_dir = os.path.join(os.path.expanduser(agent_dir_env), "agents")
     if not os.path.isdir(agents_glob_dir):
-        failures.append(f"{agents_glob_dir} does not exist; no agents are defined for this loop-pi home.")
+        failures.append(
+            f"{agents_glob_dir} does not exist; no agents are defined for this loop-pi home."
+        )
         return
 
     found_names: set[str] = set()
@@ -233,14 +249,18 @@ def check_c3_agent_set(failures: list[str]) -> None:
         found_names.add(name)
 
     if unparseable:
-        failures.append(f"could not read a `name:` frontmatter field from: {', '.join(unparseable)}")
+        failures.append(
+            f"could not read a `name:` frontmatter field from: {', '.join(unparseable)}"
+        )
 
     extra = sorted(found_names - C3_AGENTS)
     missing = sorted(C3_AGENTS - found_names)
     if extra:
         failures.append(f"agent name(s) outside the C3 set are defined: {', '.join(extra)}")
     if missing:
-        failures.append(f"C3 agent name(s) are missing from {agents_glob_dir}: {', '.join(missing)}")
+        failures.append(
+            f"C3 agent name(s) are missing from {agents_glob_dir}: {', '.join(missing)}"
+        )
 
 
 def enabled_model_ids(agent_dir: str) -> list[tuple[str, str]]:
@@ -250,7 +270,7 @@ def enabled_model_ids(agent_dir: str) -> list[tuple[str, str]]:
     try:
         with open(os.path.join(agent_dir, "settings.json"), "r", encoding="utf-8") as fh:
             settings = json.load(fh)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return []
     entries = settings.get("enabledModels") if isinstance(settings, dict) else None
     if not isinstance(entries, list):
@@ -278,7 +298,9 @@ def pi_env(agent_dir: str, offline: bool) -> dict[str, str]:
     return env
 
 
-def list_pi_models(node: str, pi_cli: str, agent_dir: str) -> tuple[set[tuple[str, str]] | None, str]:
+def list_pi_models(
+    node: str, pi_cli: str, agent_dir: str
+) -> tuple[set[tuple[str, str]] | None, str]:
     """Run `--list-models` offline. Returns the resolvable `(provider, id)` pairs, or None and a
     reason when the listing could not be taken. The table is on stdout with a `provider model ...`
     header; warnings go to stderr."""
@@ -313,7 +335,9 @@ def refresh_pi_models(node: str, pi_cli: str, agent_dir: str) -> str:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return str(exc)
     if result.returncode != 0:
-        return f"exited {result.returncode}: {(result.stderr.strip() or result.stdout.strip())[-300:]}"
+        return (
+            f"exited {result.returncode}: {(result.stderr.strip() or result.stdout.strip())[-300:]}"
+        )
     return ""
 
 
@@ -356,7 +380,9 @@ def check_enabled_models(node: str | None, pi_cli: str | None, failures: list[st
     refresh_error = refresh_pi_models(node, pi_cli, agent_dir)
     available, reason = list_pi_models(node, pi_cli, agent_dir)
     if available is None:
-        failures.append(f"cannot verify enabledModels after refreshing the model catalogue: {reason}")
+        failures.append(
+            f"cannot verify enabledModels after refreshing the model catalogue: {reason}"
+        )
         return
     missing = [pair for pair in wanted if pair not in available]
     if not missing:
@@ -379,7 +405,9 @@ def preflight(repo: str, node: str | None = None, pi_cli: str | None = None) -> 
     if not os.path.isdir(repo):
         return [f"{repo} is not a directory."]
     if not is_git_checkout(repo):
-        failures.append(f"{repo} is not a git checkout (no .git directory); worktree isolation requires one.")
+        failures.append(
+            f"{repo} is not a git checkout (no .git directory); worktree isolation requires one."
+        )
     else:
         check_pi_gitignored(repo, failures)
         check_clean_checkout(repo, failures)
@@ -391,14 +419,21 @@ def preflight(repo: str, node: str | None = None, pi_cli: str | None = None) -> 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("repo", help="Path to the target repository the root is about to spawn children into.")
-    parser.add_argument("--node", help="Node binary that runs pi; passed by the generated launcher.")
+    parser.add_argument(
+        "repo", help="Path to the target repository the root is about to spawn children into."
+    )
+    parser.add_argument(
+        "--node", help="Node binary that runs pi; passed by the generated launcher."
+    )
     parser.add_argument("--pi-cli", help="pi's CLI entry point; passed by the generated launcher.")
     args = parser.parse_args()
 
     failures = preflight(args.repo, args.node, args.pi_cli)
     if failures:
-        print(f"loop-pi-preflight: refusing to proceed for {os.path.abspath(args.repo)}:", file=sys.stderr)
+        print(
+            f"loop-pi-preflight: refusing to proceed for {os.path.abspath(args.repo)}:",
+            file=sys.stderr,
+        )
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
