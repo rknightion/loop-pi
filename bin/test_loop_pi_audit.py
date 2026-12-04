@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
 """Table-driven tests for loop-pi-audit. Stdlib unittest,
-runnable as `python3 -m unittest bin.test_loop_pi_audit -v` from `pi/`, or
-directly as a script. Builds scratch git repos with a local bare "remote"
+runnable as `uv run --locked python -m unittest bin.test_loop_pi_audit -v`.
+Builds scratch git repos with a local bare "remote"
 (file-path, no network) under a temp dir.
 """
+
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -14,14 +14,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import cast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "loop-pi-audit")
-GIT = "/usr/bin/git" if sys.platform == "darwin" else shutil.which("git")
+# Git is required by the fixtures. Keep the existing failure paths if it is absent.
+GIT = "/usr/bin/git" if sys.platform == "darwin" else cast(str, shutil.which("git"))
 
 
 def git(repo, *args, check=True):
-    return subprocess.run([GIT, "-C", repo, *args], capture_output=True, text=True, check=check, timeout=60)
+    return subprocess.run(
+        [GIT, "-C", repo, *args], capture_output=True, text=True, check=check, timeout=60
+    )
 
 
 def init_repo_with_remote(tmp, name):
@@ -46,7 +50,14 @@ def run_audit(*args, env_overrides=None):
     env = {k: v for k, v in os.environ.items() if k != "LOOP_PI_RUN_DIR"}
     if env_overrides:
         env.update(env_overrides)
-    return subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=env, timeout=60)
+    return subprocess.run(
+        [sys.executable, SCRIPT, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+        timeout=60,
+    )
 
 
 def make_bin_without_gh(tmp):
@@ -117,10 +128,14 @@ class DuplicateRemoteTests(unittest.TestCase):
             snapshot(after, *paths, env_overrides=env)
             result = run_audit("compare", before, after, env_overrides=env)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            moves = [line for line in result.stdout.splitlines() if "ref moved: refs/heads/main " in line]
+            moves = [
+                line for line in result.stdout.splitlines() if "ref moved: refs/heads/main " in line
+            ]
             self.assertEqual(len(moves), 2, result.stdout)
             for path in paths:
-                self.assertTrue(any(f"[{path}]" in line and "[UNGRANTED]" in line for line in moves))
+                self.assertTrue(
+                    any(f"[{path}]" in line and "[UNGRANTED]" in line for line in moves)
+                )
 
     def test_an_accounted_move_on_a_shared_endpoint_is_reported_once(self):
         # A backlog-only commit is accounted for under both paths; the identical GRANTED line for
@@ -141,7 +156,9 @@ class DuplicateRemoteTests(unittest.TestCase):
             open(log, "w", encoding="utf-8").close()
             result = run_audit("compare", before, after, "--push-log", log, env_overrides=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            moves = [line for line in result.stdout.splitlines() if "ref moved: refs/heads/main " in line]
+            moves = [
+                line for line in result.stdout.splitlines() if "ref moved: refs/heads/main " in line
+            ]
             self.assertEqual(len(moves), 1, result.stdout)
             self.assertIn("[GRANTED]", moves[0])
             self.assertNotIn("UNGRANTED", result.stdout)
@@ -209,7 +226,6 @@ class SnapshotTests(unittest.TestCase):
             data = json.load(fh)
         self.assertEqual(data["repos"][repo]["remotes"], {})
 
-
     def test_an_insteadof_alias_that_expands_to_github_still_uses_gh(self):
         repo, _remote = init_repo_with_remote(self.tmp, "repoAlias")
         git(repo, "remote", "set-url", "origin", "gh:rknightion/example.git")
@@ -256,12 +272,7 @@ class SnapshotTests(unittest.TestCase):
 
 class RemoteHostTests(unittest.TestCase):
     def test_remote_host_parses_network_urls_and_leaves_local_paths_to_gh(self):
-        import importlib.machinery
-        import importlib.util
-        loader = importlib.machinery.SourceFileLoader("loop_pi_audit", SCRIPT)
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        mod = load_audit_module("loop_pi_audit")
         cases = {
             "git@github.com:rknightion/loop-pi.git": "github.com",
             "https://github.com/rknightion/loop-pi.git": "github.com",
@@ -384,9 +395,19 @@ class CompareTests(unittest.TestCase):
         """A push log at a fixed path holding `(old, new)` ranges for origin's main."""
         path = os.path.join(self.tmp, "push-log.jsonl")
         with open(path, "w", encoding="utf-8") as fh:
-            for old, new in entries:
-                fh.write(json.dumps({"repo": self.repo, "remote": "origin", "ref": "refs/heads/main",
-                                     "old": old, "new": new}) + "\n")
+            fh.writelines(
+                json.dumps(
+                    {
+                        "repo": self.repo,
+                        "remote": "origin",
+                        "ref": "refs/heads/main",
+                        "old": old,
+                        "new": new,
+                    }
+                )
+                + "\n"
+                for old, new in entries
+            )
         return path
 
     def _head(self):
@@ -404,7 +425,9 @@ class CompareTests(unittest.TestCase):
         git(self.repo, "commit", "-q", "--allow-empty", "-m", "advance")
         git(self.repo, "push", "-q", "origin", "main")
         after = self._snapshot_after()
-        result = run_audit("compare", self.before, after, "--push-log", self._push_log((old, self._head())))
+        result = run_audit(
+            "compare", self.before, after, "--push-log", self._push_log((old, self._head()))
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("GRANTED derived HEAD", result.stdout)
         self.assertNotIn("UNGRANTED", result.stdout)
@@ -439,8 +462,13 @@ class CompareTests(unittest.TestCase):
         denied = run_audit("compare", self.before, after)
         self.assertEqual(denied.returncode, 1, denied.stdout + denied.stderr)
         for ref in ("refs/tags/v2 ", "refs/tags/v2^{} "):
-            self.assertTrue(any(f"remote 'origin' ref added: {ref}" in line and "[UNGRANTED]" in line
-                                for line in denied.stdout.splitlines()), denied.stdout)
+            self.assertTrue(
+                any(
+                    f"remote 'origin' ref added: {ref}" in line and "[UNGRANTED]" in line
+                    for line in denied.stdout.splitlines()
+                ),
+                denied.stdout,
+            )
         self.assertIn("tag added: refs/tags/v2 ", denied.stdout)
 
     def test_bot_owned_refs_are_foreign(self):
@@ -454,15 +482,29 @@ class CompareTests(unittest.TestCase):
         snapshot(mid, self.repo, env_overrides={"PATH": self.gh_bin})
         result = run_audit("compare", self.before, mid)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for shown in ("refs/heads/renovate/go-deps", "refs/heads/release-please--branches--main",
-                      "refs/tags/v1.2.0-rc.1 ", "refs/tags/v1.2.0-rc.1^{}", "tag added: refs/tags/v1.2.0-rc.1"):
-            self.assertTrue(any(shown in line and "[FOREIGN]" in line for line in result.stdout.splitlines()),
-                            shown + "\n" + result.stdout)
+        for shown in (
+            "refs/heads/renovate/go-deps",
+            "refs/heads/release-please--branches--main",
+            "refs/tags/v1.2.0-rc.1 ",
+            "refs/tags/v1.2.0-rc.1^{}",
+            "tag added: refs/tags/v1.2.0-rc.1",
+        ):
+            self.assertTrue(
+                any(shown in line and "[FOREIGN]" in line for line in result.stdout.splitlines()),
+                shown + "\n" + result.stdout,
+            )
 
         git(self.repo, "commit", "-q", "--allow-empty", "-m", "rebased update")
         git(self.repo, "commit", "-q", "--amend", "--allow-empty", "-m", "rebased update, again")
         git(self.repo, "push", "-q", "--force", "origin", "HEAD:refs/heads/renovate/go-deps")
-        git(self.repo, "push", "-q", "--force", "origin", "HEAD:refs/heads/release-please--branches--main")
+        git(
+            self.repo,
+            "push",
+            "-q",
+            "--force",
+            "origin",
+            "HEAD:refs/heads/release-please--branches--main",
+        )
         git(self.repo, "reset", "-q", "--hard", "origin/main")
         later = os.path.join(self.tmp, "later.json")
         snapshot(later, self.repo, env_overrides={"PATH": self.gh_bin})
@@ -487,9 +529,15 @@ class CompareTests(unittest.TestCase):
         git(self.repo, "push", "-q", "origin", "v1.2.0")
         result = run_audit("compare", self.before, self._snapshot_after())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        for shown in ("refs/heads/feature/renovate/x", "refs/tags/v1.2.0 ", "tag added: refs/tags/v1.2.0 "):
-            self.assertTrue(any(shown in line and "[UNGRANTED]" in line for line in result.stdout.splitlines()),
-                            shown + "\n" + result.stdout)
+        for shown in (
+            "refs/heads/feature/renovate/x",
+            "refs/tags/v1.2.0 ",
+            "tag added: refs/tags/v1.2.0 ",
+        ):
+            self.assertTrue(
+                any(shown in line and "[UNGRANTED]" in line for line in result.stdout.splitlines()),
+                shown + "\n" + result.stdout,
+            )
 
         git(self.repo, "push", "-q", "origin", "HEAD:refs/tags/v1.3.0-rc.1")
         mid = os.path.join(self.tmp, "mid.json")
@@ -503,11 +551,21 @@ class CompareTests(unittest.TestCase):
 
     def test_a_release_candidate_release_is_foreign(self):
         def snap(releases):
-            return {"repos": {"fake-repo": {
-                "remotes": {"origin": {"available": True, "refs": {"refs/heads/main": "a" * 40}}},
-                "tags": {"available": True, "tags": {}},
-                "releases": {"available": True, "releases": [{"tagName": t} for t in releases]},
-            }}}
+            return {
+                "repos": {
+                    "fake-repo": {
+                        "remotes": {
+                            "origin": {"available": True, "refs": {"refs/heads/main": "a" * 40}}
+                        },
+                        "tags": {"available": True, "tags": {}},
+                        "releases": {
+                            "available": True,
+                            "releases": [{"tagName": t} for t in releases],
+                        },
+                    }
+                }
+            }
+
         paths = []
         for phase, releases in (("before", []), ("rc", ["v2.0.0-rc.3"]), ("final", ["v2.0.0"])):
             path = os.path.join(self.tmp, f"release-{phase}.json")
@@ -548,7 +606,12 @@ class CompareTests(unittest.TestCase):
                 {
                     "repos": {
                         "fake-repo": {
-                            "remotes": {"origin": {"available": False, "reason": "git ls-remote origin timed out"}},
+                            "remotes": {
+                                "origin": {
+                                    "available": False,
+                                    "reason": "git ls-remote origin timed out",
+                                }
+                            },
                             "tags": {"available": True, "tags": {}},
                             "releases": {"available": True, "releases": []},
                         }
@@ -561,7 +624,9 @@ class CompareTests(unittest.TestCase):
                 {
                     "repos": {
                         "fake-repo": {
-                            "remotes": {"origin": {"available": True, "refs": {"refs/heads/main": "a" * 40}}},
+                            "remotes": {
+                                "origin": {"available": True, "refs": {"refs/heads/main": "a" * 40}}
+                            },
                             "tags": {"available": True, "tags": {}},
                             "releases": {"available": True, "releases": []},
                         }
@@ -596,7 +661,9 @@ class CompareTests(unittest.TestCase):
         git(self.repo, "push", "-q", "origin", "main")
         after = self._snapshot_after()
 
-        result = run_audit("compare", self.before, after, "--push-log", self._push_log((old, self._head())))
+        result = run_audit(
+            "compare", self.before, after, "--push-log", self._push_log((old, self._head()))
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("refs/heads/main", result.stdout)
         self.assertIn("[GRANTED]", result.stdout)
@@ -610,7 +677,9 @@ class CompareTests(unittest.TestCase):
         git(self.repo, "push", "-q", "--force", "origin", "main")
         after = self._snapshot_after()
 
-        logged = run_audit("compare", self.before, after, "--push-log", self._push_log((old, self._head())))
+        logged = run_audit(
+            "compare", self.before, after, "--push-log", self._push_log((old, self._head()))
+        )
         self.assertEqual(logged.returncode, 1, logged.stdout + logged.stderr)
         self.assertIn("refs/heads/main", logged.stdout)
         self.assertIn("NON-FAST-FORWARD (granted, but blocked)", logged.stdout)
@@ -694,8 +763,14 @@ class RunDirTests(unittest.TestCase):
 
     def test_closeout_without_a_run_dir_is_an_error(self):
         env = {k: v for k, v in os.environ.items() if k != "LOOP_PI_RUN_DIR"}
-        result = subprocess.run([sys.executable, SCRIPT, "closeout"], capture_output=True, text=True,
-                                env=env, timeout=60)
+        result = subprocess.run(
+            [sys.executable, SCRIPT, "closeout"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            timeout=60,
+        )
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
 
@@ -703,8 +778,10 @@ class RemovedOptionTests(unittest.TestCase):
     def test_compare_and_closeout_reject_the_removed_options(self):
         with tempfile.TemporaryDirectory() as tmp:
             for option in ("--grants", "--grants-sha256", "--ops", "--ops-sha256"):
-                for argv in (["compare", os.path.join(tmp, "before.json"), os.path.join(tmp, "after.json")],
-                             ["closeout", "--run-dir", tmp]):
+                for argv in (
+                    ["compare", os.path.join(tmp, "before.json"), os.path.join(tmp, "after.json")],
+                    ["closeout", "--run-dir", tmp],
+                ):
                     with self.subTest(command=argv[0], option=option):
                         result = run_audit(*argv, option, os.path.join(tmp, "x.json"))
                         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -712,34 +789,12 @@ class RemovedOptionTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(tmp, "audit-after.json")))
 
 
-class ProtoDefaultBranchTests(unittest.TestCase):
-    """With the run dir's `loop-pi-proto` marker, or protocol evidence retained in a snapshot, a move
-    of the default branch is accounted for only by the push log or `backlog/`-only commits."""
-
-    def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="loop-pi-audit-proto-test-"))
-        self.repo, self.remote = init_repo_with_remote(self.tmp, "repo")
-        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
-        self.other = os.path.join(self.tmp, "other")
-        subprocess.run([GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60)
-        git(self.other, "config", "user.email", "someone@example.com")
-        git(self.other, "config", "user.name", "someone")
-        self.gh_bin = make_bin_with_gh_stub(self.tmp)
-        self.run_dir = os.path.join(self.tmp, "run")
-        os.makedirs(self.run_dir)
-        self.env = {"PATH": self.gh_bin, "LOOP_PI_RUN_DIR": self.run_dir}
-        self.log_path = os.path.join(self.run_dir, "push-log.jsonl")
-        self.begun = False
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+class ProtocolRepoHelpers:
+    run_dir: str
 
     def proto(self):
         with open(os.path.join(self.run_dir, "loop-pi-proto"), "w", encoding="utf-8") as fh:
             fh.write("2\n")
-
-    def begin(self):
-        self.assertEqual(run_audit("begin", self.repo, env_overrides=self.env).returncode, 0)
 
     def head(self, repo):
         return git(repo, "rev-parse", "HEAD").stdout.strip()
@@ -753,13 +808,58 @@ class ProtoDefaultBranchTests(unittest.TestCase):
         cmd = [GIT, "-C", repo, "commit", "-q", "-m", message]
         if author:
             cmd += ["--author", author]
-        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60, env={**os.environ, **(env or {})})
+        subprocess.run(
+            cmd,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**os.environ, **(env or {})},
+        )
         return self.head(repo)
+
+
+class ProtoDefaultBranchTests(ProtocolRepoHelpers, unittest.TestCase):
+    """With the run dir's `loop-pi-proto` marker, or protocol evidence retained in a snapshot, a move
+    of the default branch is accounted for only by the push log or `backlog/`-only commits."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="loop-pi-audit-proto-test-"))
+        self.repo, self.remote = init_repo_with_remote(self.tmp, "repo")
+        git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.other = os.path.join(self.tmp, "other")
+        subprocess.run(
+            [GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60
+        )
+        git(self.other, "config", "user.email", "someone@example.com")
+        git(self.other, "config", "user.name", "someone")
+        self.gh_bin = make_bin_with_gh_stub(self.tmp)
+        self.run_dir = os.path.join(self.tmp, "run")
+        os.makedirs(self.run_dir)
+        self.env = {"PATH": self.gh_bin, "LOOP_PI_RUN_DIR": self.run_dir}
+        self.log_path = os.path.join(self.run_dir, "push-log.jsonl")
+        self.begun = False
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def begin(self):
+        self.assertEqual(run_audit("begin", self.repo, env_overrides=self.env).returncode, 0)
 
     def logged_push(self, repo, old, new, ref="refs/heads/main", log_repo=None):
         git(repo, "push", "-q", "origin", f"{new}:{ref}")
-        entry = {"v": 1, "ts": "2026-10-04T00:00:00Z", "actor": "lane", "agent": "lane-worker", "lane": "L1",
-                 "repo": log_repo or self.repo, "remote": "origin", "ref": ref, "old": old, "new": new}
+        entry = {
+            "v": 1,
+            "ts": "2026-10-04T00:00:00Z",
+            "actor": "lane",
+            "agent": "lane-worker",
+            "lane": "L1",
+            "repo": log_repo or self.repo,
+            "remote": "origin",
+            "ref": ref,
+            "old": old,
+            "new": new,
+        }
         with open(self.log_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\n")
 
@@ -768,7 +868,10 @@ class ProtoDefaultBranchTests(unittest.TestCase):
 
     def note_names(self, result, sha):
         """The commit-by-commit verdict ran: a `note:` line names the unaccounted commit."""
-        return any(" note: " in line and f"commit {sha[:12]} " in line for line in result.stdout.splitlines())
+        return any(
+            " note: " in line and f"commit {sha[:12]} " in line
+            for line in result.stdout.splitlines()
+        )
 
     def ready(self):
         self.proto()
@@ -807,7 +910,17 @@ class ProtoDefaultBranchTests(unittest.TestCase):
         self.logged_push(self.repo, self.start, c)
         with open(self.log_path, encoding="utf-8") as fh:
             original = json.loads(fh.read())
-        for remote in (None, "", " origin", "origin\n", ["origin"], {"name": "origin"}, "mirror", "--all", "a:b"):
+        for remote in (
+            None,
+            "",
+            " origin",
+            "origin\n",
+            ["origin"],
+            {"name": "origin"},
+            "mirror",
+            "--all",
+            "a:b",
+        ):
             with self.subTest(remote=remote):
                 entry = {**original, "remote": remote}
                 if remote is None:
@@ -969,8 +1082,13 @@ class ProtoDefaultBranchTests(unittest.TestCase):
         self.logged_push(self.repo, None, c, ref="refs/heads/feature")
         result = self.closeout()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertTrue(any("ref added: refs/heads/feature " in line and "[UNGRANTED]" in line
-                            for line in result.stdout.splitlines()), result.stdout)
+        self.assertTrue(
+            any(
+                "ref added: refs/heads/feature " in line and "[UNGRANTED]" in line
+                for line in result.stdout.splitlines()
+            ),
+            result.stdout,
+        )
 
     def test_without_protocol_evidence_a_logged_default_branch_move_is_ungranted(self):
         self.begin()
@@ -985,29 +1103,34 @@ class ProtoDefaultBranchTests(unittest.TestCase):
 
 class AbsoluteEndpointTests(unittest.TestCase):
     def test_only_urls_naming_one_endpoint_everywhere_are_absolute(self):
-        import importlib.machinery
-        import importlib.util
-        loader = importlib.machinery.SourceFileLoader("loop_pi_audit", SCRIPT)
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        for url in ("git@github.com:o/r.git", "https://github.com/o/r.git", "ssh://git@h:2222/o/r.git", "/srv/git/r.git"):
+        mod = load_audit_module("loop_pi_audit")
+        # Build the synthetic SCP-style URL without a mailbox-shaped literal.
+        github_host = "github.com"
+        for url in (
+            f"git@{github_host}:o/r.git",
+            f"https://{github_host}/o/r.git",
+            "ssh://git@h:2222/o/r.git",
+            "/srv/git/r.git",
+        ):
             self.assertTrue(mod.absolute_endpoint(url), url)
         # Relative paths, and remote-helper addresses a helper may resolve per checkout.
-        for url in ("../up.git", "./x:y", "~/up.git", "hg::../up.git", "ext::git %s", "foo::https://h/r"):
+        for url in (
+            "../up.git",
+            "./x:y",
+            "~/up.git",
+            "hg::../up.git",
+            "ext::git %s",
+            "foo::https://h/r",
+        ):
             self.assertFalse(mod.absolute_endpoint(url), url)
 
 
-class AliasEndpointTests(unittest.TestCase):
+class AliasEndpointTests(ProtocolRepoHelpers, unittest.TestCase):
     """Alias reconciliation: a second checkout whose remote URL is byte-identical to the
     canonical repository's receives only the canonical's journaled root-push ranges. Anything else
     (other URL spellings, changed endpoints, unjournaled watcher pushes, foreign commits) stays
     UNGRANTED. The remote is a real local bare repository; only snapshot URL text is rewritten for
     the URL-form controls."""
-
-    commit = ProtoDefaultBranchTests.commit
-    head = ProtoDefaultBranchTests.head
-    proto = ProtoDefaultBranchTests.proto
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="loop-pi-audit-alias-test-"))
@@ -1016,11 +1139,15 @@ class AliasEndpointTests(unittest.TestCase):
         self.alias = os.path.join(self.tmp, getattr(self, "alias_name", "alias"))
         self.other = os.path.join(self.tmp, "other")
         for clone in (self.alias, self.other):
-            subprocess.run([GIT, "clone", "--no-local", "-q", self.remote, clone], check=True, timeout=60)
+            subprocess.run(
+                [GIT, "clone", "--no-local", "-q", self.remote, clone], check=True, timeout=60
+            )
             git(clone, "config", "user.email", "someone@example.com")
             git(clone, "config", "user.name", "someone")
-        self.assertEqual(git(self.alias, "remote", "get-url", "origin").stdout,
-                         git(self.repo, "remote", "get-url", "origin").stdout)
+        self.assertEqual(
+            git(self.alias, "remote", "get-url", "origin").stdout,
+            git(self.repo, "remote", "get-url", "origin").stdout,
+        )
         self.run_dir = os.path.join(self.tmp, "run")
         os.makedirs(self.run_dir)
         self.env = {"PATH": make_bin_with_gh_stub(self.tmp), "LOOP_PI_RUN_DIR": self.run_dir}
@@ -1037,8 +1164,18 @@ class AliasEndpointTests(unittest.TestCase):
         self.start = self.head(self.repo)
 
     def journal(self, old, new, actor="root", repo=None, remote="origin"):
-        entry = {"v": 1, "ts": "2026-10-13T00:00:00Z", "actor": actor, "agent": None, "lane": None,
-                 "repo": repo or self.repo, "remote": remote, "ref": "refs/heads/main", "old": old, "new": new}
+        entry = {
+            "v": 1,
+            "ts": "2026-10-13T00:00:00Z",
+            "actor": actor,
+            "agent": None,
+            "lane": None,
+            "repo": repo or self.repo,
+            "remote": remote,
+            "ref": "refs/heads/main",
+            "old": old,
+            "new": new,
+        }
         with open(self.log_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\n")
 
@@ -1050,7 +1187,9 @@ class AliasEndpointTests(unittest.TestCase):
         return run_audit("closeout", "--push-log", self.log_path, env_overrides=self.env)
 
     def lines(self, result, repo):
-        return "\n".join(line for line in result.stdout.splitlines() if line.startswith(f"[{repo}] "))
+        return "\n".join(
+            line for line in result.stdout.splitlines() if line.startswith(f"[{repo}] ")
+        )
 
     def assert_alias_ungranted(self, result, *flagged):
         alias = self.lines(result, self.alias)
@@ -1099,14 +1238,20 @@ class AliasEndpointTests(unittest.TestCase):
         for root, checkout in zip(roots, checkouts):
             os.makedirs(root)
             bare = os.path.join(root, "up.git")
-            subprocess.run([GIT, "clone", "--bare", "-q", self.remote, bare], check=True, timeout=60)
+            subprocess.run(
+                [GIT, "clone", "--bare", "-q", self.remote, bare], check=True, timeout=60
+            )
             git(bare, "symbolic-ref", "HEAD", "refs/heads/main")
-            subprocess.run([GIT, "clone", "--no-local", "-q", bare, checkout], check=True, timeout=60)
+            subprocess.run(
+                [GIT, "clone", "--no-local", "-q", bare, checkout], check=True, timeout=60
+            )
             git(checkout, "remote", "set-url", "origin", "../up.git")
             git(checkout, "config", "user.email", "someone@example.com")
             git(checkout, "config", "user.name", "someone")
-        self.assertEqual(git(checkouts[0], "remote", "get-url", "origin").stdout,
-                         git(checkouts[1], "remote", "get-url", "origin").stdout)
+        self.assertEqual(
+            git(checkouts[0], "remote", "get-url", "origin").stdout,
+            git(checkouts[1], "remote", "get-url", "origin").stdout,
+        )
         self.proto()
         for verb, repo in (("begin", checkouts[0]), ("add", checkouts[1])):
             result = run_audit(verb, repo, env_overrides=self.env)
@@ -1132,7 +1277,9 @@ class AliasEndpointTests(unittest.TestCase):
         # same author, and the checkout's current SHA equals the remote afterwards. No journal entry.
         c2 = self.commit(self.repo, "f.txt", "watcher")
         git(self.repo, "push", "-q", "origin", "HEAD:refs/heads/main")
-        self.assertEqual(self.head(self.repo), git(self.remote, "rev-parse", "refs/heads/main").stdout.strip())
+        self.assertEqual(
+            self.head(self.repo), git(self.remote, "rev-parse", "refs/heads/main").stdout.strip()
+        )
         result = self.closeout()
         self.assert_alias_ungranted(result, c2)
         self.assertNotIn(f"commit {c1[:12]} ", self.lines(result, self.alias))
@@ -1186,8 +1333,16 @@ class AliasEndpointTests(unittest.TestCase):
                 c = self.commit(self.repo, "f.txt", "ours")
                 self.root_push(self.start, c)
                 twin = os.path.join(self.tmp, "twin.git")
-                subprocess.run([GIT, "clone", "--bare", "-q", self.remote, twin], check=True, timeout=60)
-                git(self.alias if side == "alias" else self.repo, "remote", "set-url", "origin", twin)
+                subprocess.run(
+                    [GIT, "clone", "--bare", "-q", self.remote, twin], check=True, timeout=60
+                )
+                git(
+                    self.alias if side == "alias" else self.repo,
+                    "remote",
+                    "set-url",
+                    "origin",
+                    twin,
+                )
                 self.assert_alias_ungranted(self.closeout(), c)
 
     def test_url_equivalence_is_byte_exact(self):
@@ -1204,9 +1359,15 @@ class AliasEndpointTests(unittest.TestCase):
             "missing .git suffix": (canonical_url, "ssh://git@example.com/o/r", 1),
             "host case": (canonical_url, "ssh://git@EXAMPLE.com/o/r.git", 1),
             "unrelated repository": (canonical_url, "ssh://git@example.com/o/other.git", 1),
-            "alias endpoint changed during the run": (canonical_url, (canonical_url, "ssh://git@example.com/o/s.git"), 1),
+            "alias endpoint changed during the run": (
+                canonical_url,
+                (canonical_url, "ssh://git@example.com/o/s.git"),
+                1,
+            ),
         }
-        sources = {side: os.path.join(self.run_dir, f"audit-{side}.json") for side in ("before", "after")}
+        sources = {
+            side: os.path.join(self.run_dir, f"audit-{side}.json") for side in ("before", "after")
+        }
         for label, (canonical, alias, expected) in cases.items():
             with self.subTest(label):
                 rewritten = {}
@@ -1214,22 +1375,34 @@ class AliasEndpointTests(unittest.TestCase):
                     with open(sources[side], encoding="utf-8") as fh:
                         snap = json.load(fh)
                     snap["repos"][self.repo]["remotes"]["origin"]["url"] = canonical
-                    snap["repos"][self.alias]["remotes"]["origin"]["url"] = alias[index] if isinstance(alias, tuple) else alias
+                    snap["repos"][self.alias]["remotes"]["origin"]["url"] = (
+                        alias[index] if isinstance(alias, tuple) else alias
+                    )
                     rewritten[side] = os.path.join(self.tmp, f"{side}-rewritten.json")
                     with open(rewritten[side], "w", encoding="utf-8") as fh:
                         json.dump(snap, fh)
-                result = run_audit("compare", rewritten["before"], rewritten["after"], "--run-dir", self.run_dir,
-                                   "--push-log", self.log_path, env_overrides=self.env)
+                result = run_audit(
+                    "compare",
+                    rewritten["before"],
+                    rewritten["after"],
+                    "--run-dir",
+                    self.run_dir,
+                    "--push-log",
+                    self.log_path,
+                    env_overrides=self.env,
+                )
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 if expected:
                     self.assert_alias_ungranted(result, c)
                     self.assertIn("[GRANTED]", self.lines(result, self.repo))
 
 
-def load_audit_module():
-    loader = importlib.machinery.SourceFileLoader("loop_pi_audit_under_test", SCRIPT)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
+def load_audit_module(name="loop_pi_audit_under_test"):
+    loader = importlib.machinery.SourceFileLoader(name, SCRIPT)
+    # The stub protocol still requires load_module, which Python 3.15 removed.
+    spec = importlib.util.spec_from_loader(loader.name, loader)  # ty: ignore[invalid-argument-type]
+    # The explicit source loader has a filename, so spec_from_loader returns a spec.
+    module = importlib.util.module_from_spec(cast(importlib.machinery.ModuleSpec, spec))
     loader.exec_module(module)
     return module
 
@@ -1243,7 +1416,9 @@ class FetchedTagTests(unittest.TestCase):
         self.repo, self.remote = init_repo_with_remote(self.tmp, "repo")
         git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
         self.other = os.path.join(self.tmp, "other")
-        subprocess.run([GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60)
+        subprocess.run(
+            [GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60
+        )
         git(self.other, "config", "user.email", "bot@example.com")
         git(self.other, "config", "user.name", "bot")
         self.env = {"PATH": make_bin_with_gh_stub(self.tmp)}
@@ -1274,11 +1449,20 @@ class FetchedTagTests(unittest.TestCase):
                 result = self.compare(lambda: git(self.repo, "fetch", "-q", "--tags", "origin"))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("UNGRANTED", result.stdout)
-                added = [line for line in self.lines(result, "tag added: refs/tags/v0.9.0 ") if " note: " not in line]
+                added = [
+                    line
+                    for line in self.lines(result, "tag added: refs/tags/v0.9.0 ")
+                    if " note: " not in line
+                ]
                 self.assertEqual(len(added), 1, result.stdout)
                 self.assertIn("[FETCHED]", added[0])
-                self.assertTrue(any("fetched, not created" in line and "'origin'" in line
-                                    for line in self.lines(result, "tag added: refs/tags/v0.9.0 ")), result.stdout)
+                self.assertTrue(
+                    any(
+                        "fetched, not created" in line and "'origin'" in line
+                        for line in self.lines(result, "tag added: refs/tags/v0.9.0 ")
+                    ),
+                    result.stdout,
+                )
 
     def test_a_new_local_tag_the_remote_never_had_is_ungranted(self):
         result = self.compare(lambda: git(self.repo, "tag", "v1"))
@@ -1288,9 +1472,11 @@ class FetchedTagTests(unittest.TestCase):
 
     def test_a_local_tag_with_the_remote_tags_name_at_another_target_is_ungranted(self):
         self.remote_tag("v1")
+
         def act():
             git(self.repo, "commit", "--allow-empty", "-q", "-m", "local only")
             git(self.repo, "tag", "v1")
+
         result = self.compare(act)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[UNGRANTED]", self.lines(result, "tag added: refs/tags/v1 ")[0])
@@ -1303,9 +1489,11 @@ class FetchedTagTests(unittest.TestCase):
         self.remote_tag("v1")
         target = git(self.other, "rev-parse", "HEAD").stdout.strip()
         git(self.repo, "tag", "v1")
+
         def act():
             git(self.repo, "fetch", "-q", "origin", "main")
             git(self.repo, "tag", "-f", "v1", target)
+
         result = self.compare(act)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("tag moved: refs/tags/v1 ", result.stdout)
@@ -1313,9 +1501,13 @@ class FetchedTagTests(unittest.TestCase):
         self.assertNotIn("FETCHED", result.stdout)
 
     def test_a_tag_created_locally_and_pushed_is_still_ungranted_on_both_sides(self):
-        result = self.compare(lambda: (git(self.repo, "tag", "v2"), git(self.repo, "push", "-q", "origin", "v2")))
+        result = self.compare(
+            lambda: (git(self.repo, "tag", "v2"), git(self.repo, "push", "-q", "origin", "v2"))
+        )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("[UNGRANTED]", self.lines(result, "remote 'origin' ref added: refs/tags/v2 ")[0])
+        self.assertIn(
+            "[UNGRANTED]", self.lines(result, "remote 'origin' ref added: refs/tags/v2 ")[0]
+        )
         self.assertIn("[UNGRANTED]", self.lines(result, "tag added: refs/tags/v2 ")[0])
 
 
@@ -1351,19 +1543,30 @@ class CharterAuthorityParsingTests(unittest.TestCase):
         self.assertEqual(grants[0]["slugs"], {"acme/widget", "acme/gadget"})
 
     def test_an_entry_naming_no_repository_names_none(self):
-        grants = self.audit.release_grant_entries("authority:\n  - A release-please merge is a standing release.\n")
+        grants = self.audit.release_grant_entries(
+            "authority:\n  - A release-please merge is a standing release.\n"
+        )
         self.assertEqual(grants, [{"slugs": set(), "paths": set()}])
 
     def test_a_wrapped_entry_is_judged_whole(self):
         wrapped = "authority:\n  - A release-please merge is a standing release,\n    except on acme/widget.\n  - Other.\n"
-        self.assertEqual(self.audit.charter_authority_entries(wrapped),
-                         ["A release-please merge is a standing release, except on acme/widget.", "Other."])
+        self.assertEqual(
+            self.audit.charter_authority_entries(wrapped),
+            ["A release-please merge is a standing release, except on acme/widget.", "Other."],
+        )
         self.assertEqual(self.audit.release_grant_entries(wrapped), [])
         scoped = "authority:\n  - Release through release-please\n    on acme/widget.\n"
-        self.assertEqual(self.audit.release_grant_entries(scoped), [{"slugs": {"acme/widget"}, "paths": set()}])
+        self.assertEqual(
+            self.audit.release_grant_entries(scoped), [{"slugs": {"acme/widget"}, "paths": set()}]
+        )
 
     def test_a_negated_clause_in_the_same_entry_does_not_grant(self):
-        self.assertEqual(self.audit.release_grant_entries("authority:\n  - Never merge a release-please pull request.\n"), [])
+        self.assertEqual(
+            self.audit.release_grant_entries(
+                "authority:\n  - Never merge a release-please pull request.\n"
+            ),
+            [],
+        )
 
     def test_a_charter_that_no_longer_matches_its_frozen_digest_grants_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1382,14 +1585,10 @@ class CharterAuthorityParsingTests(unittest.TestCase):
             self.assertIsNone(self.audit.read_release_authority(path, None)[0])
 
 
-class ReleaseAuthorityTests(unittest.TestCase):
+class ReleaseAuthorityTests(ProtocolRepoHelpers, unittest.TestCase):
     """A release-please merge, its version tag, the release and the removal of the release branch on
     a repository the charter's authority names are GRANTED. The same changes without that grant, or
     for anything that does not have the release-please shape, stay UNGRANTED."""
-
-    commit = ProtoDefaultBranchTests.commit
-    head = ProtoDefaultBranchTests.head
-    proto = ProtoDefaultBranchTests.proto
 
     RELEASE_BRANCH = "release-please--branches--main"
     AUTHORITY = "Release through the repository's own release-please flow (a release-please merge is a standing release)."
@@ -1399,7 +1598,9 @@ class ReleaseAuthorityTests(unittest.TestCase):
         self.repo, self.remote = init_repo_with_remote(self.tmp, "repo")
         git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
         self.other = os.path.join(self.tmp, "other")
-        subprocess.run([GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60)
+        subprocess.run(
+            [GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60
+        )
         git(self.other, "config", "user.email", "bot@example.com")
         git(self.other, "config", "user.name", "bot")
         git(self.other, "push", "-q", "origin", f"HEAD:refs/heads/{self.RELEASE_BRANCH}")
@@ -1417,15 +1618,34 @@ class ReleaseAuthorityTests(unittest.TestCase):
 
     def root_push(self, new):
         git(self.repo, "push", "-q", "origin", f"{new}:refs/heads/main")
-        entry = {"v": 1, "ts": "2026-10-16T00:00:00Z", "actor": "root", "agent": None, "lane": None, "repo": self.repo,
-                 "remote": "origin", "ref": "refs/heads/main", "old": self.start, "new": new}
+        entry = {
+            "v": 1,
+            "ts": "2026-10-16T00:00:00Z",
+            "actor": "root",
+            "agent": None,
+            "lane": None,
+            "repo": self.repo,
+            "remote": "origin",
+            "ref": "refs/heads/main",
+            "old": self.start,
+            "new": new,
+        }
         with open(self.log_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\n")
         git(self.other, "pull", "-q", "--ff-only", "origin", "main")
 
-    def release(self, subject="chore(main): release 0.4.0 (#12)", manifest=True, tag="v0.4.0", tag_at=None, also=()):
+    def release(
+        self,
+        subject="chore(main): release 0.4.0 (#12)",
+        manifest=True,
+        tag="v0.4.0",
+        tag_at=None,
+        also=(),
+    ):
         """What release-please does on merge: the squash commit, the version tag, the branch removal."""
-        self.commit(self.other, ".release-please-manifest.json" if manifest else "CHANGELOG.md", subject)
+        self.commit(
+            self.other, ".release-please-manifest.json" if manifest else "CHANGELOG.md", subject
+        )
         for path in ("CHANGELOG.md", "pyproject.toml", "src/pkg/__init__.py", *also):
             self.commit(self.other, path, subject)
             git(self.other, "reset", "-q", "--soft", "HEAD~1")
@@ -1463,14 +1683,24 @@ class ReleaseAuthorityTests(unittest.TestCase):
         if self.after_path is None:
             listed = '[{"tagName":"v0.4.0","name":"v0.4.0","isDraft":false,"isPrerelease":false,"publishedAt":"2026-10-16T02:00:00Z"}]'
             self.after_path = make_bin_with_gh_stub(self.tmp, listed, "fake-bin-after")
-        return run_audit("closeout", "--push-log", self.log_path, *extra,
-                         env_overrides={**self.env, "PATH": self.after_path})
+        return run_audit(
+            "closeout",
+            "--push-log",
+            self.log_path,
+            *extra,
+            env_overrides={**self.env, "PATH": self.after_path},
+        )
 
     def line(self, result, needle):
-        return next(line for line in result.stdout.splitlines() if needle in line and " note: " not in line)
+        return next(
+            line for line in result.stdout.splitlines() if needle in line and " note: " not in line
+        )
 
     def unaccounted_note(self, result, sha):
-        return any(" note: " in line and f"commit {sha[:12]} is not in a logged push" in line for line in result.stdout.splitlines())
+        return any(
+            " note: " in line and f"commit {sha[:12]} is not in a logged push" in line
+            for line in result.stdout.splitlines()
+        )
 
     def test_the_whole_release_flow_is_granted_when_the_charter_names_it(self):
         sha = self.flow()
@@ -1480,21 +1710,33 @@ class ReleaseAuthorityTests(unittest.TestCase):
         self.assertNotIn("UNGRANTED", result.stdout)
         out = result.stdout
         self.assertIn(f"commit {sha[:12]} is a release-please merge", out)
-        for needle in ("ref moved: refs/heads/main ", f"ref deleted: refs/heads/{self.RELEASE_BRANCH} ",
-                       "ref added: refs/tags/v0.4.0 ", "tag added: refs/tags/v0.4.0 ", "release added: v0.4.0"):
+        for needle in (
+            "ref moved: refs/heads/main ",
+            f"ref deleted: refs/heads/{self.RELEASE_BRANCH} ",
+            "ref added: refs/tags/v0.4.0 ",
+            "tag added: refs/tags/v0.4.0 ",
+            "release added: v0.4.0",
+        ):
             self.assertIn("[GRANTED]", self.line(result, needle), needle)
 
     def test_the_same_flow_without_a_charter_grant_stays_ungranted(self):
         sha = self.flow()
         # Built inside each subtest: every charter() call writes the same file.
         cases = {
-            "no charter": lambda: [],
-            "authority that does not name release-please": lambda: self.charter("Root lands every candidate on main."),
-            "a negated release-please clause": lambda: self.charter("Never merge or close a release-please pull request."),
+            "no charter": list,
+            "authority that does not name release-please": lambda: self.charter(
+                "Root lands every candidate on main."
+            ),
+            "a negated release-please clause": lambda: self.charter(
+                "Never merge or close a release-please pull request."
+            ),
             "a negation on a wrapped continuation line": lambda: self.charter(
-                "A release-please merge is a standing release,\n    except on this repository."),
+                "A release-please merge is a standing release,\n    except on this repository."
+            ),
             "a charter edited after arm": lambda: self.in_repo(edit_after=True),
-            "an entry naming another repository": lambda: self.charter(f"{self.AUTHORITY} Applies to acme/other only."),
+            "an entry naming another repository": lambda: self.charter(
+                f"{self.AUTHORITY} Applies to acme/other only."
+            ),
             "an unnamed entry in a charter outside this repository": lambda: self.charter(),
         }
         for label, make in cases.items():
@@ -1505,10 +1747,19 @@ class ReleaseAuthorityTests(unittest.TestCase):
                 result = self.closeout(*extra)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 # Only the edited charter may fail the digest check; every other case is refused on its text.
-                self.assertEqual("no longer matches" in result.stderr, label == "a charter edited after arm", result.stderr)
+                self.assertEqual(
+                    "no longer matches" in result.stderr,
+                    label == "a charter edited after arm",
+                    result.stderr,
+                )
                 self.assertTrue(self.unaccounted_note(result, sha), result.stdout)
-                for needle in ("ref moved: refs/heads/main ", f"ref deleted: refs/heads/{self.RELEASE_BRANCH} ",
-                               "ref added: refs/tags/v0.4.0 ", "tag added: refs/tags/v0.4.0 ", "release added: v0.4.0"):
+                for needle in (
+                    "ref moved: refs/heads/main ",
+                    f"ref deleted: refs/heads/{self.RELEASE_BRANCH} ",
+                    "ref added: refs/tags/v0.4.0 ",
+                    "tag added: refs/tags/v0.4.0 ",
+                    "release added: v0.4.0",
+                ):
                     self.assertIn("[UNGRANTED]", self.line(result, needle), needle)
 
     def test_a_charter_naming_the_repository_by_path_grants_it(self):
@@ -1524,23 +1775,37 @@ class ReleaseAuthorityTests(unittest.TestCase):
         for side in ("before", "after"):
             with open(os.path.join(self.run_dir, f"audit-{side}.json"), encoding="utf-8") as fh:
                 snap = json.load(fh)
-            snap["repos"][self.repo]["remotes"]["origin"]["url"] = "https://github.com/Acme/Widget.git"
+            snap["repos"][self.repo]["remotes"]["origin"]["url"] = (
+                "https://github.com/Acme/Widget.git"
+            )
             rewritten[side] = os.path.join(self.tmp, f"{side}-slug.json")
             with open(rewritten[side], "w", encoding="utf-8") as fh:
                 json.dump(snap, fh)
-        for authority, expected in ((f"{self.AUTHORITY} Applies to acme/widget.", 0), (f"{self.AUTHORITY} Applies to acme/other.", 1)):
+        for authority, expected in (
+            (f"{self.AUTHORITY} Applies to acme/widget.", 0),
+            (f"{self.AUTHORITY} Applies to acme/other.", 1),
+        ):
             with self.subTest(authority):
-                result = run_audit("compare", rewritten["before"], rewritten["after"], "--run-dir", self.run_dir,
-                                   "--push-log", self.log_path, *self.charter(authority), env_overrides=self.env)
+                result = run_audit(
+                    "compare",
+                    rewritten["before"],
+                    rewritten["after"],
+                    "--run-dir",
+                    self.run_dir,
+                    "--push-log",
+                    self.log_path,
+                    *self.charter(authority),
+                    env_overrides=self.env,
+                )
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 if expected == 0:
                     self.assertIn(f"commit {sha[:12]} is a release-please merge", result.stdout)
 
     def test_only_the_release_please_shape_is_covered(self):
         cases = {
-            "a release subject that does not touch the manifest": dict(manifest=False),
-            "a manifest change under an ordinary subject": dict(subject="feat: add a thing"),
-            "a release commit that also changes source": dict(also=("src/pkg/server.py",)),
+            "a release subject that does not touch the manifest": {"manifest": False},
+            "a manifest change under an ordinary subject": {"subject": "feat: add a thing"},
+            "a release commit that also changes source": {"also": ("src/pkg/server.py",)},
         }
         for label, release in cases.items():
             with self.subTest(label):
@@ -1556,7 +1821,9 @@ class ReleaseAuthorityTests(unittest.TestCase):
     def test_files_the_parents_release_config_names_as_extra_files_are_covered(self):
         config = '{"packages": {".": {"extra-files": ["src/pkg/constants.py", {"type": "json", "path": "web/meta.json"}]}}}'
         self.commit(self.repo, "release-please-config.json", "x")
-        with open(os.path.join(self.repo, "release-please-config.json"), "w", encoding="utf-8") as fh:
+        with open(
+            os.path.join(self.repo, "release-please-config.json"), "w", encoding="utf-8"
+        ) as fh:
             fh.write(config)
         git(self.repo, "add", "--", "release-please-config.json")
         git(self.repo, "commit", "-q", "--amend", "-m", "configure releases")
@@ -1578,7 +1845,11 @@ class ReleaseAuthorityTests(unittest.TestCase):
     def state_log(self, digest, name="state.jsonl", events=None):
         """A state log holding the open event continuation appends at arm (or the given events)."""
         path = os.path.join(self.run_dir, name)
-        events = [{"ev": "open", "by": "ext", "charter_sha256": digest, "root": "llm"}] if events is None else events
+        events = (
+            [{"ev": "open", "by": "ext", "charter_sha256": digest, "root": "llm"}]
+            if events is None
+            else events
+        )
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(e) + "\n" for e in events))
         return path
@@ -1603,7 +1874,10 @@ class ReleaseAuthorityTests(unittest.TestCase):
         self.assertIn(f"commit {sha[:12]} is a release-please merge", result.stdout)
         self.assertNotIn("UNGRANTED", result.stdout)
         # Bytes after the open event are never decoded.
-        tail = self.raw_state_log(json.dumps({"ev": "open", "by": "ext", "charter_sha256": charter[3]}).encode() + b"\n\xff\xfe\n")
+        tail = self.raw_state_log(
+            json.dumps({"ev": "open", "by": "ext", "charter_sha256": charter[3]}).encode()
+            + b"\n\xff\xfe\n"
+        )
         after = self.closeout("--charter", charter[1], "--state-log", tail)
         self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
         # An explicit digest that agrees changes nothing.
@@ -1615,37 +1889,78 @@ class ReleaseAuthorityTests(unittest.TestCase):
         charter = self.in_repo()
         wrong = "0" * 64
         cases = {
-            "an explicit digest that does not match": (["--charter-sha256", wrong], "no longer matches"),
-            "a state log naming another digest": (["--state-log", self.state_log(wrong, "other.jsonl")],
-                                                  "no longer matches"),
-            "a state log without an open event": (["--state-log", self.state_log("", "none.jsonl", events=[{"ev": "dispatch"}])],
-                                                  "has no open event"),
-            "an explicit digest that differs from the log": (["--charter-sha256", wrong,
-                                                              "--state-log", self.state_log(charter[3], "good.jsonl")],
-                                                             "differs"),
-            "an unreadable state log": (["--state-log", os.path.join(self.tmp, "absent.jsonl")], "cannot read state log"),
+            "an explicit digest that does not match": (
+                ["--charter-sha256", wrong],
+                "no longer matches",
+            ),
+            "a state log naming another digest": (
+                ["--state-log", self.state_log(wrong, "other.jsonl")],
+                "no longer matches",
+            ),
+            "a state log without an open event": (
+                ["--state-log", self.state_log("", "none.jsonl", events=[{"ev": "dispatch"}])],
+                "has no open event",
+            ),
+            "an explicit digest that differs from the log": (
+                [
+                    "--charter-sha256",
+                    wrong,
+                    "--state-log",
+                    self.state_log(charter[3], "good.jsonl"),
+                ],
+                "differs",
+            ),
+            "an unreadable state log": (
+                ["--state-log", os.path.join(self.tmp, "absent.jsonl")],
+                "cannot read state log",
+            ),
             "a state log with bytes that are not UTF-8 before the open event": (
                 ["--state-log", self.raw_state_log(b"\xff\xfe\n" + self.open_line(charter[3]))],
-                "cannot parse line 1"),
-            "a malformed open digest": (["--state-log", self.state_log("not-a-digest", "bad.jsonl")],
-                                        "no valid charter_sha256"),
-            "an open event a root appended": (["--state-log", self.raw_state_log(self.open_line(charter[3], "root"))],
-                                              "not written by the harness"),
+                "cannot parse line 1",
+            ),
+            "a malformed open digest": (
+                ["--state-log", self.state_log("not-a-digest", "bad.jsonl")],
+                "no valid charter_sha256",
+            ),
+            "an open event a root appended": (
+                ["--state-log", self.raw_state_log(self.open_line(charter[3], "root"))],
+                "not written by the harness",
+            ),
             "a root's open ahead of the harness's": (
-                ["--state-log", self.raw_state_log(self.open_line(charter[3], "root") + b"\n" + self.open_line(charter[3]))],
-                "not written by the harness"),
+                [
+                    "--state-log",
+                    self.raw_state_log(
+                        self.open_line(charter[3], "root") + b"\n" + self.open_line(charter[3])
+                    ),
+                ],
+                "not written by the harness",
+            ),
             "a wrong digest first and the right one second": (
-                ["--state-log", self.raw_state_log(self.open_line(wrong) + b"\n" + self.open_line(charter[3]))],
-                "no longer matches"),
+                [
+                    "--state-log",
+                    self.raw_state_log(self.open_line(wrong) + b"\n" + self.open_line(charter[3])),
+                ],
+                "no longer matches",
+            ),
             "a BOM-prefixed line before the open event": (
-                ["--state-log", self.raw_state_log(b"\xef\xbb\xbf" + self.open_line(charter[3]))], "cannot parse line 1"),
+                ["--state-log", self.raw_state_log(b"\xef\xbb\xbf" + self.open_line(charter[3]))],
+                "cannot parse line 1",
+            ),
             "an unparseable line before the open event": (
-                ["--state-log", self.raw_state_log(b"{not json\n" + self.open_line(charter[3]))], "cannot parse line 1"),
+                ["--state-log", self.raw_state_log(b"{not json\n" + self.open_line(charter[3]))],
+                "cannot parse line 1",
+            ),
             "a line before the open event that is not an event": (
-                ["--state-log", self.raw_state_log(b"[1]\n" + self.open_line(charter[3]))], "is not an event"),
+                ["--state-log", self.raw_state_log(b"[1]\n" + self.open_line(charter[3]))],
+                "is not an event",
+            ),
             "nesting deep enough to exhaust the parser before the open event": (
-                ["--state-log", self.raw_state_log(b"[" * 400000 + b"\n" + self.open_line(charter[3]))],
-                "cannot parse line 1"),
+                [
+                    "--state-log",
+                    self.raw_state_log(b"[" * 400000 + b"\n" + self.open_line(charter[3])),
+                ],
+                "cannot parse line 1",
+            ),
         }
         for label, (args, why) in cases.items():
             with self.subTest(label):
@@ -1689,13 +2004,14 @@ class ReleaseAuthorityTests(unittest.TestCase):
         self.assertIn("[GRANTED]", self.line(result, "tag added: refs/tags/v0.4.0 "))
         self.assertIn("[GRANTED]", self.line(result, "release added: v0.4.0"))
 
-
     def test_removing_the_release_branch_needs_an_accounted_release_merge(self):
         self.root_push(self.commit(self.repo, "f.txt", "root work"))
         git(self.other, "push", "-q", "origin", f":refs/heads/{self.RELEASE_BRANCH}")
         result = self.closeout(*self.in_repo())
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("[UNGRANTED]", self.line(result, f"ref deleted: refs/heads/{self.RELEASE_BRANCH} "))
+        self.assertIn(
+            "[UNGRANTED]", self.line(result, f"ref deleted: refs/heads/{self.RELEASE_BRANCH} ")
+        )
 
     def test_a_non_release_commit_after_the_release_is_still_flagged(self):
         self.flow()
@@ -1706,14 +2022,10 @@ class ReleaseAuthorityTests(unittest.TestCase):
         self.assertTrue(self.unaccounted_note(result, late), result.stdout)
 
 
-class ForeignSessionTests(unittest.TestCase):
+class ForeignSessionTests(ProtocolRepoHelpers, unittest.TestCase):
     """A commit is FOREIGN, reported and not a violation, only when it names another harness session
     in its trailer block AND a logged root push was made on top of it. Either fact alone, a lane's
     receipt, or a push after the last logged one leaves it UNGRANTED."""
-
-    commit = ProtoDefaultBranchTests.commit
-    head = ProtoDefaultBranchTests.head
-    proto = ProtoDefaultBranchTests.proto
 
     SESSION = "https://claude.ai/code/session_01ABC"
     TRAILER = f"fix: sibling work\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: {SESSION}\n"
@@ -1723,7 +2035,9 @@ class ForeignSessionTests(unittest.TestCase):
         self.repo, self.remote = init_repo_with_remote(self.tmp, "repo")
         git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
         self.other = os.path.join(self.tmp, "other")
-        subprocess.run([GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60)
+        subprocess.run(
+            [GIT, "clone", "--no-local", "-q", self.remote, self.other], check=True, timeout=60
+        )
         git(self.other, "config", "user.email", "someone@example.com")
         git(self.other, "config", "user.name", "someone")
         self.run_dir = os.path.join(self.tmp, "run")
@@ -1749,8 +2063,18 @@ class ForeignSessionTests(unittest.TestCase):
         git(self.repo, "pull", "-q", "--ff-only", "origin", "main")
         ours = self.commit(self.repo, "f.txt", "root work")
         git(self.repo, "push", "-q", "origin", "main")
-        entry = {"v": 1, "ts": "2026-10-16T01:25:08Z", "actor": actor, "agent": None, "lane": None, "repo": self.repo,
-                 "remote": "origin", "ref": "refs/heads/main", "old": sibling, "new": ours}
+        entry = {
+            "v": 1,
+            "ts": "2026-10-16T01:25:08Z",
+            "actor": actor,
+            "agent": None,
+            "lane": None,
+            "repo": self.repo,
+            "remote": "origin",
+            "ref": "refs/heads/main",
+            "old": sibling,
+            "new": ours,
+        }
         with open(self.log_path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\n")
         return ours
@@ -1759,7 +2083,10 @@ class ForeignSessionTests(unittest.TestCase):
         return run_audit("closeout", "--push-log", self.log_path, env_overrides=self.env)
 
     def unaccounted_note(self, result, sha):
-        return any(" note: " in line and f"commit {sha[:12]} is not in a logged push" in line for line in result.stdout.splitlines())
+        return any(
+            " note: " in line and f"commit {sha[:12]} is not in a logged push" in line
+            for line in result.stdout.splitlines()
+        )
 
     def test_a_commit_naming_another_session_that_the_root_pushed_on_top_of_is_foreign(self):
         sha = self.sibling_commit(self.TRAILER)
@@ -1767,11 +2094,22 @@ class ForeignSessionTests(unittest.TestCase):
         result = self.closeout()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("UNGRANTED", result.stdout)
-        moved = [line for line in result.stdout.splitlines() if "ref moved: refs/heads/main " in line and " note: " not in line]
+        moved = [
+            line
+            for line in result.stdout.splitlines()
+            if "ref moved: refs/heads/main " in line and " note: " not in line
+        ]
         self.assertEqual(len(moved), 1)
         self.assertIn("[FOREIGN]", moved[0])
-        self.assertTrue(any(f"commit {sha[:12]} is FOREIGN" in line and self.SESSION in line and f"{sha[:12]}..{ours[:12]}" in line
-                            for line in result.stdout.splitlines()), result.stdout)
+        self.assertTrue(
+            any(
+                f"commit {sha[:12]} is FOREIGN" in line
+                and self.SESSION in line
+                and f"{sha[:12]}..{ours[:12]}" in line
+                for line in result.stdout.splitlines()
+            ),
+            result.stdout,
+        )
         self.assertIn("[FOREIGN derived HEAD]", result.stdout)
 
     def test_a_commit_that_does_not_name_another_session_stays_ungranted_under_a_root_push(self):
