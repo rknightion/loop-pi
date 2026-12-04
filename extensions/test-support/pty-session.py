@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Drive one command on a pseudo-terminal for a test. Not itself a test.
 
 argv[1] is a JSON object: {"argv": [...], "steps": [{"wait": regex|null, "send": text|null,
@@ -8,6 +7,7 @@ been silent for that many seconds (a slow host may still be starting up), then t
 to `out` at the end, and the exit status is 0 only when every wait matched. The device-attributes
 query (CSI c) is answered so a TUI's terminal negotiation completes. The environment is inherited.
 """
+
 import json
 import os
 import pty
