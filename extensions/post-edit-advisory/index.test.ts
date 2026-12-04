@@ -118,7 +118,29 @@ test("ignores unbound, non-native, nested, failed, and unproved edits", async ()
   assert.deepEqual(fixture.calls(), []);
 });
 
-test("keeps errors and clean edits silent, bounds the helper, and preserves native result fields", { timeout: 20_000 }, async () => {
+function assertIsolatedEnvironment(env: Record<string, string>): void {
+  // The fixture's /bin/sh may synthesise these when it execs Node.
+  const inherited = Object.fromEntries(Object.entries(env).filter(([name]) => !["PWD", "SHLVL", "_"].includes(name)));
+  const expected: Record<string, string> = { LANG: "C", LC_ALL: "C" };
+  const encoding = inherited.__CF_USER_TEXT_ENCODING;
+  if (process.platform === "darwin" && encoding !== undefined) {
+    // Apple's CoreFoundation (CF-1153.18, CFStringEncodings.c) can set
+    // this cache after spawn, as uid:script:region. It is not a launcher input.
+    const match = /^(0x[0-9a-f]{1,8}):(?:0x[0-9a-f]{1,8}|[0-9]{1,10}):(?:0x[0-9a-f]{1,8}|[0-9]{1,10})$/i.exec(encoding);
+    assert.ok(match && match[0] === encoding && Number(match[1]) === process.getuid?.(), "invalid Darwin text-encoding cache");
+    expected.__CF_USER_TEXT_ENCODING = encoding;
+  }
+  assert.deepEqual(inherited, expected);
+}
+
+test("keeps errors and clean edits silent, bounds the helper, and preserves native result fields", { timeout: 20_000 }, async (t) => {
+  const sentinel = "LOOP_PI_ADVISORY_PARENT_SENTINEL";
+  const previous = process.env[sentinel];
+  t.after(() => {
+    if (previous === undefined) delete process.env[sentinel];
+    else process.env[sentinel] = previous;
+  });
+  process.env[sentinel] = "must-not-reach-helper";
   const fixture = trustedFixture();
   const cwd = canonicalTemp();
   const handle = observer(fixture.binding)!;
@@ -150,9 +172,7 @@ test("keeps errors and clean edits silent, bounds the helper, and preserves nati
   for (const invocation of fixture.calls()) {
     assert.equal(invocation.input.workspace, cwd);
     assert.equal(invocation.cwd, "/");
-    // The fixture's /bin/sh may synthesise these when it execs Node.
-    const inherited = Object.fromEntries(Object.entries(invocation.env).filter(([name]) => !["PWD", "SHLVL", "_"].includes(name)));
-    assert.deepEqual(inherited, { LANG: "C", LC_ALL: "C" });
+    assertIsolatedEnvironment(invocation.env);
   }
   const missing = observer(JSON.stringify({ interpreter: join(canonicalTemp(), "missing"), helper: fixture.helper }))!;
   assert.equal(await missing(event, context(cwd)), undefined);
