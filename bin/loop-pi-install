@@ -25,6 +25,11 @@ to `<home>/backups/agents-<UTC timestamp>/` (`--check` reports it as STALE and e
 named by `--external-managed` is exempt. A retired dispatcher launcher (`loop-pi-dispatch*`, or
 `<launcher>-dispatch`, generated with the in-process `loop-dispatch` provider) in `--bin` is moved
 the same way, to `<home>/backups/launchers-<UTC timestamp>/`.
+
+The operator CLIs (loop-pi-preflight, loop-pi-audit, loop-gate-lock) in `--bin` are shared by every
+home installed there. Their payloads are copied to `<data>/cli-<hash>/libexec/`, keyed on the tool
+bytes and interpreter only, so two homes built from one source but with different policy write
+identical launchers and neither repoints the other's tools.
 """
 
 from __future__ import annotations
@@ -155,7 +160,7 @@ CLEARED_ENV_PREFIXES = ("OTEL_",)
 # metric export and then send a final one: about twice the timeout (4.0 s measured at 2000 ms).
 DEFAULT_TELEMETRY_EXPORT_TIMEOUT_MS = 2000
 MAX_TELEMETRY_EXPORT_TIMEOUT_MS = 2000
-# Operator and root CLIs from bin/, installed next to the launcher.
+# Operator and root CLIs from bin/: launchers next to the home's launcher, payloads in cli_store().
 CLI_TOOLS = ("loop-pi-preflight", "loop-pi-audit", "loop-gate-lock")
 # Optional script a home's owner stages in <home>/scripts/: it resolves the post-edit advisory binding.
 ADVISORY_RESOLVER = "post-edit-lint-pi-binding.py"
@@ -317,6 +322,15 @@ def bind_python_tools(staging: Path, prefix: Path, python: Path) -> None:
         tool.rename(staging / payload)
         tool.write_bytes(python_launcher(python, prefix.absolute() / payload))
         tool.chmod(0o755)
+
+
+def cli_store(prefix: Path, python: Path) -> Path:
+    """The policy-independent home of a build's --bin CLI tools, next to the builds."""
+    digest = hashlib.sha256()
+    for name in CLI_TOOLS:
+        payload = (prefix / "libexec" / name).read_bytes()
+        digest.update(python_launcher(python, Path("libexec") / name) + b"\0" + payload + b"\0")
+    return prefix.parent.absolute() / f"cli-{digest.hexdigest()[:16]}"
 
 
 def build_label(files: list[tuple[str, Path]], pin: dict[str, str], extra: str = "") -> str:
@@ -1068,8 +1082,17 @@ def drift(
     record = json.dumps(receipt, indent=2).encode() + b"\n"
     if not (home / HOME_MANIFEST).is_file() or (home / HOME_MANIFEST).read_bytes() != record:
         changes.append((home / HOME_MANIFEST, record, 0o644))
+    # The CLI tools in --bin are shared by every home installed there, whose builds can differ
+    # by policy alone. They run from a store keyed on the tool bytes alone, so homes built
+    # from one source write the same launchers and never repoint each other's tools.
+    python = installed_python()
+    store = cli_store(prefix, python)
     for name in CLI_TOOLS:
-        data = (prefix / "bin" / name).read_bytes()
+        payload = (prefix / "libexec" / name).read_bytes()
+        stored = store / "libexec" / name
+        if not stored.is_file() or stored.read_bytes() != payload:
+            changes.append((stored, payload, 0o755))
+        data = python_launcher(python, stored)
         path = target.bin_dir / name
         if not path.is_file() or path.read_bytes() != data:
             changes.append((path, data, 0o755))

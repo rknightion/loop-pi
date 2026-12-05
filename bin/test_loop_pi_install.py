@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.machinery
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,8 +30,10 @@ def fake_prefix(tmp: Path, missing=(), settings=None) -> Path:
     )
     (prefix / "home/scripts/backlog-guard.py").write_text("#!/usr/bin/env python3\n")
     (prefix / "bin").mkdir()
+    (prefix / "libexec").mkdir()
     for name in m.CLI_TOOLS:
         (prefix / "bin" / name).write_text("#!/usr/bin/env python3\n")
+        (prefix / "libexec" / name).write_text("#!/usr/bin/env python3\n")
     manifest = {"label": "0.87.1-abc", "missing_extensions": list(missing)}
     (prefix / m.BUILD_MANIFEST).write_text(json.dumps(manifest))
     return prefix
@@ -254,6 +257,7 @@ prefix = Path.home() / "data" / label
 for rel, source in files:
     destination = prefix / rel; destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
+m.bind_python_tools(prefix, prefix, m.installed_python())
 m.render_policy(prefix, "the loop-pi home templates")
 (prefix / m.BUILD_MANIFEST).write_text(json.dumps({"label": label, "missing_extensions": []}))
 """
@@ -336,6 +340,7 @@ prefix = Path.home() / "data" / label
 for rel, source in files:
     destination = prefix / rel; destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
+m.bind_python_tools(prefix, prefix, m.installed_python())
 m.render_policy(prefix, "the loop-pi home templates")
 (prefix / m.BUILD_MANIFEST).write_text(json.dumps({"label": label, "missing_extensions": []}))
 """
@@ -589,6 +594,7 @@ if sys.argv[2] != "staging":
     for rel, source in files:
         target = prefix / rel; target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+    m.bind_python_tools(prefix, prefix, m.installed_python())
     m.render_policy(prefix, "the loop-pi home templates")
     (prefix / m.BUILD_MANIFEST).write_text(json.dumps({"label": label, "missing_extensions": []}))
 print(label)
@@ -1325,15 +1331,78 @@ class GateCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="loop-pi-gate-install-") as tmp:
             root = Path(tmp)
             prefix = fake_prefix(root)
-            (prefix / "bin/loop-gate-lock").write_bytes((HERE / "loop-gate-lock").read_bytes())
+            (prefix / "libexec/loop-gate-lock").write_bytes((HERE / "loop-gate-lock").read_bytes())
             tgt = target(root)
             apply(prefix, tgt)
             installed = tgt.bin_dir / "loop-gate-lock"
-            self.assertEqual(installed.read_bytes(), (HERE / "loop-gate-lock").read_bytes())
+            stored = m.cli_store(prefix, m.installed_python()) / "libexec/loop-gate-lock"
+            self.assertEqual(stored.read_bytes(), (HERE / "loop-gate-lock").read_bytes())
+            self.assertIn(f"-I -S {stored} ", installed.read_text())
             self.assertTrue(os.access(installed, os.X_OK))
+            self.assertTrue(os.access(stored, os.X_OK))
             self.assertFalse(m.drift(prefix, tgt, "/usr/bin/node"))
             installed.write_text("drift\n")
             self.assertIn(installed, [path for path, _, _ in m.drift(prefix, tgt, "/usr/bin/node")])
+
+
+class SharedCliToolTests(unittest.TestCase):
+    def test_variants_with_the_same_tools_write_the_same_cli_launchers(self):
+        """Two homes on one --bin build under different labels (policy) from one source. The
+        second install must not repoint the shared CLI tools, or the first home's check drifts."""
+        with tempfile.TemporaryDirectory(prefix="loop-pi-cli-share-") as tmp:
+            root = Path(tmp)
+            first = fake_prefix(root)
+            second = root / "data" / "0.87.1-def"
+            shutil.copytree(first, second)
+            (second / m.BUILD_MANIFEST).write_text(
+                json.dumps({"label": "0.87.1-def", "missing_extensions": []})
+            )
+            python = m.installed_python()
+            for build in (first, second):
+                for name in m.CLI_TOOLS:
+                    # As bind_python_tools leaves a real build: bin/ execs the build's own libexec/.
+                    launcher = m.python_launcher(python, build / "libexec" / name)
+                    (build / "bin" / name).write_bytes(launcher)
+            one = target(root, ".loop-pi-one")
+            other = target(root, ".loop-pi-other", launcher="loop-pi-other")
+            apply(first, one)
+            apply(second, other)
+            self.assertFalse(m.drift(first, one, "/usr/bin/node"))
+            self.assertFalse(m.drift(second, other, "/usr/bin/node"))
+            for name in m.CLI_TOOLS:
+                with self.subTest(tool=name):
+                    text = (one.bin_dir / name).read_text()
+                    self.assertNotIn(str(first), text)
+                    self.assertNotIn(str(second), text)
+
+    def test_a_relative_data_dir_still_writes_absolute_payload_paths(self):
+        with tempfile.TemporaryDirectory(prefix="loop-pi-cli-relative-") as tmp:
+            root = Path(tmp).resolve()
+            fake_prefix(root)
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                prefix = Path("data") / "0.87.1-abc"
+                tgt = target(root)
+                apply(prefix, tgt)
+            finally:
+                os.chdir(cwd)
+            for name in m.CLI_TOOLS:
+                with self.subTest(tool=name):
+                    store = m.cli_store(root / prefix, m.installed_python())
+                    payload = store / "libexec" / name
+                    self.assertTrue(payload.is_file())
+                    self.assertIn(f"-I -S {payload} ", (tgt.bin_dir / name).read_text())
+
+    def test_a_changed_tool_still_drifts(self):
+        with tempfile.TemporaryDirectory(prefix="loop-pi-cli-change-") as tmp:
+            root = Path(tmp)
+            prefix = fake_prefix(root)
+            tgt = target(root)
+            apply(prefix, tgt)
+            (prefix / "libexec/loop-pi-audit").write_text("#!/usr/bin/env python3\n# changed\n")
+            changed = {path for path, _, _ in m.drift(prefix, tgt, "/usr/bin/node")}
+            self.assertIn(tgt.bin_dir / "loop-pi-audit", changed)
 
 
 class NodeReceiptTests(unittest.TestCase):
@@ -1372,8 +1441,10 @@ prefix = data / label
 (prefix / "home").mkdir(parents=True)
 (prefix / "home/settings.json").write_text("{}")
 (prefix / "bin").mkdir()
+(prefix / "libexec").mkdir()
 for name in m.CLI_TOOLS:
     (prefix / "bin" / name).write_text("#!/bin/sh\n")
+    (prefix / "libexec" / name).write_text("#!/bin/sh\n")
 (prefix / m.BUILD_MANIFEST).write_text(json.dumps({"label": label, "missing_extensions": []}))
 args = ["--home", str(target), "--bin", str(bins), "--data", str(data), "--launcher", "loop-pi"]
 os.environ["PATH"] = str(path_a) + ":/usr/bin:/bin"
@@ -1452,6 +1523,7 @@ prefix = Path.home() / "data" / label
 for rel, source in files:
     destination = prefix / rel; destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
+m.bind_python_tools(prefix, prefix, m.installed_python())
 m.render_policy(prefix, "the loop-pi home templates")
 (prefix / m.BUILD_MANIFEST).write_text(json.dumps({"label": label, "missing_extensions": []}))
 """
@@ -1544,8 +1616,10 @@ prefix = data / label
 (prefix / "home").mkdir(parents=True)
 (prefix / "home/settings.json").write_text("{}")
 (prefix / "bin").mkdir()
+(prefix / "libexec").mkdir()
 for name in m.CLI_TOOLS:
     (prefix / "bin" / name).write_text("#!/bin/sh\n")
+    (prefix / "libexec" / name).write_text("#!/bin/sh\n")
 (prefix / m.BUILD_MANIFEST).write_text(json.dumps({"label": label, "missing_extensions": []}))
 args = ["--home", str(target), "--bin", str(bins), "--data", str(data), "--launcher", "loop-pi"]
 assert m.main(args) == 0
@@ -1989,7 +2063,7 @@ class InstallerTests(unittest.TestCase):
         # link is drift too.
         second = self.tmp / "data" / "1.5.0-second"
         second.mkdir()
-        for name in ("home", "bin"):
+        for name in ("home", "bin", "libexec"):
             os.symlink(first / name, second / name)
         (second / m.BUILD_MANIFEST).write_text(
             json.dumps({"label": "1.5.0-second", "missing_extensions": []})
