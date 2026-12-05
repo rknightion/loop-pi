@@ -22,9 +22,10 @@ public statement of those contracts.
   `.agents` / `.pi/agents` or chain directories and no project agent settings, so repository agents
   no longer outrank the home's. `loop-pi-preflight` stays as the check for a trusted project.
 - **Model catalogue (pi 1.8.0):** pi bundles a model catalogue and overlays a remote one cached in
-  `<agent dir>/models-store.json`. Only interactive mode refreshes that cache in the background;
-  print and RPC sessions, so child lanes, use the saved list, and `modelOverrides` for an id pi
-  cannot resolve are dropped. `loop-pi-preflight` therefore runs the build's own
+  `<agent dir>/models-store.json`. Interactive and RPC modes refresh the cache in the background
+  unless offline. Print mode uses the saved list, as do child lanes, which refresh with
+  `allowNetwork: false`. pi drops `modelOverrides` for ids it cannot resolve.
+  `loop-pi-preflight` therefore runs the build's own
   `--list-models` (offline) against the home's `enabledModels`, runs `update --models` once for
   that home when an id is missing, and refuses the launch if it is still missing. The launcher
   passes `--node` and `--pi-cli`; without them the check is skipped, so an older launcher still
