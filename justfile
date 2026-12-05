@@ -48,7 +48,7 @@ test:
 # process.platform). The full suite runs on Linux every time and on macOS for pushes to main and manual runs.
 [group('check')]
 test-macos:
-    uv run --locked node --test --test-concurrency=6 --test-reporter=spec extensions/loop-guard/push-log.test.ts extensions/loop-continuation/arm.test.ts extensions/loop-continuation/cli.test.ts extensions/loop-guard/launcher-pin.e2e.test.ts
+    uv run --locked node --test --test-reporter=spec extensions/loop-guard/push-log.test.ts extensions/loop-continuation/arm.test.ts extensions/loop-continuation/cli.test.ts extensions/loop-guard/launcher-pin.e2e.test.ts
     just test-python
 
 # Run the Python tool tests under the checkout's locked interpreter, spread over the cores: each test
