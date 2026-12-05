@@ -1723,6 +1723,29 @@ transient `loop-status-program-status` capture below, set and removed in the sam
   `parentSession` is the launching session's file path. For a lane that file is always named
   `session.jsonl`, so a reader that wants the parent's id must resolve the path, not its basename.
 
+### Lane usage
+
+`extensions/loop-status/lane-usage.ts` (installed from the loop-status entry, root only) makes a loop
+root's footer cost include its lanes. pi 1.8.0's `pi.appendUsage(record)` adds a usage entry that
+the footer and `get_session_stats` count and that is never sent to the model.
+
+- Source: pi-subagents' `subagent:async-complete`, payload `runId` and `results[i]` with
+  `usage {input, output, cacheRead, cacheWrite, cost, turns}`, `model` (for example
+  `openai/gpt-6.2-sol:medium`) and `index`. A payload with no `results`, or a result with no `usage`
+  (an awaited workflow child), records nothing.
+- One `appendUsage` per result with usage: `kind: "subagent"`; `provider` and `model` from the
+  model string split on the first `/`, a trailing thinking level (`:off|minimal|low|medium|high|xhigh|max`)
+  dropped, `unknown` when absent; `usage` as pi-ai usage with `totalTokens` the sum of input, output,
+  cacheRead and cacheWrite and `cost` all zero but `total`, which is the result's `cost`; `note`
+  `run <runId> step <index>`.
+- Once only: a result is skipped when its note is already on a `kind: "subagent"` usage entry in
+  `ctx.sessionManager.getEntries()` (so a restart or resume does not count a replayed completion
+  twice) or was seen in memory. A throw from `appendUsage` (a stale pi after session replacement) is
+  ignored.
+- The loop status line shows `lanes $0.12` straight after the lane count: the sum of this session's
+  `kind: "subagent"` entries' `cost.total`, only when above 0 (`<$0.01` below a cent). It is rebuilt
+  from the session entries, so it is the same after a resume.
+
 ### Child metadata observation
 
 The root-only loop-status entry registers `/loop-children` and `/loop-inspect <asyncId> [childId]`.
