@@ -263,7 +263,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@ded092eb0d69fd0f1a7581c8d8f1f74919b56abc # v1.42.5
+    uses: rknightion/.github/.github/workflows/actionlint.yml@1fdc4c4815f201294b83e6be34932db5e9f1ecd0 # v1.43.0
 
   zizmor:
     name: zizmor
@@ -271,7 +271,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@ded092eb0d69fd0f1a7581c8d8f1f74919b56abc # v1.42.5
+    uses: rknightion/.github/.github/workflows/zizmor.yml@1fdc4c4815f201294b83e6be34932db5e9f1ecd0 # v1.43.0
 
   # The single required check. It fails unless every gate above succeeded; test and macOS may be
   # skipped only on a pull request when the changes job succeeded and decided that only docs/** or
