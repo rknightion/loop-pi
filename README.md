@@ -9,38 +9,58 @@ It exists because the Codex CLI root in the same kind of loop polls while it wai
 check is a model call, and over a long run those calls add up. pi gives an extension API that can
 hold a root idle until something actually happens.
 
-The loop contract itself (run contract, charter, lane briefs, waits, closeout) lives in a separate
-loop protocol: a harness-neutral contract plus one harness file per runtime, `harness-pi.md` for pi.
+The loop contract itself lives in the [v5 run brief](https://rob-knight.com/loop/protocol/) and its
+[pi appendix](https://rob-knight.com/loop/protocol/pi/). pi has no `/loop` or slash run command:
+a v5 run starts in the operator's session inside the repository (via the installed `loop-pi`
+launcher, which creates `LOOP_PI_RUN_DIR`, runs preflight and snapshots remote state; pass
+`--plain` for an ordinary session without those) with a plain-text prompt opening
+`Run protocol v5: ...` and naming the run brief, the pi appendix and the goal. Run files live in
+`codex/run-<YYYYMMDD>-<n>/` (`AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`, `FOLLOWUPS.md`,
+`CLOSEOUT.md`), with no charter or launch file.
 
 ## What is in it
 
-Three pi extensions, a home template and an installer:
+The pi extensions, a home template and the CLI tools:
 
 - `extensions/loop-guard` fences plainly typed mistakes in the root and every lane: force and
-  delete pushes, any `git push` from a lane (only the root pushes), backgrounding with `&`, `nohup`, `disown` or `setsid`, a `subagent` call
-  overriding the pinned model or run deadline, models outside the configured family. It also runs optional guard scripts
-  (see below). The root entry registers the lane entries as required child extensions, so every
-  child is fenced whatever its own agent file says.
-- `extensions/loop-wait` gives lanes `watch_process` and the root `watch_start`, `wake_at` and
-  `wake_cancel`, so a wait is a timer or a process watcher rather than a polling loop. A fired
-  timer or a finished watcher starts the next root turn.
+  delete pushes, any `git push` from a lane (only the root pushes), lane `gh release` mutations,
+  backgrounding with `&`, `nohup`, `disown` or `setsid`, a `subagent` call overriding the pinned
+  model or run deadline, models outside the configured family, and declared heavy gates run through
+  `loop-gate-lock <name>` (`- gate: <name> | <exact command>` under `LOOP.md` `## Mutexes`). It also
+  runs optional guard scripts (see below) and optional post-edit Python linting
+  (`extensions/post-edit-advisory`, enabled when a launcher sets `LOOP_PI_POST_EDIT_ADVISORY`). The
+  root entry registers the lane entries as required child extensions, so every child is fenced
+  whatever its own agent file says. Additional marker-gated fences (a 900 s root `bash` timeout
+  cap, no repeated `subagent` status polling between wakes, `push-log.jsonl` recording, protected
+  run-dir/charter writes and lane brief-header enforcement) activate only when the historical launch
+  form writes `loop-pi-proto`, as below.
+- `extensions/loop-wait` gives lanes `watch_process` and the root `watch_start`, `watch_stop`,
+  `wake_at`, `wake_cancel` and `/loop-closeout`, so a wait is a timer or a process watcher rather
+  than a polling loop. A fired timer or a finished watcher starts the next root turn.
 - The root also gets pi's built-in `codemode` tool: one script can make many tool calls at once
   in a single turn. Each call the script makes passes the same loop-guard checks as a direct one.
   Lanes do not get it, and it has no timers, so waits still go through loop-wait.
-- `extensions/loop-continuation` arms the root on a v3 launch ("You are the root" plus one
-  `codex/closeout-<name>-loop<N>.md` path, or a bare `launch-*` file path), checks it against the
-  run's `codex/charter-*` file and appends the state log's `open` itself. It re-prompts a root that
-  stops before the loop is finished (a counted closeout or `PAUSED:` ends that; under a charter that says
-  `protocol: v4` and not `loop-land: off` a closeout counts only once the run's landing ledger is
-  settled and its last `closeout-check` is `ok`; a root with no live
-  lane and nothing armed to wake it is told to dispatch ready work or close out), and triggers an
-  optional transcript sync script.
-- Recovery is automatic for every root with a run folder (`LOOP_PI_RUN_DIR`), with or without a
-  v3 launch: when a provider error, a stalled request or a request-ceiling abort leaves it stopped,
-  loop-continuation resumes it after a backoff that starts at 1 minute and doubles to a 15-minute
-  cap, at most 6 times in any rolling hour (`loopPi.rootRecovery`). Past that it stops and writes an
-  incident in the run folder. Each resume or stop is a `judgement` in the v3 state log, or in
-  `root-recovery.jsonl` in the run folder. Authentication, policy, encrypted-content and
+- **Launch arming and turn-end nudges (historical launch form only):** `extensions/loop-continuation`
+  arms turn-end nudges only on the earlier charter-era launch form ("You are the root" plus one
+  `codex/closeout-<name>-loop<N>.md` path, or a bare `launch-*` file path). When that form is
+  used, it checks the launch against the run's `codex/charter-*` file and optional `Standing:`
+  line, writes `$LOOP_PI_RUN_DIR/loop-pi-proto`, appends the state log's `open` event itself, and
+  re-prompts a root that stops before the loop is finished (a counted closeout or `PAUSED:` ends
+  that; under a charter that says `protocol: v4` and not `loop-land: off` a closeout counts only
+  once the run's `landings.jsonl` ledger is settled and its last `closeout-check` is `ok`; a root
+  with no live lane and nothing armed to wake it is told to dispatch ready work or close out).
+  Plain-text v5 launches have no charter or closeout/launch file, so they do not arm turn-end nudges
+  or write `loop-pi-proto`. `loop-continuation` also triggers an optional transcript sync script and
+  runs the closeout audit on `/loop-closeout` when protocol evidence (`loop-pi-proto` or
+  `audit-before.json` `protocol: 2`) is present.
+- **Automatic root error recovery (separate, covers v5 roots too):** Recovery is automatic for every
+  root with a run directory (`LOOP_PI_RUN_DIR`), whether or not the earlier launch form armed
+  turn-end nudges - including v5 roots started with the `loop-pi` launcher. When a provider error,
+  a stalled request or a request-ceiling abort leaves it stopped, loop-continuation resumes it after
+  a backoff that starts at 1 minute and doubles to a 15-minute cap, at most 6 times in any rolling
+  hour (`loopPi.rootRecovery`). Past that it stops and writes an incident in the run folder. Each
+  resume or stop is a `judgement` in the v3 state log when armed, or in
+  `$LOOP_PI_RUN_DIR/root-recovery.jsonl` otherwise. Authentication, policy, encrypted-content and
   context-length failures stop the root and write an incident; an operator's abort and a finished
   root are never resumed, and the owner's input cancels a pending resume. Quota failures get at
   most two automatic retries, persisted across reloads, then stop until fresh owner input; with
@@ -59,19 +79,26 @@ Three pi extensions, a home template and an installer:
   (`@grafana/agento11y-pi`, pinned), configured by its own
   `~/.config/agento11y/config.env` and any `AGENTO11Y_*` environment; without an endpoint it exports nothing. The launcher
   clears inherited `OTEL_*` variables and bounds the exit flush (`loopPi.telemetry`).
-- `extensions/loop-status` shows the root's live state in the status bar: lanes over the slot cap,
+- `extensions/loop-status` shows live loop state in the status bar: lanes (with any slot cap),
   timers and watchers, the nudge chain, the heartbeat age and the root's model time as a share of
-  wall time since the launch (`root model time 62% of 3h10m`). Taken from the request timing that
-  `extensions/call-timing` records on each root message; `?` when it cannot be read. When a lane
-  return, a finished watcher or a timer wakes the root and that share is above 60% with at least
-  30 minutes of wall time elapsed since an armed launch, the wake carries one extra line telling it
-  to combine reviews and keep its ledgers to one-line appends. It repeats only when the share
-  reaches a higher 10-point band or ten wakes later. It only reads timing; no request is blocked
-  or retried. In a terminal that reads OSC 7501 program status (Orca, for one), it also keeps an
-  armed root that is waiting on lanes, timers or watchers reported as working with what it waits
-  on, instead of the `done` pi reports each time a run settles; a root that settles with nothing
-  left to wait on reports that it needs the owner, and only a closed loop reports done. Each lane
-  shows as a child row while it runs and is cleared when it ends.
+  wall time (`root model time 62% of 3h10m`, since the launch when armed, else since the session
+  began). Taken from the request timing that `extensions/call-timing` records on each root message;
+  `?` when it cannot be read. When a lane return, a finished watcher or a timer wakes an armed root
+  and that share is above 60% with at least 30 minutes of wall time elapsed since the launch, the
+  wake carries one extra line telling it to combine reviews and keep its ledgers to one-line
+  appends. It repeats only when the share reaches a higher 10-point band or ten wakes later. It
+  only reads timing; no request is blocked or retried. In a terminal that reads OSC 7501 program
+  status (Orca, for one), it also keeps an armed root that is waiting on lanes, timers or watchers
+  reported as working with what it waits on, instead of the `done` pi reports each time a run
+  settles; a root that settles with nothing left to wait on reports that it needs the owner, and
+  only a closed loop reports done. Each lane shows as a child row while it runs and is cleared when
+  it ends.
+- `extensions/lane-worktrees` retains lane worktrees when `loop-pi-proto` is present, tracks
+  `scratch_register(path, kind, keep?, disposable?)` entries for `/loop-closeout` teardown when
+  `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.
+- `extensions/loop-state` caps oversized lane returns at 16 KB, and when armed also records
+  `dispatch` and `return` events into the v3 state log and triggers automatic root compaction after
+  a push when context use passes `LOOP_PI_COMPACT_AFTER_PUSH_PERCENT` (default 55).
 - `extensions/speed` sets the OpenAI speed (Standard, Fast or Ultrafast) for the root and for the lanes.
   A terminal launch asks for both (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
   `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
@@ -84,11 +111,12 @@ Three pi extensions, a home template and an installer:
 - `home/` holds the six agent files (`worker`, `composer`, `senior`, `senior-escalation`, `reviewer`, `scout`),
   the lane policy, the pi settings and the policy header for the dedicated loop home.
 - `bin/loop-pi-install` builds a pinned runtime, validates it, installs one pi home and writes a
-  launcher. `bin/loop-pi-preflight` refuses a target repository that is not safe to loop in, and also a home
-  whose `enabledModels` names a model the pi build cannot resolve (it runs `pi update --models`
-  for the home once before refusing; the launcher passes it the node and pi paths), and
-  `bin/loop-pi-audit` snapshots remote state before a run and reports every remote change the
-  run's push log does not account for at closeout.
+  launcher alongside `loop-pi-preflight`, `loop-pi-audit` and `loop-gate-lock` (and installs
+  `loop-state` and `loop-pi-nopush` into `<home>/bin/`). `bin/loop-pi-preflight` refuses a target
+  repository that is not safe to loop in, and also a home whose `enabledModels` names a model the
+  pi build cannot resolve (it runs `pi update --models` for the home once before refusing; the
+  launcher passes it the node and pi paths), and `bin/loop-pi-audit` snapshots remote state before a
+  run and reports any unaccounted remote changes at closeout.
 
 `extensions/SEAMS.md` is the contract between the extensions: event names, file layout, the hook
 script payload and the settings keys.
@@ -165,14 +193,16 @@ where they disagree.
 | `reviewer` | `gpt-6.2-sol` / high | no | reads a diff or patch and returns PASS or FAIL with findings by severity |
 | `scout` | `gpt-6.2-sol` / medium | no | read-only mapping, sweeps, wave drafts, CI or log reduction |
 
-Only the root launches or resumes lanes. The root launches `worker`, `composer`, `senior` and `senior-escalation` lanes as
-`subagent {agent, task, worktree: true}` with a `Landing: returns candidate` line in the brief (the header
-`Lane: <id> · Task: <ID> (<title>) · Tier: ...` makes the launch governed). The lane then runs in a
-worktree the loop keeps until the root lands or parks it. A governed launch of those agents without
-both is refused with that instruction, because it would run in the shared checkout (or a package
-worktree deleted when the lane finishes). `scout` and `reviewer` lanes are launched as
-`subagent {agent, task}`; resumes, workflows and briefs with no header are not affected. To run a
-lane in a tree the loop already keeps for the same lane id, pass a `cwd` inside it instead.
+Only the root launches or resumes lanes. For writing lanes (`worker`, `composer`, `senior`,
+`senior-escalation`), dispatch async `subagent {agent, task, worktree: true}` with a
+`Landing: returns candidate` line in the brief; `scout` and `reviewer` lanes run as
+`subagent {agent, task}`. In a historical run where `loop-pi-proto` is present, `lane-worktrees`
+refuses governed launches (header `Lane: <id> · Task: <ID> (<title>) · Tier: ...`) of writing
+agents without both `worktree: true` and `Landing:`, and retains the worktree until the root lands,
+parks or closes out (pass a `cwd` inside that retained tree to reuse it; resumes, workflows and
+briefs with no header are unaffected). Without `loop-pi-proto` (such as a v5 run), `pi-subagents`
+manages the worktree directly while `lane-worktrees` still captures durable patches under
+`<run dir>/lane-patches/` and runs `scratch_register` teardown on `/loop-closeout`.
 
 Each body is short and points at the run's `LANE.md`, which the brief's `Rules:` line names, for the
 working rules and the `lane-return` block. The installer appends `home/lane-policy.md`, the generic
@@ -195,18 +225,20 @@ Samples of both live in `extensions/test-support/hook-scripts/`. List a script i
 
 ### Closeout audit
 
-The launcher runs `loop-pi-audit begin <repo>` before the root starts, recording every remote's
-refs, the local tags and the GitHub releases in `<run dir>/audit-before.json`; `loop-pi-audit add
-<repo>` adds another repository for a cross-repo charter. `/loop-closeout` runs
+The launcher runs `loop-pi-audit begin <repo>` before the root starts (for every loop run in a git
+repository, v5 included), recording every remote's refs, the local tags and the GitHub releases in
+`<run dir>/audit-before.json`; `loop-pi-audit add <repo>` adds another repository for a cross-repo
+run. At closeout, `loop-pi-audit` snapshots the same repositories again and compares:
 
 ```sh
-loop-pi-audit closeout --run-dir <run dir> --push-log <run dir>/push-log.jsonl \
-  --charter <charter> --charter-sha256 <digest frozen at arm>
+loop-pi-audit closeout --run-dir <run dir>
 ```
 
-which snapshots the same repositories again and compares. A run dir that holds a `loop-pi-proto`
-file (written by `loop-continuation` when it arms a root), or a snapshot that retains that
-evidence, judges a move of a remote's default branch commit by commit:
+On a historical run with `loop-pi-proto` (or snapshot protocol evidence), `/loop-closeout` runs
+`loop-pi-audit closeout --run-dir <run dir> --push-log <run dir>/push-log.jsonl` automatically (plus
+`--charter <charter> --charter-sha256 <digest frozen at arm>` when armed with a charter). A run dir
+that holds `loop-pi-proto`, a snapshot that retains that evidence, or an explicit `--push-log FILE`
+judges a move of a remote's default branch commit by commit:
 
 - `--push-log FILE` is the loop's push log (default `<run-dir>/push-log.jsonl`), one JSON object
   per successfully updated ref with `repo`, `ref`, `old` and `new`, written by loop-guard after the
@@ -225,21 +257,21 @@ evidence, judges a move of a remote's default branch commit by commit:
   `UNGRANTED` by itself: an unattributed commit, a trailer with no root push over it (including a
   sibling's push after the last logged push) and a lane receipt all stay `UNGRANTED`. It is never a
   grant, and Git author and committer are still never read. The report names the session.
-- **Release authority.** `closeout` is given the charter frozen at arm (`--charter FILE
-  --charter-sha256 HEX`; `compare` takes the same flags). A charter that no longer hashes to the
-  digest grants nothing. An entry under the charter's `authority:` key grants releases when one of
-  its clauses (split at `.` and `;`) names `release-please` and contains no `no`, `not`, `never`,
-  `without`, `except` or similar. The entry covers the repositories it names (`owner/name` of a
-  remote URL, or an absolute path); an entry naming none covers the charter's own repository, the
-  parent of its `codex/` folder. On a covered repository these are `GRANTED`: a default-branch
-  commit whose subject is `chore(...): release ...` and that changes
+- **Release authority (historical charter runs).** For charter-armed runs (`v3`/`v4`), `closeout`
+  takes the charter frozen at arm (`--charter FILE --charter-sha256 HEX`; `compare` takes the same
+  flags, and `--state-log FILE` replaces `--charter-sha256` with the digest of the log's first
+  `open` event, which must be `by: ext`). A charter that no longer hashes to the digest, or a state
+  log in any other state, grants nothing. An entry under the charter's `authority:` key grants
+  releases when one of its clauses (split at `.` and `;`) names `release-please` and contains no
+  `no`, `not`, `never`, `without`, `except` or similar. The entry covers the repositories it names
+  (`owner/name` of a remote URL, or an absolute path); an entry naming none covers the charter's own
+  repository, the parent of its `codex/` folder. On a covered repository these are `GRANTED`: a
+  default-branch commit whose subject is `chore(...): release ...` and that changes
   `.release-please-manifest.json`; a new version tag (`v1.2.3`, `name-v1.2.3`, `name@1.2.3`) whose
   commit is such a merge in this audit, as a remote ref or a local tag; the GitHub release for a
   granted tag; and the deletion of a `release-please--*` branch once such a merge is accounted for.
   Anything else on the repository, including a release-shaped commit that lacks the manifest change,
-  a tag on another commit and a moved or added release branch, stays `UNGRANTED`.
-  `--state-log FILE` replaces `--charter-sha256`: the digest is the `charter_sha256` of the log's first
-  `open` event, which must be `by: ext`; any other state of the log grants nothing. A new local tag
+  a tag on another commit and a moved or added release branch, stays `UNGRANTED`. A new local tag
   whose name and target a remote already had in the before-snapshot was fetched, not created, and is
   reported `FETCHED` without failing the audit.
 - Another snapshotted remote whose unchanged URL is byte-identical to the canonical repository's
@@ -254,12 +286,17 @@ evidence, judges a move of a remote's default branch commit by commit:
   `release-please--*` branch added or moved, and a new release-candidate tag such as `v1.2.3-rc.4`
   with its local tag and release), which are reported as foreign. Deleting a `release-please--*`
   branch still needs the charter's release authority.
-- `compare BEFORE AFTER` applies the same rules when given `--run-dir DIR` for a run dir with the
-  marker or `--push-log FILE`; it never reads `LOOP_PI_RUN_DIR`.
+- `snapshot --out FILE REPO...` and `compare BEFORE AFTER [--push-log FILE] [--run-dir DIR]` apply
+  the same rules; `compare` uses the protocol marker when `--run-dir DIR` names a run dir with
+  `loop-pi-proto` or when `--push-log FILE` is given, and never reads `LOOP_PI_RUN_DIR`. Without
+  protocol evidence or `--push-log`, `closeout` and `compare` account for no default-branch moves and
+  flag any ungranted ref, tag or release change.
 
-### State log (`loop-state`)
+### State log (`loop-state`, historical charter runs)
 
-`loop-state append <log> <ev> k=v ...` validates every event; `check` and `digest` read the log.
+`loop-state` manages the `state-<name>-loop<N>.jsonl` log used by charter-era (`v3`/`v4`) runs
+(v5 runs use the `codex/run-<YYYYMMDD>-<n>/` markdown files and `root-recovery.jsonl` instead):
+`loop-state append <log> <ev> k=v ...` validates every event, and `check` and `digest` read the log.
 The extensions write the run's events themselves: `open` at arm (`charter_sha256`, `root`,
 `root_model`, `first_wave`, and `tier` only when the charter states one), `dispatch` and `return`
 per lane, `watch` and `heartbeat` for root activity, and `judgement` for automatic recovery.
