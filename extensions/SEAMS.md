@@ -328,6 +328,9 @@ pi process with the faux provider, as recorded under "Runtime facts"; it is not 
 
 The root and the required lane guard entry each attach the same advisory observer. This does
 not add a required child extension, alter project trust, or widen the native launch routes.
+The installed launcher unsets any inherited value, then sets it from the single JSON line printed by
+`<home>/scripts/post-edit-lint-pi-binding.py` when that script exists (run by the installed trusted
+Python with `-I -S`, from `/`); a missing, silent or failing script leaves it unset.
 Only a trusted launcher may set `LOOP_PI_POST_EDIT_ADVISORY` to a JSON object with canonical
 absolute `interpreter` and `helper` paths. The launcher, not Pi, resolves any managed version
 links before setting the binding. Keep both paths and their parents under trusted control

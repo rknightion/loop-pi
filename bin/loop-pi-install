@@ -157,6 +157,8 @@ DEFAULT_TELEMETRY_EXPORT_TIMEOUT_MS = 2000
 MAX_TELEMETRY_EXPORT_TIMEOUT_MS = 2000
 # Operator and root CLIs from bin/, installed next to the launcher.
 CLI_TOOLS = ("loop-pi-preflight", "loop-pi-audit", "loop-gate-lock")
+# Optional script a home's owner stages in <home>/scripts/: it resolves the post-edit advisory binding.
+ADVISORY_RESOLVER = "post-edit-lint-pi-binding.py"
 # Installed into <home>/bin/ (not next to the launcher) when the source carries it.
 HOME_TOOLS = ("loop-state", "loop-pi-nopush")
 PYTHON_TOOLS = (*CLI_TOOLS, "loop-state")
@@ -680,6 +682,24 @@ def incomplete_lines(manifest: dict, name: str) -> list[str]:
     ]
 
 
+def post_edit_advisory_lines(home: Path) -> list[str]:
+    """Export LOOP_PI_POST_EDIT_ADVISORY from the resolver staged in <home>/scripts, when there is one.
+    The resolver prints one JSON line when the owner-installed post-edit lint bundle is trusted and
+    nothing otherwise; the extension validates what it gets. Only this launcher sets the variable
+    (an inherited value is never trusted), and a missing, failing or silent resolver leaves it
+    unset without affecting the launch. It runs under the trusted installed Python, isolated, from
+    a neutral directory so a repository's files are never on its path."""
+    script = home / "scripts" / ADVISORY_RESOLVER
+    return [
+        "unset LOOP_PI_POST_EDIT_ADVISORY",
+        f"if [ -f '{script}' ]; then",
+        f"  loop_pi_advisory=$(cd / && '{installed_python()}' -I -S '{script}' 2>/dev/null) || loop_pi_advisory=",
+        '  if [ -n "$loop_pi_advisory" ]; then export LOOP_PI_POST_EDIT_ADVISORY="$loop_pi_advisory"; fi',
+        "  unset loop_pi_advisory",
+        "fi",
+    ]
+
+
 def launcher_text(
     prefix: Path, home: Path, node: str, manifest: dict, name: str, generated_by: str
 ) -> str:
@@ -706,6 +726,7 @@ def launcher_text(
                 f" Fix it, or run {name} --plain for a non-loop session.",
             ),
             "fi",
+            *post_edit_advisory_lines(home),
         ]
         # subagent is loaded up front and bg_wait is never declared: some OpenAI-compatible proxies
         # never acknowledge a request whose tool list grew mid-conversation (subagents_enable does
