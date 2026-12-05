@@ -1375,6 +1375,25 @@ class SharedCliToolTests(unittest.TestCase):
                     self.assertNotIn(str(first), text)
                     self.assertNotIn(str(second), text)
 
+    def test_a_relative_data_dir_still_writes_absolute_payload_paths(self):
+        with tempfile.TemporaryDirectory(prefix="loop-pi-cli-relative-") as tmp:
+            root = Path(tmp).resolve()
+            fake_prefix(root)
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                prefix = Path("data") / "0.87.1-abc"
+                tgt = target(root)
+                apply(prefix, tgt)
+            finally:
+                os.chdir(cwd)
+            for name in m.CLI_TOOLS:
+                with self.subTest(tool=name):
+                    store = m.cli_store(root / prefix, m.installed_python())
+                    payload = store / "libexec" / name
+                    self.assertTrue(payload.is_file())
+                    self.assertIn(f"-I -S {payload} ", (tgt.bin_dir / name).read_text())
+
     def test_a_changed_tool_still_drifts(self):
         with tempfile.TemporaryDirectory(prefix="loop-pi-cli-change-") as tmp:
             root = Path(tmp)

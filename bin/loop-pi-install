@@ -330,7 +330,7 @@ def cli_store(prefix: Path, python: Path) -> Path:
     for name in CLI_TOOLS:
         payload = (prefix / "libexec" / name).read_bytes()
         digest.update(python_launcher(python, Path("libexec") / name) + b"\0" + payload + b"\0")
-    return prefix.parent / f"cli-{digest.hexdigest()[:16]}"
+    return prefix.parent.absolute() / f"cli-{digest.hexdigest()[:16]}"
 
 
 def build_label(files: list[tuple[str, Path]], pin: dict[str, str], extra: str = "") -> str:
