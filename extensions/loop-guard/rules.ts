@@ -1218,6 +1218,22 @@ function isForcePush(pushArgs: string[]): boolean {
   return false;
 }
 
+// A run's red-proof scratch branch (run.md): `run-<YYYYMMDD>-<n>/<lane>-red-never-merge`.
+const RED_PROOF_BRANCH = /^(?:refs\/heads\/)?run-\d{8}-\d+\/[A-Za-z0-9._/-]+-red-never-merge$/;
+
+/** The one delete the root may push: `git push <remote> --delete <branch>...` (either order, `-d`
+ *  too) where every branch is a red-proof scratch branch, with no other option or refspec form. The
+ *  protocol tells the root to remove these after closing their never-merge draft PR. Whether
+ *  that PR is closed is not visible here: `run-check reap --apply` checks it before its own delete. */
+function isRedProofDelete(pushArgs: string[]): boolean {
+  const deletes = pushArgs.filter((tok) => tok === "--delete" || tok === "-d");
+  const rest = pushArgs.filter((tok) => tok !== "--delete" && tok !== "-d");
+  if (deletes.length !== 1 || rest.length < 2) return false;
+  const [remote, ...branches] = rest;
+  if (!/^[A-Za-z0-9._-]+$/.test(remote) || remote.startsWith("-")) return false;
+  return branches.every((b) => RED_PROOF_BRANCH.test(b) && !b.includes(".."));
+}
+
 function isBulkAdd(addArgs: string[]): boolean {
   return addArgs.some(
     (tok) => tok === "--all" || tok === "." || (SHORT_FLAG_CLUSTER.test(tok) && tok.includes("A")),
@@ -1259,6 +1275,7 @@ function isCommitDashA(commitArgs: string[]): boolean {
  *  real git, so relying on the expanded reading alone would miss it). */
 function checkGitPushAddCommit(gitArgs: string[], role: Role): Decision | null {
   const sub = gitArgs[0];
+  if (sub === "push" && role === "root" && isRedProofDelete(gitArgs.slice(1))) return null;
   if (sub === "push" && isForcePush(gitArgs.slice(1))) {
     return block("loop-guard: force-push forms are blocked for every role (SEAMS.md push grant).");
   }
