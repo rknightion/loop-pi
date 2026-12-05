@@ -65,10 +65,15 @@ export function installLaneUsage(pi: ExtensionAPI, getCtx: () => Pick<ExtensionC
   pi.on("session_start", () => seen.clear());
   pi.events.on("subagent:async-complete", (data) => {
     try {
-      const d = data as { runId?: unknown; results?: unknown } | null;
+      const d = data as { runId?: unknown; sessionId?: unknown; results?: unknown } | null;
       if (typeof d?.runId !== "string" || !Array.isArray(d.results)) return;
       const ctx = getCtx();
       if (!ctx) return;
+      // Only this root's own completions: a late one from another session must not charge this root.
+      if (typeof d.sessionId === "string") {
+        const keys = [ctx.sessionManager.getSessionFile?.(), ctx.sessionManager.getSessionId?.()];
+        if (!keys.includes(d.sessionId)) return;
+      }
       let recorded: Set<string> | null = null;
       d.results.forEach((result, position) => {
         const record = toUsageRecord(d.runId as string, result, position);

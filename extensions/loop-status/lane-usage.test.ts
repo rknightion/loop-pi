@@ -24,7 +24,7 @@ function harness(seed: unknown[] = []) {
       entries.push({ type: "usage", ...record });
     },
   };
-  installLaneUsage(pi as never, () => ({ sessionManager: { getEntries: () => entries } }) as never);
+  installLaneUsage(pi as never, () => ({ sessionManager: { getEntries: () => entries, getSessionFile: () => "/s/root.jsonl", getSessionId: () => "root-id" } }) as never);
   return {
     recorded,
     entries,
@@ -73,6 +73,14 @@ test("payloads without results or usage record nothing, and a stale pi's throw i
   assert.deepEqual(h.recorded, []);
   h.goStale();
   assert.doesNotThrow(() => h.complete({ runId: "r3", results: [step()] }));
+});
+
+test("a completion owned by another session is not recorded", () => {
+  const h = harness();
+  h.complete({ runId: "r1", sessionId: "/s/other.jsonl", results: [step()] });
+  h.complete({ runId: "r2", sessionId: "/s/root.jsonl", results: [step()] });
+  h.complete({ runId: "r3", sessionId: "root-id", results: [step()] });
+  assert.deepEqual(h.recorded.map((r) => r.note), ["run r2 step 0", "run r3 step 0"]);
 });
 
 test("laneCost counts only subagent usage entries", () => {

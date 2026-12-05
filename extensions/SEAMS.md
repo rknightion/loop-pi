@@ -1732,7 +1732,8 @@ the footer and `get_session_stats` count and that is never sent to the model.
 - Source: pi-subagents' `subagent:async-complete`, payload `runId` and `results[i]` with
   `usage {input, output, cacheRead, cacheWrite, cost, turns}`, `model` (for example
   `openai/gpt-6.2-sol:medium`) and `index`. A payload with no `results`, or a result with no `usage`
-  (an awaited workflow child), records nothing.
+  (an awaited workflow child), records nothing, and so does a completion whose `sessionId` is
+  neither this root's session file nor its session id (the lane ledger's ownership rule).
 - One `appendUsage` per result with usage: `kind: "subagent"`; `provider` and `model` from the
   model string split on the first `/`, a trailing thinking level (`:off|minimal|low|medium|high|xhigh|max`)
   dropped, `unknown` when absent; `usage` as pi-ai usage with `totalTokens` the sum of input, output,
