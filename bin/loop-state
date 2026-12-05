@@ -39,15 +39,26 @@ if __name__ == "__main__" and sys.version_info < (3, 15):
         # uv only resolves an interpreter, from "/" with --directory, its environment and config cleared, so a
         # project, .venv, VIRTUAL_ENV, UV_WORKING_DIR or uv.toml in the caller's directory is never consulted.
         try:
-            done = subprocess.run([uv, "--directory", "/", "python", *args], cwd="/",
-                                  env=dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""), stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL if capture else None, text=True)
+            done = subprocess.run(
+                [uv, "--directory", "/", "python", *args],
+                check=False,
+                cwd="/",
+                env=dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if capture else None,
+                text=True,
+            )
         except OSError:
             return None
         found = done.stdout.strip() if capture and done.returncode == 0 else ""
-        if (os.path.isabs(found) and os.path.isfile(found) and os.access(found, os.X_OK)
-                and ".venv" not in found.split(os.sep) and ".venv" not in os.path.realpath(found).split(os.sep)):
+        if (
+            os.path.isabs(found)
+            and os.path.isfile(found)
+            and os.access(found, os.X_OK)
+            and ".venv" not in found.split(os.sep)
+            and ".venv" not in os.path.realpath(found).split(os.sep)
+        ):
             return found
         return None
 
@@ -63,8 +74,12 @@ if __name__ == "__main__" and sys.version_info < (3, 15):
             _uv_python(_uv, ["install", "--no-config", "3.15"], False)
             _python = _uv_python(_uv, _find, True)
     if not _python:
-        sys.exit(os.path.basename(sys.argv[0]) + " needs Python 3.15 or later and found " + sys.version.split()[0]
-                 + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again.")
+        sys.exit(
+            os.path.basename(sys.argv[0])
+            + " needs Python 3.15 or later and found "
+            + sys.version.split()[0]
+            + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again."
+        )
     os.execv(_python, [_python] + sys.argv)
 # python-floor: end
 

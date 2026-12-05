@@ -1,12 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 python_tests := "bin.test_loop_pi_install bin.test_loop_pi_preflight bin.test_loop_pi_audit bin.test_leak_scan bin.test_loop_state bin.test_loop_gate_lock bin.test_python_floor bin.test_installed_python"
-# Adopt Python paths that pass the existing rules. Keep the legacy parse and test checks.
-python_format := "bin/verify-pi-progress.py bin/test_installed_python.py bin/test_loop_pi_audit.py bin/test_loop_pi_preflight.py bin/test_loop_pi_install.py bin/test_loop_state.py bin/test_leak_scan.py bin/test_loop_gate_lock.py bin/test_loop_smoke.py extensions/test-support/hook-scripts/backlog-guard.py extensions/test-support/hook-scripts/staging-guard.py extensions/test-support/pty-session.py bin/test_python_floor.py"
-# Lint preflight without reformatting its pinned floor block.
-python_ruff := python_format + " bin/loop-pi-preflight"
-# Type-check the adopted native entry points without reformatting their pinned floor blocks.
-python_ty := python_format + " bin/loop-pi-audit bin/loop-pi-preflight bin/loop-state bin/loop-gate-lock bin/loop-pi-install"
+# All owned Python paths (excludes the untouched scanners bin/leak-scan and .github/privacy/sweep).
+python_files := "bin/leak-terms-hash bin/loop-gate-lock bin/loop-pi-audit bin/loop-pi-install bin/loop-pi-preflight bin/loop-state bin/test_installed_python.py bin/test_leak_scan.py bin/test_loop_gate_lock.py bin/test_loop_pi_audit.py bin/test_loop_pi_install.py bin/test_loop_pi_preflight.py bin/test_loop_smoke.py bin/test_loop_state.py bin/test_python_floor.py bin/verify-pi-progress.py extensions/test-support/hook-scripts/backlog-guard.py extensions/test-support/hook-scripts/staging-guard.py extensions/test-support/pty-session.py"
 
 # List the recipes
 default:
@@ -17,29 +13,29 @@ setup:
     npm ci --omit=peer --ignore-scripts --no-audit --no-fund
     just hooks
 
-# Format the justfile and adopted Python files
+# Format the justfile and owned Python files
 [group('dev')]
 fmt:
     just --fmt
-    uv run --locked ruff format --no-cache {{ python_format }}
+    uv run --locked ruff format --no-cache {{ python_files }}
 
-# Fail if the justfile or adopted Python files are not formatted
+# Fail if the justfile or owned Python files are not formatted
 [group('check')]
 fmt-check:
     just --fmt --check
-    uv run --locked ruff format --check --no-cache {{ python_format }}
+    uv run --locked ruff format --check --no-cache {{ python_files }}
 
-# Type-check the extensions, lint adopted Python files and parse the legacy tools and scanner
+# Type-check the extensions, lint owned Python files and parse the extensionless bin tools and scanner
 [group('check')]
 lint:
     npx tsc --noEmit -p tsconfig.json
-    uv run --locked ruff check --no-cache {{ python_ruff }}
+    uv run --locked ruff check --no-cache {{ python_files }}
     uv run --locked python -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' bin/loop-pi-install bin/loop-pi-preflight bin/loop-pi-audit bin/leak-scan bin/leak-terms-hash bin/loop-state bin/loop-gate-lock
 
-# Type-check the adopted Python files and native entry points
+# Type-check all owned Python files
 [group('check')]
 typecheck:
-    uv run --locked ty check {{ python_ty }}
+    uv run --locked ty check {{ python_files }}
 
 # Run the extension tests (faux provider, no live model) and the Python tool tests
 [group('check')]
