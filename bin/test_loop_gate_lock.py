@@ -130,7 +130,9 @@ class GateLockTests(unittest.TestCase):
             + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignore_term else "")
             + f"base = {str(self.base)!r}\n"
             + "from pathlib import Path\n"
-            + f"Path(base + '/{tag}-started').write_text(json.dumps(dict(os.environ)))\n"
+            # Written aside and renamed, so a reader that sees the file never reads it half written.
+            + f"Path(base + '/{tag}-started.tmp').write_text(json.dumps(dict(os.environ)))\n"
+            + f"os.replace(base + '/{tag}-started.tmp', base + '/{tag}-started')\n"
             + "deadline = time.monotonic() + 15\n"
             + f"while not Path(base + '/{tag}-finish').exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
             + f"sys.exit({exit_code})\n"
