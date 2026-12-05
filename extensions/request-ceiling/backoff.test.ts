@@ -58,6 +58,10 @@ test("retryable errors are classified by status: 429 first, then 5xx, else other
     ["The connection to the provider was reset", "server"],
     ["The provider reported a failure while generating the response", "server"],
     ["Unable to process request. Repeat the request later.", "server"],
+    // pi-ai 1.8.0 retries these natively too (utils/retry.js: #12605, #12622, #12574).
+    ["upstream_error: upstream SSE stream failed", "server"],
+    ["Provider stopped with: MALFORMED_RESPONSE", "server"],
+    ["Throttling error: Too many tokens, please wait before trying again.", "rate-limit"],
     ["Request rate increased too quickly", "rate-limit"],
     ["request to https://oauth2.example.test/token failed, reason: ", "other"],
     ["fetch failed", "other"],
