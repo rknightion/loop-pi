@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-python_tests := "bin.test_loop_pi_install bin.test_loop_pi_preflight bin.test_loop_pi_audit bin.test_leak_scan bin.test_loop_state bin.test_loop_gate_lock bin.test_python_floor bin.test_installed_python"
+python_tests := "bin/test_loop_pi_install.py bin/test_loop_pi_preflight.py bin/test_loop_pi_audit.py bin/test_leak_scan.py bin/test_loop_state.py bin/test_loop_gate_lock.py bin/test_python_floor.py bin/test_installed_python.py bin/test_loop_smoke.py"
 # All owned Python paths (excludes the untouched scanners bin/leak-scan and .github/privacy/sweep).
 python_files := "bin/leak-terms-hash bin/loop-gate-lock bin/loop-pi-audit bin/loop-pi-install bin/loop-pi-preflight bin/loop-state bin/test_installed_python.py bin/test_leak_scan.py bin/test_loop_gate_lock.py bin/test_loop_pi_audit.py bin/test_loop_pi_install.py bin/test_loop_pi_preflight.py bin/test_loop_smoke.py bin/test_loop_state.py bin/test_python_floor.py bin/verify-pi-progress.py extensions/test-support/hook-scripts/backlog-guard.py extensions/test-support/hook-scripts/staging-guard.py extensions/test-support/pty-session.py"
 
@@ -48,14 +48,14 @@ test:
 # process.platform). The full suite runs on Linux every time and on macOS for pushes to main and manual runs.
 [group('check')]
 test-macos:
-    uv run --locked node --test --test-reporter=spec extensions/loop-guard/push-log.test.ts extensions/loop-continuation/arm.test.ts extensions/loop-continuation/cli.test.ts extensions/loop-guard/launcher-pin.e2e.test.ts
+    uv run --locked node --test --test-concurrency=6 --test-reporter=spec extensions/loop-guard/push-log.test.ts extensions/loop-continuation/arm.test.ts extensions/loop-continuation/cli.test.ts extensions/loop-guard/launcher-pin.e2e.test.ts
     just test-python
 
-# Run the Python tool tests under the checkout's locked interpreter
+# Run the Python tool tests under the checkout's locked interpreter, spread over the cores: each test
+# uses its own temporary homes and repositories, so they share nothing.
 [group('check')]
 test-python:
-    uv run --locked python -m unittest {{ python_tests }}
-    uv run --locked python -m unittest bin.test_loop_smoke
+    uv run --locked --group test python -m pytest -q -n auto --dist load {{ python_tests }}
 
 # Audit what ships: the installer builds with --omit=dev --omit=peer, so audit exactly that tree
 # (a full audit also walks agento11y-pi's retired @mariozechner peers, which no build contains)
