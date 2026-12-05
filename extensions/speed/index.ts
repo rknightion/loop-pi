@@ -4,9 +4,12 @@
 // The choice lives in `<run dir>/speed.json`, which the lanes read (loop-guard/lane.ts); without a run
 // dir only the root's own tier applies.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { formatSpeed, parseTier, readSpeed, STANDARD, TIERS, withTier, writeSpeed, type Speed, type Tier } from "./tier.ts";
+import { formatSpeed, parseTier, readSpeed, shortSpeed, STANDARD, TIERS, withTier, writeSpeed, type Speed, type Tier } from "./tier.ts";
 
-export const STATUS_KEY = "speed";
+/** loop-status asks for the tiers to show; the reply is `{root, lanes}` short names, or null without a run dir. */
+export const QUERY_CHANNEL = "speed:query";
+/** Emitted whenever the shown tiers may have changed, so loop-status rebuilds its panel. */
+export const CHANGED_CHANNEL = "speed:changed";
 export const ENTRY_TYPE = "loop-pi-speed";
 /** How long the launch question waits before it settles on Standard. */
 export const ASK_TIMEOUT_MS = 60_000;
@@ -28,11 +31,19 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
 
   const show = () => {
     try {
-      if (ui?.hasUI && runDir()) ui.ui.setStatus(STATUS_KEY, formatSpeed(speed));
+      pi.events.emit(CHANGED_CHANNEL, {});
     } catch {
-      // A status failure must never trap the session.
+      // A listener failure must never trap the session.
     }
   };
+
+  pi.events.on(QUERY_CHANNEL, (data) => {
+    try {
+      (data as { reply?: (r: { root: string; lanes: string } | null) => void } | null)?.reply?.(ui?.hasUI && runDir() ? shortSpeed(speed) : null);
+    } catch {
+      // A bad query is ignored.
+    }
+  });
 
   function set(next: Speed): void {
     speed = next;
@@ -114,11 +125,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
   });
 
   pi.on("session_shutdown", () => {
-    try {
-      ui?.ui.setStatus(STATUS_KEY, undefined);
-    } catch {
-      // Nothing to clear.
-    }
     ui = null;
+    show();
   });
 }

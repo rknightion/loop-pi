@@ -14,7 +14,7 @@
 // rebuild in that gap must not tell the owner the loop stopped. Something that ends without waking
 // the root (a run below a lane, say) still reaches the owner once the hold has passed.
 import type { ProgramStatus, Terminal, TUI } from "@earendil-works/pi-tui";
-import { clock, nextDeadline } from "./status.ts";
+import { clock, nextDeadline, type LoopState } from "./status.ts";
 
 /** What the root's loop is waiting on, read when pi reports and again whenever the status line is rebuilt. */
 export interface LoopFacts {
@@ -44,6 +44,20 @@ export function waitingNote(facts: LoopFacts): string | null {
   if (parts.length === 0) return null;
   const next = nextDeadline(facts.timers, facts.watchers);
   return `Loop waiting on ${parts.join(", ")}${next === null ? "" : `, next ${clock(next)}`}`;
+}
+
+/**
+ * What the panel says the loop is doing. A running root is working; a resting armed loop is retrying
+ * when loop-continuation still means to resume it, waiting when it waits on something, and otherwise
+ * needs the owner, the same reading as the program status below.
+ */
+export function loopState(facts: LoopFacts, running: boolean): LoopState {
+  if (facts.armed && facts.closed) return { kind: "closed" };
+  if (running) return { kind: "working" };
+  if (!facts.armed) return { kind: "none" };
+  const due = liveResume(facts);
+  if (due !== null) return { kind: "retrying", at: due };
+  return waitingNote(facts) ? { kind: "waiting" } : { kind: "owner" };
 }
 
 export const OWNER_NEEDED_MESSAGE = "Loop stopped: waiting for the owner";

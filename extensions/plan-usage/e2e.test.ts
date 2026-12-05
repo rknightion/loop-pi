@@ -1,4 +1,5 @@
-// Real-CLI test: the pinned pi in RPC mode with the faux provider and the real extension. A companion
+// Real-CLI test: the pinned pi in RPC mode with the faux provider, the real extension and loop-status,
+// whose panel shows the reading on its `plan` line. A companion
 // extension answers the usage URL in place of the network, and CODEX_HOME is a temporary directory.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,7 +8,11 @@ import { after, test } from "node:test";
 import { cleanupAll, FAUX_EXTENSION, freshDir, startPiRpc, writeFauxScript, type RpcEvent } from "../loop-guard/rpc-test-helpers.ts";
 
 after(cleanupAll);
-const isStatus = (e: RpcEvent): boolean => e.type === "extension_ui_request" && e.method === "setStatus" && e.statusKey === "plan-usage";
+const planLine = (e: RpcEvent): string | undefined =>
+  e.type === "extension_ui_request" && e.method === "setWidget" && e.widgetKey === "loop-status" && Array.isArray(e.widgetLines)
+    ? (e.widgetLines as string[]).find((line) => line.startsWith("plan "))
+    : undefined;
+const isStatus = (e: RpcEvent): boolean => planLine(e) !== undefined;
 
 function start(settings: object) {
   const agentDir = freshDir("plan-usage-home-");
@@ -27,17 +32,17 @@ globalThis.fetch = async (url, init) => {
 export default function () {}
 `);
   const session = startPiRpc({
-    extensions: [FAUX_EXTENSION, companion, join(import.meta.dirname, "index.ts")], agentDir, cwd: freshDir("plan-usage-cwd-"),
+    extensions: [FAUX_EXTENSION, companion, join(import.meta.dirname, "index.ts"), join(import.meta.dirname, "..", "loop-status", "index.ts")], agentDir, cwd: freshDir("plan-usage-cwd-"),
     subagentTempRoot: freshDir(), fauxScriptPath: writeFauxScript([{ match: ".*", text: "ok" }]), env: { CODEX_HOME: codexHome },
   });
   return { session, token, requests: () => (existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : []) };
 }
 
-test("enabled, the status bar shows the plan usage under its own key", { timeout: 30_000 }, async () => {
+test("enabled, the loop panel shows the plan usage on its plan line", { timeout: 30_000 }, async () => {
   const { session, token, requests } = start({ loopPi: { planUsage: { enabled: true } } });
   try {
     const status = await session.waitFor(isStatus, 20_000);
-    assert.match(String(status.statusText), /^codex 82% wk · resets [A-Z][a-z]{2} \d\d:\d\d$/);
+    assert.match(planLine(status)!, /^plan  82% wk · resets [A-Z][a-z]{2} \d\d:\d\d$/);
     assert.deepEqual(requests(), ["https://chatgpt.com/backend-api/wham/usage"]);
     assert.ok(!JSON.stringify(session.events).includes(token) && !session.stderr.join("").includes(token));
   } finally {
@@ -45,7 +50,7 @@ test("enabled, the status bar shows the plan usage under its own key", { timeout
   }
 });
 
-test("off by default, a whole turn fetches nothing and sets no status", { timeout: 30_000 }, async () => {
+test("off by default, a whole turn fetches nothing and the panel has no plan line", { timeout: 30_000 }, async () => {
   const { session, requests } = start({});
   try {
     session.send({ type: "prompt", id: "p", message: "hello" });

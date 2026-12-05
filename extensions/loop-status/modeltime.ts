@@ -57,13 +57,6 @@ export function rootModelTime(entries: unknown, sinceMs: number | null, now: num
   return { state: "known", modelMs, wallMs, share: Math.min(1, modelMs / wallMs), requests };
 }
 
-/** `root model time 62% of 3h10m`, `root model time ?`, or null when there is nothing to show yet. */
-export function formatModelTime(time: ModelTime): string | null {
-  if (time.state === "none") return null;
-  if (time.state === "unknown") return "root model time ?";
-  return `root model time ${Math.round(time.share * 100)}% of ${formatAge(time.wallMs)}`;
-}
-
 /** The one-line wake notice, or null at or below the threshold, under the minimum wall time or when unknown. */
 export function wakeNotice(time: ModelTime): string | null {
   if (time.state !== "known") return null;

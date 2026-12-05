@@ -1518,8 +1518,10 @@ The optional version-1 `return.artifact` field is an absolute nonempty path with
 ## Plan usage
 
 `extensions/plan-usage/` is a root-only extension (the installer's root extension set only; it does
-nothing in a `PI_SUBAGENT_CHILD=1` process). It is the sole owner of the status key `plan-usage`, set
-beside `loop-status` and cleared at `session_shutdown`. Off by default: `loopPi.planUsage: {enabled,
+nothing in a `PI_SUBAGENT_CHILD=1` process). It sets no status of its own: loop-status shows its reading
+on the `plan` line of the loop panel ("Loop status line"). It answers `plan-usage:query` with the last
+reading (none while off, before the first read, without a UI and after `session_shutdown`) and emits
+`plan-usage:changed` `{text}` whenever the text below changes. Off by default: `loopPi.planUsage: {enabled,
 minIntervalMs}`, defaults false and 300000, floor 60000; an invalid interval uses the default. With it
 off no file outside settings is read and nothing is fetched.
 
@@ -1540,7 +1542,8 @@ off no file outside settings is read and nothing is fetched.
   extension instance and one in flight; there is no timer. The last reading is re-checked at each of
   those events and at `agent_start`. A read that finishes after `session_shutdown` is dropped.
 - **Format.** `codex 82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`; two windows, shortest first, as
-  `codex 40% 5h / 82% wk` with the reset of the fuller one (local time). Percentages and credits are
+  `codex 40% 5h / 82% wk` with the reset of the fuller one (local time). The panel's `plan` line is the
+  same without the `codex ` prefix (`planUsageParts`). Percentages and credits are
   truncated, so 100% means used up. Credits are omitted when null or zero, resets when null or 0. A
   failed read, or one older than a window's reset when shown, is exactly `codex ?`, never an old number.
 - loop-continuation calls `readPlanUsage` itself, fresh and outside this throttle, for a quota failure
@@ -1572,8 +1575,10 @@ provider's business; nothing here checks it.
   tier never reaches a lane. A nested child with no run dir stays Standard. Pi passes each hook the
   preceding hook’s payload, so the root launcher loads speed before call-timing, and the required
   child extensions load the lane guard before call-timing. See [Recorded timing seam](#recorded-timing-seam).
-- **Status.** Status key `speed`, `speed root <std|fast|ultra> · lanes <std|fast|ultra>`, shown while a run
-  dir exists and cleared at `session_shutdown`.
+- **Status.** It sets no status of its own: loop-status shows `speed <std|fast|ultra> · lanes <std|fast|ultra>`
+  on the `root` line of the loop panel. `speed:query` answers `{root, lanes}` in those short names while a
+  run dir exists and there is a UI, else null; `speed:changed` is emitted on every change and at
+  `session_shutdown`.
 - pi prices `priority` at its Fast multiplier but has none for `ultrafast`, so pi's own session cost
   understates Ultrafast requests. The provider's response tier is what was served.
 
@@ -1612,26 +1617,45 @@ model request. Orca mail remains the fallback when the hook is unavailable.
 ## Loop status line
 
 `extensions/loop-status/` is a root-only extension (listed in the installer's root extension set
-only; lanes never load it). It is the sole owner of the status key `loop-status`,
-set with `ctx.ui.setStatus`, and clears the key at `session_shutdown`. Its only widget is the
-transient `loop-status-program-status` capture below, set and removed in the same call.
+only; lanes never load it). It is the sole owner of the widget key `loop-status`, the loop panel,
+set with `ctx.ui.setWidget` below the editor (`placement: "belowEditor"`, between the editor and pi's
+footer) and removed at `session_shutdown`. Its only other widget is the transient
+`loop-status-program-status` capture below, set and removed in the same call. It sets no footer status:
+pi joins every extension status on one footer line and cuts it at the terminal width.
 
-- The status line reads, and writes nothing to, existing seams: `loop-wait:query-timers` and
+- The panel reads, and writes nothing to, existing seams: `loop-wait:query-timers` and
   `loop-wait:query-watchers` (the optional `deadline` of each watcher; no reply shows `timers ?` or
   `watchers ?`), the latest `loop-continuation-state` entry's `nudgeCount` against `MAX_NUDGES`, this
   session's live async runs (`subagent:async-started` / `subagent:async-complete`, counted the way
   loop-continuation counts them), and the newest `heartbeat` row in the tail of the loop-state log
   beside the launch closeout. The closeout path (`reportPath`), and `concurrency` for the slot cap, come from
-  `loop-continuation:query-launch` once per launch.
-- There is no timer. The line is rebuilt, coalesced to one microtask, on `subagent:async-started`,
+  `loop-continuation:query-launch` once per launch. The loop state is `loopState` (program-status.ts) over
+  the same loop facts as the program status, plus whether the root is in a run (`agent_start` to
+  `agent_settled`). Each lane's start time is its `status.json` `startedAt`, else when its launch event
+  arrived. The speed tiers come from `speed:query` and the plan usage from `plan-usage:query`.
+- There is no timer. The panel is rebuilt, coalesced to one microtask, on `subagent:async-started`,
   `subagent:async-complete`, `subagent:jobs-changed` (pi-subagents 0.90.0; emitted when one of this
   session's background runs changes, checked about every 5 s and only with a UI), `session_start`,
-  `agent_start`, `agent_settled`, `tool_execution_end` and `loop-continuation:resume-changed`, so heartbeat age and nudge count are as of
-  that rebuild. Nothing is set
-  without a UI.
-- Format: `loop: <N>/<cap> lanes (or <N> lane(s) when no cap) · <N> timers · <N> watchers · next
-  HH:MM (earliest timer or watcher deadline, if any) · root model time <P>% of <wall> (or ?, or
-  absent before the first root request) · nudge <n>/<max> · hb <age> ago (or hb -)`.
+  `agent_start`, `agent_settled`, `tool_execution_end`, `loop-continuation:resume-changed`, `speed:changed`
+  and `plan-usage:changed`, so ages are as of that rebuild; an unchanged panel is not set again.
+  Nothing is set without a UI.
+- Format (`status.ts` `formatPanel`), one labelled line each, parts joined by ` · `:
+  - `loop  <state> · <N> timers · <N> watchers · next HH:MM (in <age>)`: the state is `● working`,
+    `◐ waiting`, `↻ retrying at HH:MM`, `■ needs you` (armed, resting and waiting on nothing), `✓ closed`
+    or `○ no loop` (no armed launch); `next` is the earliest timer or watcher deadline, if any; no
+    loop-wait reply shows `timers ?` or `watchers ?`.
+  - `lanes <N>/<cap> (or <N> lane(s) when no cap) · <agent> <age> ... · +<n> more · +<n> nested · $<cost> spent`:
+    the oldest `MAX_NAMED_LANES` (3) lanes by name and age, then a count of the rest.
+  - `root  model <P>% of <wall> (or model ?, or absent before the first root request) · nudge <n>/<max> ·
+    hb <age> ago (or hb -) · speed <tier> · lanes <tier>` (speed only when `speed:query` answers).
+  - `plan  <P>% <window> / ... · resets <day HH:MM> · <credits> · <n> resets`, or `plan  codex ?`;
+    the line is absent when `plan-usage:query` has nothing.
+- The terminal UI colours each part by tone from the theme: labels in the accent colour, the state by
+  kind (accent working, green waiting, yellow retrying, red needs you), a model-time share above
+  `ROOT_MODEL_TIME_NOTICE_SHARE` yellow, a nudge chain yellow above 0 and red at its cap, a non-standard
+  speed tier yellow, and each plan window green, yellow from `PLAN_WARN_PERCENT` (75) and red from
+  `PLAN_ERROR_PERCENT` (90); each line is cut at the terminal width. Other modes (RPC) get the plain
+  lines as a string array.
 - **Root model time.** `loop-status/modeltime.ts` sums the root's own model request durations and
   divides by the wall time since the launch (`loop-continuation:query-launch` `launchedAt`), else
   since the session header's timestamp. The only source is `loopPiProgress` (`startedAt`,
@@ -1743,7 +1767,7 @@ the footer and `get_session_stats` count and that is never sent to the model.
   `ctx.sessionManager.getEntries()` (so a restart or resume does not count a replayed completion
   twice) or was seen in memory. A throw from `appendUsage` (a stale pi after session replacement) is
   ignored.
-- The loop status line shows `lanes $0.12` straight after the lane count: the sum of this session's
+- The loop panel's `lanes` line ends with `$0.12 spent`: the sum of this session's
   `kind: "subagent"` entries' `cost.total`, only when above 0 (`<$0.01` below a cent). It is rebuilt
   from the session entries, so it is the same after a resume.
 

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import planUsage, { STATUS_KEY } from "./index.ts";
+import planUsage, { CHANGED_CHANNEL, QUERY_CHANNEL } from "./index.ts";
 
 const START = Date.parse("2026-11-03T12:00:00Z");
 const MIN = 60_000;
@@ -16,7 +16,7 @@ afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 const usage = (used: number, resetAt = START + 86_400_000) =>
   new Response(JSON.stringify({ rate_limit: { primary_window: { used_percent: used, limit_window_seconds: 604800, reset_at: resetAt / 1000 } } }));
 
-function load(answer: () => Promise<Response> | Response, opts: { settings?: unknown; hasUI?: boolean; child?: boolean; setStatus?: () => void } = {}) {
+function load(answer: () => Promise<Response> | Response, opts: { settings?: unknown; hasUI?: boolean; child?: boolean; onChanged?: () => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "plan-usage-"));
   const settings = (value: unknown) => writeFileSync(join(dir, "settings.json"), JSON.stringify(value));
   settings(opts.settings ?? { loopPi: { planUsage: { enabled: true, minIntervalMs: 5 * MIN } } });
@@ -36,13 +36,25 @@ function load(answer: () => Promise<Response> | Response, opts: { settings?: unk
   const handlers = new Map<string, (event: any, ctx: any) => unknown>();
   const reads = { auth: 0, fetch: 0 };
   const statuses: (string | undefined)[] = [];
-  planUsage({ on: (name: string, handler: any) => handlers.set(name, handler) } as never, {
+  const listeners = new Map<string, (data: any) => void>();
+  const events = {
+    on: (name: string, listener: (data: any) => void) => listeners.set(name, listener),
+    emit: (name: string, data: any) => {
+      if (name === CHANGED_CHANNEL) { opts.onChanged?.(); statuses.push(data.text); }
+    },
+  };
+  planUsage({ on: (name: string, handler: any) => handlers.set(name, handler), events } as never, {
     readFile: async () => { reads.auth++; return JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: ["a", "b"].join("-"), account_id: "acct" } }); },
     fetch: async () => { reads.fetch++; return answer(); },
   });
-  const ctx = { hasUI: opts.hasUI ?? true, ui: { setStatus: (key: string, text: string | undefined) => { assert.equal(key, STATUS_KEY); opts.setStatus?.(); statuses.push(text); } } };
+  const ctx = { hasUI: opts.hasUI ?? true, ui: {} };
+  const query = () => {
+    let reply: unknown = "no reply";
+    listeners.get(QUERY_CHANNEL)?.({ reply: (r: unknown) => { reply = r; } });
+    return reply;
+  };
   return {
-    handlers, reads, statuses, settings,
+    handlers, reads, statuses, settings, query,
     fire: async (name: string) => { assert.equal(handlers.get(name)?.({ type: name }, ctx), undefined, "never holds up the session"); await flush(); },
     advance: (ms: number) => { now += ms; },
   };
@@ -148,8 +160,18 @@ test("without a UI, and in a lane, nothing is read", async () => {
   assert.equal(load(() => usage(10), { child: true }).handlers.size, 0);
 });
 
-test("a status failure never reaches the session", async () => {
-  const h = load(() => usage(10), { setStatus: () => { throw new Error("stale context"); } });
+test("the query answers the reading shown, and nothing once it is off", async () => {
+  const h = load(() => usage(10));
+  assert.equal(h.query(), undefined, "nothing read yet");
+  await h.fire("session_start");
+  assert.deepEqual((h.query() as { windows: unknown[] }).windows, [{ minutes: 10_080, usedPercent: 10, resetAt: START + 86_400_000 }]);
+  h.settings({});
+  await h.fire("agent_settled");
+  assert.equal(h.query(), undefined);
+});
+
+test("a listener failure never reaches the session", async () => {
+  const h = load(() => usage(10), { onChanged: () => { throw new Error("stale context"); } });
   await h.fire("session_start");
   await h.fire("agent_settled");
   await h.fire("session_shutdown");

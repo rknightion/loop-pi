@@ -1,5 +1,5 @@
-// plan-usage (root only): the ChatGPT plan usage in the status bar, under its own key beside
-// loop-status (SEAMS.md "Plan usage"). Off unless `loopPi.planUsage.enabled` is true: then it reads at
+// plan-usage (root only): the ChatGPT plan usage, shown on the `plan` line of loop-status's panel
+// (SEAMS.md "Plan usage"). It answers `plan-usage:query` and emits `plan-usage:changed`. Off unless `loopPi.planUsage.enabled` is true: then it reads at
 // session_start and agent_settled, at most once per `minIntervalMs`, with no timer.
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -8,7 +8,10 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { formatPlanUsage, planUsageConfig, type PlanUsageConfig, type PlanUsageDeps, type PlanUsageReading, readPlanUsage } from "./usage.ts";
 
-export const STATUS_KEY = "plan-usage";
+/** loop-status asks for the reading to show; the reply is the last reading, or undefined for none. */
+export const QUERY_CHANNEL = "plan-usage:query";
+/** Emitted with `{text}` whenever what would show changes, so loop-status rebuilds its panel. */
+export const CHANGED_CHANNEL = "plan-usage:changed";
 
 type Ctx = Pick<ExtensionContext, "ui" | "hasUI">;
 
@@ -26,17 +29,29 @@ export default function (pi: ExtensionAPI, deps: Partial<Pick<PlanUsageDeps, "fe
   let reading: PlanUsageReading | null = null;
   let lastReadAt: number | null = null;
   let inFlight: AbortController | null = null;
+  let shown: PlanUsageReading | undefined;
   let lastText: string | undefined;
 
-  function setText(text: string | undefined): void {
+  /** What loop-status shows: the reading, or nothing. A change in its text is announced. */
+  function show(next: PlanUsageReading | undefined): void {
+    shown = next;
+    const text = next && formatPlanUsage(next, Date.now());
     if (text === lastText) return;
+    lastText = text;
     try {
-      ctx?.ui.setStatus(STATUS_KEY, text);
-      lastText = text;
+      pi.events.emit(CHANGED_CHANNEL, { text });
     } catch {
-      // A status failure must never trap the session.
+      // A listener failure must never trap the session.
     }
   }
+
+  pi.events.on(QUERY_CHANNEL, (data) => {
+    try {
+      (data as { reply?: (r: PlanUsageReading | undefined) => void } | null)?.reply?.(ctx?.hasUI ? shown : undefined);
+    } catch {
+      // A bad query is ignored.
+    }
+  });
 
   async function read(): Promise<void> {
     const controller = new AbortController();
@@ -51,7 +66,7 @@ export default function (pi: ExtensionAPI, deps: Partial<Pick<PlanUsageDeps, "fe
     if (inFlight !== controller) return; // The session ended while it ran.
     inFlight = null;
     reading = result;
-    setText(formatPlanUsage(result, Date.now()));
+    show(result);
   }
 
   function refresh(next: Ctx, mayRead: boolean): void {
@@ -63,13 +78,13 @@ export default function (pi: ExtensionAPI, deps: Partial<Pick<PlanUsageDeps, "fe
         inFlight?.abort();
         inFlight = null;
         reading = null;
-        setText(undefined);
+        show(undefined);
         return;
       }
-      if (reading) setText(formatPlanUsage(reading, Date.now()));
+      if (reading) show(reading);
       if (mayRead && !inFlight && (lastReadAt === null || Date.now() - lastReadAt >= minIntervalMs)) void read().catch(() => {});
     } catch {
-      // A status failure must never trap the session.
+      // A settings or read failure must never trap the session.
     }
   }
 
@@ -80,7 +95,7 @@ export default function (pi: ExtensionAPI, deps: Partial<Pick<PlanUsageDeps, "fe
     inFlight?.abort();
     inFlight = null;
     reading = null;
-    setText(undefined);
+    show(undefined);
     ctx = null;
   });
 }
