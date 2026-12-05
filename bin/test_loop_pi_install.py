@@ -307,7 +307,7 @@ m.render_policy(prefix, "the loop-pi home templates")
             self.assertIn("bin/loop-pi-nopush", receipt["files"])
             config = json.loads((home / "extensions/subagent/config.json").read_text())
             self.assertEqual(config["runnerLaunchers"], {"nopush": [str(wrapper)]})
-            self.assertEqual(config["maxActiveAsyncRunsPerSession"], 35)
+            self.assertEqual(config["maxActiveAsyncRunsPerSession"], 50)
             self.assertEqual(config["maxSubagentDepth"], 1)
             for path in (home / "agents").glob("*.md"):
                 front = path.read_text().split("---", 2)[1].splitlines()
