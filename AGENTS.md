@@ -97,9 +97,9 @@ git hooks.
 
 The floor is Python 3.15, pinned in `.python-version` and used by CI. From the checkout, use
 `uv run --locked python` for Python utilities and tests. The `just` format, lint and type-check
-recipes currently adopt Ruff and ty for the progress reader only. The legacy tools and fixtures
-keep their existing parse and test checks until they can be adopted without changing the scanner
-or removing those checks.
+recipes run Ruff and ty across all 19 owned Python paths (`bin/` tools, tests and
+`extensions/test-support/`), while keeping the `ast.parse` check on the extensionless `bin/`
+scripts and leaving `bin/leak-scan` and `.github/privacy/sweep` untouched.
 
 Installed and cross-checkout launchers must not run through a uv project. The native Python
 entry points in `bin/` carry an identical `python-floor` block that re-runs them under `python3.15` (on `PATH`, absolute entries

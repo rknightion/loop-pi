@@ -362,6 +362,18 @@ class Sources(LeakScanTestCase):
         )
         self.assertEqual(proc.returncode, 2)
 
+    def test_hash_helper_refuses_scanner_error_without_echoing_input(self):
+        proc = subprocess.run(
+            [sys.executable, str(HASH)],
+            input="x\tre:(Zebracorp\n",
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("failed (ScanError)", proc.stderr)
+        self.assertNotIn("Zebracorp", proc.stdout + proc.stderr)
+
 
 class GitModes(LeakScanTestCase):
     def setUp(self) -> None:
