@@ -251,23 +251,11 @@ jobs:
           python3 bin/leak-scan --public-only --history
           python3 bin/leak-scan --public-only --path .
 
-      # Bump the version and the checksum together, copying the checksum from the release's own
-      # trufflehog_<version>_checksums.txt asset; never type it by hand.
-      - name: Install trufflehog
-        env:
-          TRUFFLEHOG_VERSION: "3.97.9"
-          TRUFFLEHOG_LINUX_AMD64_SHA256: "40377e6572495412fb9ba0bc21c9401f73b72f1d2afd11b9931bc4a5ed622866"
-        run: |
-          archive="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
-          curl --fail --show-error --silent --location --retry 5 --retry-all-errors --output "${RUNNER_TEMP}/${archive}" \
-            "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/${archive}"
-          printf '%s  %s\n' "${TRUFFLEHOG_LINUX_AMD64_SHA256}" "${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
-          mkdir -p "${RUNNER_TEMP}/trufflehog"
-          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/trufflehog" trufflehog
-          rm -f "${RUNNER_TEMP}/${archive}"
-
-      - name: Scan the full history
-        run: '"${RUNNER_TEMP}/trufflehog/trufflehog" git file://. --results=verified,unknown --fail --no-update'
+  secret-scan:
+    name: secret-scan
+    permissions:
+      contents: read
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@37f59996481ddf71715b3c9f0dddd01bd286447c # main
 
   # Pull requests only: a push to main re-lints the workflow files the merged pull request already linted.
   actionlint:
@@ -292,7 +280,7 @@ jobs:
   ci-success:
     name: ci-success
     if: always()
-    needs: [changes, static, test, macos-test, history-scans, actionlint, zizmor]
+    needs: [changes, static, test, macos-test, history-scans, secret-scan, actionlint, zizmor]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -306,7 +294,7 @@ jobs:
           printf '%s\n' "${RESULTS}" | jq -e --arg event "${EVENT_NAME}" '
             . as $n
             | ($n.changes.result == "success")
-              and ([$n.static, $n["history-scans"], $n.zizmor] | all(.result == "success"))
+              and ([$n.static, $n["history-scans"], $n["secret-scan"], $n.zizmor] | all(.result == "success"))
               and ($n.actionlint.result == "success"
                    or ($n.actionlint.result == "skipped" and $event != "pull_request"))
               and ($n.test.result == "success"
