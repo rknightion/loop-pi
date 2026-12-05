@@ -628,10 +628,30 @@ the request ceiling.
   (`[A-Za-z0-9._:-]{1,64}`), never the error body. The status and code are parsed from pi's
   provider error text (`<Provider> API error (<status>): <body>`, `<status>: <body>`, a Responses
   `response.failed` `<code>: <message>` or `Error Code <code>: ...`).
+- Narrow authentication exception: retry an empty failed response on a concrete model only when
+  pi observed HTTP 401 in that turn and the HTTP error text carries a JSON `code` or `type` of
+  exactly `authentication_error`. Both fields must be that literal, null or absent, and at least
+  one must be the literal. Bare 401, generic text, conflicting codes and explicit credential,
+  permission, policy, quota or encrypted-content refusals remain stops. A generic authentication
+  failure can clear without a login change; evidence that access really needs repair is not a
+  reason to repeat the request. A virtual model is ineligible because pi may route a retry to
+  another provider. A changed route or new queued input during backoff cancels the repeat.
+- The exception uses pi's native retry (including its enable switch and remaining overall budget),
+  not a fresh prompt, overlay credential or root resume. It has its own cap of two retries per
+  request: an intervening ordinary retry neither spends nor renews it, and a non-error assistant
+  response or run settlement resets it. Each auth retry waits at least 1 s including pi's own
+  configured delay; the native delay cap is unchanged and these waits take no server hint or
+  jitter. On exhaustion or when retry is disabled, the old hard stop is unchanged. Each scheduled
+  repeat replaces the failing message's error text with a fixed retry message and records
+  `loopPiAuthRetry: {attempt, limit: 2, status: 401}` on that raw assistant entry. It copies no
+  provider text, is omitted from model context with the failed attempt, and records scheduling,
+  not proof the next request was sent. If pi settles on that planned repeat (for example Escape
+  cancelled the backoff), root recovery leaves it alone. The real Responses root and lane proof
+  is `extensions/request-ceiling/native-retry.e2e.test.ts`.
 - Not on the list, and left to pi: quota and usage limits (`insufficient_quota`,
   `subscription_sharing_usage_limit_exceeded` and the rest of pi's own non-retryable limit list)
-  stop as pi's own refusal; a context overflow goes to pi's compaction; every other error pi deems
-  transient is retried. Nothing here makes pi retry an error it would not.
+  stop as pi's own refusal; a context overflow goes to pi's compaction; other errors pi deems
+  transient are retried.
 - Budget: the shipped `home/settings.json` sets `retry` to `maxRetries: 16`, `baseDelayMs: 2000`,
   `maxAgentDelayMs: 60000`. pi's waits then sum to 722 s (2, 4, 8, 16 and 32 s, then eleven at 60 s);
   the retry backoff below adds a mean of a quarter more, about 15 minutes per request in all. A 429
@@ -658,7 +678,7 @@ on a failed model request, so an owner's "continue" is not needed.
   | Evidence on the failed message | Decision |
   |---|---|
   | `stop`/`toolUse`/`length`, or no assistant message | none |
-  | aborted without `loop-recovery:request-timeout` this run | none |
+  | aborted without `loop-recovery:request-timeout` this run, or settlement on a cancelled 401 retry | none |
   | a hard stop (`loopPiHardStop`, or the same list read from the text): authentication, policy | stop: `authentication`, `policy` |
   | a hard stop on `invalid_encrypted_content` | stop: `encrypted-history`; never a quota or provider resume |
   | code `insufficient_quota`; text naming quota, usage limit, billing, budget or balance | with `loopPi.planUsage` enabled and the gauge proving a used-up plan window: resume `quota` after that window's reset, outside the two attempts ("Plan window reset wait" below). Otherwise resume: `quota` at most twice per genuine owner-input interval; then stop: `quota` |
@@ -718,15 +738,16 @@ from an extension, so the extension adds a wait in front of it.
   The retry decision uses pi-ai's public `isRetryableAssistantError`, `isContextOverflow` and
   `retryDelayMs`. pi's attempt counter is private; the extension mirrors it (increment per retried
   error, reset on any non-error assistant `message_end` and at `agent_settled`, when pi's is zero).
-- Totals: a 429 (`429`, `rate limit`, `too many requests`, `rate increased too quickly` in the error text) waits at least
+- Totals for ordinary errors (the narrow 401 exception is specified under "Retry and hard stops"):
+  a 429 (`429`, `rate limit`, `too many requests`, `rate increased too quickly` in the error text) waits at least
   `loopPi.retryBackoff.rateLimitDelayMs` (default 60000) including pi's delay, plus up to 50% jitter. A 5xx (a `5xx`
   status, `overloaded`, `service unavailable`, `server error`, `internal error`, `bad gateway`,
   `temporarily unavailable`, `unable to forward upstream`, `upstream provider returned an error`)
   waits pi's delay plus a random extra in `[0, 0.5 * pi's delay)`. Every other retryable error also adds up to 50% jitter to
   pi's delay. Errors pi does not retry get no wait. `settings.retry` and `httpIdleTimeoutMs` stay
   pi's own; without the extension pi's backoff is unchanged.
-- Server hint: pi 1.8.0 fires `after_provider_response` for HTTP error responses, so the extension
-  keeps the last error response's `retry-after-ms`, else `retry-after` (whole seconds or an HTTP date),
+- Server hint on ordinary retries: pi 1.8.0 fires `after_provider_response` for HTTP error responses,
+  so the extension keeps the last error response's `retry-after-ms`, else `retry-after` (whole seconds or an HTTP date),
   for the turn; a later response replaces it and `turn_start` clears it. The hint only lengthens the
   wait: the total is at least the hint, capped at `RETRY_AFTER_MAX_MS` (300000), and never below the
   class floor above; jitter is drawn on that total. A provider without error-response headers, or a
