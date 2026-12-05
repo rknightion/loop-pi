@@ -46,6 +46,24 @@ test("the status line changes when a lane starts and when it finishes", async ()
   }
 });
 
+test("a completed lane's cost shows once in the status line and is not counted twice", async () => {
+  const pi = start();
+  try {
+    await pi.waitFor(isStatus);
+    let seen = pi.events.length;
+    pi.send({ id: "u1", type: "prompt", message: "lane-usage run-u" });
+    const first = await pi.waitFor((e) => isStatus(e) && /lanes \$0\.12 ·/.test(text(e)) && pi.events.indexOf(e) >= seen);
+    assert.match(text(first), /^loop: 0 lanes · lanes \$0\.12 · /);
+    seen = pi.events.length;
+    pi.send({ id: "u2", type: "prompt", message: "lane-usage run-u" });
+    pi.send({ id: "u3", type: "prompt", message: "lane-usage run-v" });
+    const both = await pi.waitFor((e) => isStatus(e) && /lanes \$0\.24 ·/.test(text(e)) && pi.events.indexOf(e) >= seen);
+    assert.match(text(both), /lanes \$0\.24 ·/);
+  } finally {
+    await pi.close();
+  }
+});
+
 test("timers, watchers' next deadline, the nudge chain and the heartbeat age show after a turn", async () => {
   const pi = start();
   try {

@@ -20,6 +20,7 @@ import { formatStatus } from "./status.ts";
 import { captureTui, wrapProgramStatus, type LoopFacts, type ProgramStatusWrapper } from "./program-status.ts";
 import { installObservability } from "./observability.ts";
 import { installLaneLedger } from "./lane-ledger.ts";
+import { installLaneUsage, laneCost } from "./lane-usage.ts";
 
 export const STATUS_KEY = "loop-status";
 const TAIL_BYTES = 64 * 1024;
@@ -66,6 +67,7 @@ export default function (pi: ExtensionAPI): void {
   let launchedAt: number | null = null;
   let noticeGate = NOTICE_GATE_START;
   let parentWakeInput = false;
+  installLaneUsage(pi, () => ctx);
   let heartbeat: { stamp: string; at: number | null } | null = null;
   let lastText: string | undefined;
   let pending = false;
@@ -144,6 +146,14 @@ export default function (pi: ExtensionAPI): void {
     }
   }
 
+  function laneSpend(): number {
+    try {
+      return laneCost(ctx?.sessionManager.getEntries());
+    } catch {
+      return 0;
+    }
+  }
+
   function query<T>(channel: string): T[] | null {
     let result: T[] | null = null;
     pi.events.emit(channel, {
@@ -217,6 +227,7 @@ export default function (pi: ExtensionAPI): void {
     const heartbeatMs = heartbeatAt();
     const text = formatStatus({
       lanes: liveRuns.size,
+      laneCost: laneSpend(),
       laneCap,
       nested: listNestedRuns(asyncRunsDir(), sessionKey).length,
       timers: query<{ at: string }>("loop-wait:query-timers"),

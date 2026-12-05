@@ -25,6 +25,13 @@ test("an idle root with no loop-wait reply says so rather than showing zero", ()
   assert.equal(text, "loop: 0 lanes · timers ? · watchers ? · nudge 0/3 · hb -");
 });
 
+test("lane spend shows right after the lane count, only when above zero", () => {
+  const base = { lanes: 1, timers: [], watchers: [], nudges: 0, maxNudges: 3, heartbeatAt: null, now: NOW };
+  assert.equal(formatStatus({ ...base, laneCost: 0.123 }), "loop: 1 lane · lanes $0.12 · 0 timers · 0 watchers · nudge 0/3 · hb -");
+  assert.equal(formatStatus({ ...base, laneCost: 0.004 }), "loop: 1 lane · lanes <$0.01 · 0 timers · 0 watchers · nudge 0/3 · hb -");
+  assert.equal(formatStatus({ ...base, laneCost: 0 }), "loop: 1 lane · 0 timers · 0 watchers · nudge 0/3 · hb -");
+});
+
 test("a busy root shows lanes, counts, the next deadline, the nudge chain and heartbeat age", () => {
   const text = formatStatus({
     lanes: 1,
