@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import speedExtension, { ASK_TIMEOUT_MS, ENTRY_TYPE, STATUS_KEY } from "./index.ts";
+import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
 import { readSpeed, writeSpeed } from "./tier.ts";
 
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
@@ -27,8 +27,19 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
   const notes: string[] = [];
   const asked: { title: string; timeout?: number }[] = [];
   const answers = [...(opts.answers ?? [])];
+  const listeners = new Map<string, (data: any) => void>();
+  // What loop-status would show after each change: the query's reply, as the old status text.
+  const shown = (): string | undefined => {
+    let text: string | undefined;
+    listeners.get(QUERY_CHANNEL)?.({ reply: (r: { root: string; lanes: string } | null) => { text = r ? `speed root ${r.root} · lanes ${r.lanes}` : undefined; } });
+    return text;
+  };
   speedExtension({
     on: (name: string, h: any) => handlers.set(name, h),
+    events: {
+      on: (name: string, l: (data: any) => void) => listeners.set(name, l),
+      emit: (name: string) => { if (name === CHANGED_CHANNEL) statuses.push(shown()); },
+    },
     registerCommand: (name: string, c: any) => commands.set(name, c),
     appendEntry: (type: string, data: unknown) => entries.push({ type, data }),
   } as never, { runDir: () => runDir });
@@ -36,7 +47,6 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
     mode: opts.mode ?? "tui",
     hasUI: opts.hasUI ?? true,
     ui: {
-      setStatus: (key: string, text: string | undefined) => { assert.equal(key, STATUS_KEY); statuses.push(text); },
       notify: (text: string) => notes.push(text),
       select: async (title: string, options: string[], o?: { timeout?: number }) => {
         asked.push({ title, timeout: o?.timeout });

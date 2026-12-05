@@ -53,4 +53,6 @@ export function writeSpeed(runDir: string, speed: Speed, now = Date.now()): void
 }
 
 const SHORT: Record<Tier, string> = { standard: "std", fast: "fast", ultrafast: "ultra" };
+/** `{root, lanes}` as the short names the status shows: `std`, `fast`, `ultra`. */
+export const shortSpeed = (s: Speed): { root: string; lanes: string } => ({ root: SHORT[s.root], lanes: SHORT[s.lanes] });
 export const formatSpeed = (s: Speed): string => `speed root ${SHORT[s.root]} · lanes ${SHORT[s.lanes]}`;

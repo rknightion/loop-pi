@@ -81,10 +81,11 @@ The pi extensions, a home template and the CLI tools:
   (`@grafana/agento11y-pi`, pinned), configured by its own
   `~/.config/agento11y/config.env` and any `AGENTO11Y_*` environment; without an endpoint it exports nothing. The launcher
   clears inherited `OTEL_*` variables and bounds the exit flush (`loopPi.telemetry`).
-- `extensions/loop-status` shows live loop state in the status bar: lanes (with any slot cap),
-  timers and watchers, the nudge chain, the heartbeat age and the root's model time as a share of
-  wall time (`root model time 62% of 3h10m`, since the launch when armed, else since the session
-  began). Taken from the request timing that `extensions/call-timing` records on each root message;
+- `extensions/loop-status` shows live loop state in a coloured panel below the editor: what the loop
+  is doing (working, waiting, retrying, needs you, closed), timers and watchers with the next deadline,
+  each lane's agent and age (with any slot cap), the nudge chain, the heartbeat age, the speed tiers,
+  the plan usage and the root's model time as a share of wall time (`model 62% of 3h10m`, since the
+  launch when armed, else since the session began). Taken from the request timing that `extensions/call-timing` records on each root message;
   `?` when it cannot be read. When a lane return, a finished watcher or a timer wakes an armed root
   and that share is above 60% with at least 30 minutes of wall time elapsed since the launch, the
   wake carries one extra line telling it to combine reviews and keep its ledgers to one-line
@@ -105,8 +106,8 @@ The pi extensions, a home template and the CLI tools:
   A terminal launch asks for both (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
   `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
   the run dir before every request.
-- `extensions/plan-usage` (off by default) shows the ChatGPT plan usage in the status bar, such as
-  `codex 82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`, or `codex ?` when it cannot be read. pi's own
+- `extensions/plan-usage` (off by default) shows the ChatGPT plan usage on the loop panel's `plan` line,
+  such as `82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`, or `codex ?` when it cannot be read. pi's own
   ChatGPT sign-in exposes no usage, so it reads the Codex CLI's sign-in (`auth.json` in `$CODEX_HOME`,
   else `~/.codex`; never written or refreshed) and asks `chatgpt.com` with it. It shows the account that
   file is signed in to, so sign both in to the same account.
@@ -177,7 +178,7 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 | `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model, and the fallback when a session selects one outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
-| `planUsage` | `{"enabled": false, "minIntervalMs": 300000}` | show the ChatGPT plan usage in the root's status bar and let a quota failure wait for a used-up window's reset; at most one status read per `minIntervalMs` (floor 60000); see `extensions/SEAMS.md` "Plan usage" |
+| `planUsage` | `{"enabled": false, "minIntervalMs": 300000}` | show the ChatGPT plan usage in the root's loop panel and let a quota failure wait for a used-up window's reset; at most one status read per `minIntervalMs` (floor 60000); see `extensions/SEAMS.md` "Plan usage" |
 | `telemetry` | `{"exportTimeoutMs": 2000}` | the request timeout (500 to 2000 ms) the launcher gives the telemetry extension, so a session's exit flush (about twice it) stays under pi-subagents' 5 s child shutdown bound; see `extensions/SEAMS.md` "Telemetry" |
 
 The agent files name `openai/gpt-6.2-sol` and `openai/gpt-6.2-astra`; the default family still admits `openai/gpt-6.1-terra` so a home installed before the lanes moved to `gpt-6.2-sol` keeps running. If you use another family, replace the agent files

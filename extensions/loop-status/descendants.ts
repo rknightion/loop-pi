@@ -213,14 +213,14 @@ export function activeOwnRunRecords(runsDir: string, keys: readonly string[]): O
  * Live (queued or running) runs this session launched itself, read from disk. Unlike the
  * `subagent:async-started` events, this survives a reload, a resume or a restart of the root.
  */
-export function listOwnRuns(runsDir: string | null, sessionKey: string | null): { id: string; agent: string | null }[] {
+export function listOwnRuns(runsDir: string | null, sessionKey: string | null): { id: string; agent: string | null; startedAt: number | null }[] {
   if (!runsDir || !sessionKey) return [];
-  const own: { id: string; agent: string | null }[] = [];
+  const own: { id: string; agent: string | null; startedAt: number | null }[] = [];
   for (const id of activeIds(runsDir)) {
     const status = readStatus(runsDir, id);
     if (!status || status.sessionId !== sessionKey) continue;
     if (status.state !== "queued" && status.state !== "running") continue;
-    own.push({ id: str(status.runId) ?? id, agent: agentOf(status) });
+    own.push({ id: str(status.runId) ?? id, agent: agentOf(status), startedAt: num(status.startedAt) });
   }
   return own;
 }

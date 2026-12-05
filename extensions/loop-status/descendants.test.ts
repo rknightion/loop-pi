@@ -50,7 +50,7 @@ function fixture(): Fixture {
 
 test("this session's own live runs are read from disk with their agent, and nothing else is", () => {
   const f = fixture();
-  assert.deepEqual(listOwnRuns(f.runs, f.rootFile), [{ id: LANE, agent: "senior" }]);
+  assert.deepEqual(listOwnRuns(f.runs, f.rootFile), [{ id: LANE, agent: "senior", startedAt: 1000 }]);
   writeFileSync(join(f.runs, LANE, "status.json"), JSON.stringify({ runId: LANE, state: "complete", sessionId: f.rootFile }));
   assert.deepEqual(listOwnRuns(f.runs, f.rootFile), [], "a finished run is not live");
   assert.deepEqual(listOwnRuns(null, f.rootFile), []);

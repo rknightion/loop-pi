@@ -184,17 +184,34 @@ function creditText(credits: number | null): string | null {
   return text === "0" ? null : `${text} cr`;
 }
 
+/** A reading's pieces as shown: each window's whole percent and name, the fuller window's reset, credits and resets. */
+export interface PlanUsageParts {
+  windows: { percent: number; label: string }[];
+  /** `Tue 17:03` (local time), or null with no window. */
+  reset: string | null;
+  credits: string | null;
+  resetCredits: string | null;
+}
+
+/** The pieces of a reading, or null when it shows as `codex ?`: failed, older than a window's reset, or empty. */
+export function planUsageParts(reading: PlanUsageReading, now: number): PlanUsageParts | null {
+  if (!reading.ok || reading.windows.some((w) => w.resetAt <= now)) return null;
+  const windows = reading.windows.map((w) => ({ percent: Math.floor(w.usedPercent), label: windowLabel(w.minutes) }));
+  const fuller = reading.windows.length > 0 ? reading.windows.reduce((a, b) => (b.usedPercent >= a.usedPercent ? b : a)) : null;
+  const credits = creditText(reading.credits);
+  const resetCredits = reading.resetCredits ? `${reading.resetCredits} ${reading.resetCredits === 1 ? "reset" : "resets"}` : null;
+  if (windows.length === 0 && !credits && !resetCredits) return null;
+  return { windows, reset: fuller ? resetClock(fuller.resetAt) : null, credits, resetCredits };
+}
+
 /** The status text. A failed reading, or one older than a window's reset, is `codex ?`, never an old number. */
 export function formatPlanUsage(reading: PlanUsageReading, now: number): string {
-  if (!reading.ok || reading.windows.some((w) => w.resetAt <= now)) return UNKNOWN_TEXT;
+  const p = planUsageParts(reading, now);
+  if (!p) return UNKNOWN_TEXT;
   const parts: string[] = [];
-  if (reading.windows.length > 0) {
-    parts.push(reading.windows.map((w) => `${Math.floor(w.usedPercent)}% ${windowLabel(w.minutes)}`).join(" / "));
-    const fuller = reading.windows.reduce((a, b) => (b.usedPercent >= a.usedPercent ? b : a));
-    parts.push(`resets ${resetClock(fuller.resetAt)}`);
-  }
-  const credits = creditText(reading.credits);
-  if (credits) parts.push(credits);
-  if (reading.resetCredits) parts.push(`${reading.resetCredits} ${reading.resetCredits === 1 ? "reset" : "resets"}`);
-  return parts.length === 0 ? UNKNOWN_TEXT : `codex ${parts.join(" · ")}`;
+  if (p.windows.length > 0) parts.push(p.windows.map((w) => `${w.percent}% ${w.label}`).join(" / "));
+  if (p.reset) parts.push(`resets ${p.reset}`);
+  if (p.credits) parts.push(p.credits);
+  if (p.resetCredits) parts.push(p.resetCredits);
+  return `codex ${parts.join(" · ")}`;
 }
