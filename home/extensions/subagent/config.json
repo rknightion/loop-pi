@@ -5,7 +5,7 @@
   "autoResume": false,
   "defaultSubagentContext": "fresh",
   "maxSubagentDepth": 1,
-  "maxActiveAsyncRunsPerSession": 35,
+  "maxActiveAsyncRunsPerSession": 50,
   "checkpointBeforeDeadlineMs": 600000,
   "toolDescriptionMode": "custom",
   "toolActivation": "eager",
