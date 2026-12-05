@@ -28,7 +28,9 @@ The pi extensions, a home template and the CLI tools:
   model or run deadline, models outside the configured family, and declared heavy gates run through
   `loop-gate-lock <name>` (`- gate: <name> | <exact command>` under `LOOP.md` `## Mutexes`). It also
   runs optional guard scripts (see below) and optional post-edit Python linting
-  (`extensions/post-edit-advisory`, enabled when a launcher sets `LOOP_PI_POST_EDIT_ADVISORY`). The
+  (`extensions/post-edit-advisory`, enabled when a launcher sets `LOOP_PI_POST_EDIT_ADVISORY`; the installed
+  launcher does so from the output of a resolver script staged at `<home>/scripts/post-edit-lint-pi-binding.py`, and
+  leaves it unset when that script is absent, prints nothing or fails). The
   root entry registers the lane entries as required child extensions, so every child is fenced
   whatever its own agent file says. Additional marker-gated fences (a 900 s root `bash` timeout
   cap, no repeated `subagent` status polling between wakes, `push-log.jsonl` recording, protected

@@ -1710,6 +1710,67 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("NODE-RAN", result.stdout)
 
+    def test_launcher_exports_the_post_edit_advisory_binding_the_staged_resolver_prints(self):
+        # The launcher, not pi, resolves the binding, with the trusted interpreter in isolated mode,
+        # and only from the home's staged resolver. Nothing from the edited repository is run.
+        prefix = fake_prefix(self.tmp)
+        home = self.tmp / ".loop-pi-demo"
+        node = self.tmp / "fake-node"
+        node.write_text('#!/bin/sh\necho "ADVISORY=${LOOP_PI_POST_EDIT_ADVISORY-unset}"\n')
+        node.chmod(0o755)
+        launcher = self.tmp / "loop-pi"
+        launcher.write_text(
+            m.launcher_text(
+                prefix,
+                home,
+                str(node),
+                {"label": "x", "missing_extensions": []},
+                "loop-pi",
+                "loop-pi-install",
+            )
+        )
+        launcher.chmod(0o755)
+        resolver = home / "scripts/post-edit-lint-pi-binding.py"
+
+        def go(env=None):
+            return subprocess.run(
+                [str(launcher), "--plain"],
+                cwd=self.tmp,
+                capture_output=True,
+                text=True,
+                env={"PATH": "/usr/bin:/bin", **(env or {})},
+                check=False,
+            )
+
+        def stage(source):
+            resolver.parent.mkdir(parents=True, exist_ok=True)
+            resolver.write_text(source)
+            resolver.chmod(0o755)
+
+        # No resolver staged: nothing is set, and an inherited value is not trusted.
+        result = go({"LOOP_PI_POST_EDIT_ADVISORY": '{"helper": "/x", "interpreter": "/y"}'})
+        self.assertEqual((result.returncode, result.stdout), (0, "ADVISORY=unset\n"), result.stderr)
+
+        # The resolver's single line is exported as printed, and it ran isolated (-I).
+        stage(
+            "import json, sys\n"
+            'print(json.dumps({"helper": "/h", "interpreter": f"isolated={sys.flags.isolated}"}))\n'
+        )
+        result = go()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'ADVISORY={"helper": "/h", "interpreter": "isolated=1"}\n')
+
+        # An absent bundle (the resolver prints nothing) and a failing resolver both leave it unset
+        # and never stop the launch; the resolver's own noise does not reach the terminal.
+        for source in ("", "import sys\nprint('boom', file=sys.stderr)\nsys.exit(3)\n"):
+            with self.subTest(source=source):
+                stage(source)
+                result = go({"LOOP_PI_POST_EDIT_ADVISORY": "inherited"})
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr),
+                    (0, "ADVISORY=unset\n", ""),
+                )
+
     def test_lane_worktrees_is_a_root_extension_and_its_absence_is_reported_not_fatal(self):
         entry = "lane-worktrees/index.ts"
         self.assertIn(entry, m.ROOT_EXTENSIONS)
