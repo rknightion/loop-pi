@@ -75,8 +75,10 @@ The pi extensions, a home template and the CLI tools:
   session a follow-up message that starts its next turn, a bounded number of times in a row.
   Per request, pi's own retry repeats every transient failure (429, 5xx, network and stream
   cuts) for about 15 minutes (`retry.maxRetries` 16); request-ceiling adds jitter to each wait,
-  holds a 429 retry to at least 60 s, and stops at once on an authentication, policy or
-  encrypted-content refusal (a short hard-stop list), even one sent with a 5xx status.
+  holds a 429 retry to at least 60 s, and stops at once on a permission, policy or
+  encrypted-content refusal, even one sent with a 5xx status. Most authentication errors also
+  stop immediately. A [structured HTTP 401 authentication error](extensions/SEAMS.md#retry-and-hard-stops)
+  can get two delayed retries on the same model before the root or lane stops for the owner.
 - Telemetry: the root and every lane load Grafana's Agent Observability pi extension
   (`@grafana/agento11y-pi`, pinned), configured by its own
   `~/.config/agento11y/config.env` and any `AGENTO11Y_*` environment; without an endpoint it exports nothing. The launcher

@@ -9,7 +9,7 @@
 
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { EMPTY_LENGTH_ERROR } from "../request-ceiling/core.ts";
-import { hardStopFor, providerError } from "../request-ceiling/hard-stop.ts";
+import { AUTH_RETRY_TEXT, hardStopFor, providerError } from "../request-ceiling/hard-stop.ts";
 import type { PlanUsageReading } from "../plan-usage/usage.ts";
 
 export const RESUME_CUSTOM_TYPE = "loop-root-recovery";
@@ -90,6 +90,8 @@ export interface SettledMessage {
   content?: unknown;
   /** request-ceiling's hard stop (hard-stop.ts): a bounded category, code, type and status. */
   loopPiHardStop?: unknown;
+  /** A scrubbed 401 retry scheduled within the original request, not a root resume. */
+  loopPiAuthRetry?: unknown;
 }
 
 export interface SettleEvidence {
@@ -113,6 +115,11 @@ export function classifyRootStop(message: SettledMessage | null, evidence: Settl
   if (message.stopReason === "aborted" && evidence.harnessAbort === null) return { action: "none", why: "operator-cancelled" };
 
   const text = typeof message.errorMessage === "string" ? message.errorMessage : "";
+  // Native retry normally settles on the next response. Escape during backoff can instead
+  // settle on the earlier error without persisting an aborted assistant message.
+  if (message.stopReason === "error" && text === AUTH_RETRY_TEXT && message.loopPiAuthRetry) {
+    return { action: "none", why: "operator-cancelled" };
+  }
   const stop = hardStopFor(message);
   const parsed = stop ?? providerError(text);
   const detail = [parsed.code ? `upstream=${parsed.code}` : null, parsed.status !== null ? `status=${parsed.status}` : null]
