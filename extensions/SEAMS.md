@@ -169,7 +169,9 @@ public statement of those contracts.
   or `</dev/null`). RPC mode keeps stdin open by design.
 - **Push authority:** lanes never push. The lane guard refuses `git push` for every lane agent
   through `bash` and `watch_process`, including the parser's wrappers, aliases and fallback scan;
-  only the root's own `bash` pushes. Force pushes remain blocked for all. The root guard still
+  only the root's own `bash` pushes. Force pushes and deletes remain blocked for all, except that the root
+  may run `git push <remote> --delete <branch>...` when every branch is a red-proof scratch branch
+  (`run-<YYYYMMDD>-<n>/...-red-never-merge`) and no other option or refspec form is present. The root guard still
   overwrites the entire `extensionBindings` tool input with
   `{"loop-pi.guard/1":{"agent":<selected agent>,"runDir"?:<run dir>}}` after validating the launch
   and removes any copy inside `options`; the binding carries identity and run dir only and grants

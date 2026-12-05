@@ -230,6 +230,45 @@ const ROOT_ONLY_PUSH: { name: string; command: string }[] = [
   { name: "a git alias body that cannot be lexed", command: `git -c "alias.up=push '" up origin main` },
 ];
 
+// The root may delete a run's red-proof scratch branch (run.md tells it to); nothing else.
+const RED_PROOF_DELETE_ALLOW: string[] = [
+  "git push origin --delete run-20261205-1/i472-red-never-merge",
+  "git push --delete origin run-20261205-1/i472-red-never-merge",
+  "git push -d origin run-20261205-1/a-red-never-merge run-20261205-1/b-red-never-merge",
+  "git push origin --delete refs/heads/run-20261205-12/lane/x-red-never-merge",
+];
+const RED_PROOF_DELETE_DENY: string[] = [
+  "git push origin --delete run-20261205-1/i472",
+  "git push origin --delete main",
+  "git push origin --delete run-20261205-1/a-red-never-merge feature",
+  "git push origin --delete feature-red-never-merge",
+  "git push origin :run-20261205-1/i472-red-never-merge",
+  "git push --force origin --delete run-20261205-1/i472-red-never-merge",
+  "git push -df origin run-20261205-1/i472-red-never-merge",
+  "git push origin --delete +run-20261205-1/i472-red-never-merge",
+  "git push origin --delete -- run-20261205-1/i472-red-never-merge",
+  "git push --mirror --delete origin run-20261205-1/i472-red-never-merge",
+  "git push origin --delete run-20261205-1/../main-red-never-merge",
+  "git push --delete run-20261205-1/i472-red-never-merge",
+];
+
+for (const command of RED_PROOF_DELETE_ALLOW) {
+  test(`red-proof branch delete: ${command} [root allowed]`, () => {
+    assert.equal(evaluateBashCommand(command, "root").block, false, command);
+  });
+  test(`red-proof branch delete: ${command} [lane refused]`, () => {
+    assert.equal(evaluateBashCommand(command, "lane").block, true, command);
+  });
+}
+
+for (const command of RED_PROOF_DELETE_DENY) {
+  for (const role of ["root", "lane"] as Role[]) {
+    test(`other deletes stay refused: ${command} [${role}]`, () => {
+      assert.equal(evaluateBashCommand(command, role).block, true, command);
+    });
+  }
+}
+
 for (const c of ROOT_ONLY_PUSH) {
   test(`root-only push: ${c.name} [root allowed]`, () => {
     const decision = evaluateBashCommand(c.command, "root");
