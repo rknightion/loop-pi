@@ -97,7 +97,8 @@ The pi extensions, a home template and the CLI tools:
   reported as working with what it waits on, instead of the `done` pi reports each time a run
   settles; a root that settles with nothing left to wait on reports that it needs the owner, and
   only a closed loop reports done. Each lane shows as a child row while it runs and is cleared when
-  it ends.
+  it ends. The installed launcher exports `PI_PROGRAM_STATUS=0`, so none of this is sent from a
+  `loop-pi` session and Orca raises no notices for it; run pi with `PI_PROGRAM_STATUS=1` to turn it on.
 - `extensions/lane-worktrees` retains lane worktrees when `loop-pi-proto` is present, tracks
   `scratch_register(path, kind, keep?, disposable?)` entries for `/loop-closeout` teardown when
   `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.

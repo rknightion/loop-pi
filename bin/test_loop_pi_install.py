@@ -1727,6 +1727,9 @@ class InstallerTests(unittest.TestCase):
             and "PI_SUBAGENT_WAIT_TOOL_ENABLED=false" in complete
         )
         self.assertIn("--provider openai --model gpt-6.2-sol --thinking high", complete)
+        # pi reports its state to the terminal over OSC 7501, which Orca turns into notices. The launcher
+        # switches that off outright, so an inherited PI_PROGRAM_STATUS=1 cannot turn it back on.
+        self.assertIn("export PI_PROGRAM_STATUS=0\n", complete)
         # Some OpenAI-compatible proxies never acknowledge a request whose tool list changed mid-conversation.
         self.assertIn("--exclude-tools subagents_enable,bg_wait,contact_supervisor ", complete)
 
