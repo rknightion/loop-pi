@@ -658,6 +658,9 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
         f"export PI_SUBAGENTS_TEMP_ROOT='{home}/tmp'",
         "export PI_SKIP_VERSION_CHECK=1",
         "export PI_SUBAGENT_WAIT_TOOL_ENABLED=false",
+        # No OSC 7501 program status to the terminal: Orca raises a notice for every report, and a loop
+        # root reports on every wake. 0 also skips pi's support query and overrides an inherited 1.
+        "export PI_PROGRAM_STATUS=0",
         'case "${1-}" in',
         f"  --version|-v) exec '{node}' '{pi}' --version ;;",
         "esac",

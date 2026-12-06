@@ -1731,7 +1731,11 @@ pi joins every extension status on one footer line and cuts it at the terminal w
   warnings, another row's error text, or a forged row with another state do not count. A run the package could not project, for
   example when it could not resolve a lane's nested route, is still added. A nested run is still not a top-level row of the
   root's listing.
-- **Program status (OSC 7501).** pi 1.8.0's interactive mode reports its own state to a terminal that
+- **Program status (OSC 7501).** The installed launcher exports `PI_PROGRAM_STATUS=0` (`bin/loop-pi-install`
+  `launcher_preamble`), which pi-tui reads as "never query for support, never report": a `loop-pi` session
+  sends no program status at all, including the lane child records, and Orca raises no notice. What follows
+  applies only when a session runs with `PI_PROGRAM_STATUS=1` (the extension tests do).
+  pi 1.8.0's interactive mode reports its own state to a terminal that
   supports the Program Status Protocol (Orca among them): `working` during a run, then `done`,
   `error` or `idle` (after an abort) at `agent_settled`, and `blocked` while a dialog waits. A loop
   root settles every time it goes back to waiting, so the terminal would show a finished task, and
