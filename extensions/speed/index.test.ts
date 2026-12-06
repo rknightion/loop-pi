@@ -1,0 +1,149 @@
+// The speed extension against a fake ExtensionAPI: the launch question, /speed, the root's own
+// requests and the run file the lanes read.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
+import { readSpeed, writeSpeed } from "./tier.ts";
+
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+const cleanups: (() => void)[] = [];
+afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
+
+function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; answers?: (string | undefined)[]; child?: boolean } = {}) {
+  const runDir = opts.runDir === null ? undefined : (opts.runDir ?? mkdtempSync(join(tmpdir(), "speed-run-")));
+  const saved = process.env.PI_SUBAGENT_CHILD;
+  if (opts.child) process.env.PI_SUBAGENT_CHILD = "1"; else delete process.env.PI_SUBAGENT_CHILD;
+  cleanups.push(() => {
+    if (saved === undefined) delete process.env.PI_SUBAGENT_CHILD; else process.env.PI_SUBAGENT_CHILD = saved;
+    if (runDir && opts.runDir === undefined) rmSync(runDir, { recursive: true, force: true });
+  });
+  const handlers = new Map<string, (event: any, ctx: any) => unknown>();
+  const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+  const entries: unknown[] = [];
+  const statuses: (string | undefined)[] = [];
+  const notes: string[] = [];
+  const asked: { title: string; timeout?: number }[] = [];
+  const answers = [...(opts.answers ?? [])];
+  const listeners = new Map<string, (data: any) => void>();
+  // What loop-status would show after each change: the query's reply, as the old status text.
+  const shown = (): string | undefined => {
+    let text: string | undefined;
+    listeners.get(QUERY_CHANNEL)?.({ reply: (r: { root: string; lanes: string } | null) => { text = r ? `speed root ${r.root} · lanes ${r.lanes}` : undefined; } });
+    return text;
+  };
+  speedExtension({
+    on: (name: string, h: any) => handlers.set(name, h),
+    events: {
+      on: (name: string, l: (data: any) => void) => listeners.set(name, l),
+      emit: (name: string) => { if (name === CHANGED_CHANNEL) statuses.push(shown()); },
+    },
+    registerCommand: (name: string, c: any) => commands.set(name, c),
+    appendEntry: (type: string, data: unknown) => entries.push({ type, data }),
+  } as never, { runDir: () => runDir });
+  const ctx = {
+    mode: opts.mode ?? "tui",
+    hasUI: opts.hasUI ?? true,
+    ui: {
+      notify: (text: string) => notes.push(text),
+      select: async (title: string, options: string[], o?: { timeout?: number }) => {
+        asked.push({ title, timeout: o?.timeout });
+        const want = answers.shift();
+        return want === undefined ? undefined : options.find((x) => x.toLowerCase().startsWith(want));
+      },
+    },
+  };
+  const request = () => handlers.get("before_provider_request")?.({ payload: { model: "m", input: [] } }, ctx);
+  return { runDir, handlers, commands, entries, statuses, notes, asked, ctx, request,
+    start: async (reason = "startup") => { assert.equal(handlers.get("session_start")?.({ reason }, ctx), undefined, "never holds up startup"); await flush(); },
+    run: async (args: string) => { await commands.get("speed")!.handler(args, ctx); } };
+}
+
+test("a terminal launch asks for the root, then the lanes, and the root's requests and the run file follow", async () => {
+  const h = load({ answers: ["fast", "ultrafast"] });
+  assert.equal(h.request(), undefined, "standard before anything is chosen");
+  await h.start();
+  assert.deepEqual(h.asked.map((a) => [a.title.split(" (")[0], a.timeout]), [["Speed for the root", ASK_TIMEOUT_MS], ["Speed for the lanes", ASK_TIMEOUT_MS]]);
+  assert.deepEqual(h.request(), { model: "m", input: [], service_tier: "priority" });
+  assert.deepEqual(readSpeed(h.runDir), { root: "fast", lanes: "ultrafast" });
+  assert.equal(h.statuses.at(-1), "speed root fast · lanes ultra");
+  assert.deepEqual(h.entries.at(-1), { type: ENTRY_TYPE, data: { root: "fast", lanes: "ultrafast" } });
+});
+
+test("a question left unanswered, or dismissed, is Standard", async () => {
+  const h = load({ answers: [undefined, undefined] });
+  await h.start();
+  assert.equal(h.request(), undefined);
+  assert.deepEqual(readSpeed(h.runDir), { root: "standard", lanes: "standard" });
+});
+
+test("no question outside the terminal UI, without a run dir, on a resume, or when the run already chose", async () => {
+  for (const opts of [{ mode: "rpc" }, { hasUI: false }, { runDir: null }]) {
+    const h = load({ ...opts, answers: ["fast", "fast"] });
+    await h.start();
+    assert.equal(h.asked.length, 0, JSON.stringify(opts));
+    assert.equal(h.request(), undefined);
+  }
+  const resumed = load({ answers: ["fast", "fast"] });
+  await resumed.start("resume");
+  assert.equal(resumed.asked.length, 0);
+  const dir = mkdtempSync(join(tmpdir(), "speed-run-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  writeSpeed(dir, { root: "ultrafast", lanes: "standard" });
+  const chosen = load({ runDir: dir, answers: ["fast", "fast"] });
+  await chosen.start();
+  assert.equal(chosen.asked.length, 0);
+  assert.deepEqual(chosen.request(), { model: "m", input: [], service_tier: "ultrafast" }, "a restarted root keeps the run's speed");
+});
+
+test("/speed changes the root or the lanes from the next request, and both at once", async () => {
+  const h = load({ mode: "rpc" });
+  await h.start();
+  await h.run("lanes fast");
+  assert.deepEqual(readSpeed(h.runDir), { root: "standard", lanes: "fast" });
+  assert.equal(h.request(), undefined, "the root is unchanged");
+  await h.run("root ultrafast");
+  assert.deepEqual(h.request(), { model: "m", input: [], service_tier: "ultrafast" });
+  assert.deepEqual(readSpeed(h.runDir), { root: "ultrafast", lanes: "fast" });
+  await h.run("both normal");
+  assert.equal(h.request(), undefined);
+  assert.deepEqual(readSpeed(h.runDir), { root: "standard", lanes: "standard" });
+  assert.match(h.notes.at(-1)!, /^speed root std · lanes std, from the next request$/);
+});
+
+test("/speed with no arguments asks for both and keeps what is dismissed", async () => {
+  const h = load({ mode: "rpc" });
+  await h.start();
+  await h.run("both fast");
+  h.asked.length = 0;
+  const answers = ["ultrafast", undefined];
+  (h.ctx.ui as any).select = async (title: string, options: string[]) => { h.asked.push({ title }); const w = answers.shift(); return w && options.find((x) => x.toLowerCase().startsWith(w)); };
+  await h.run("");
+  assert.equal(h.asked.length, 2);
+  assert.deepEqual(readSpeed(h.runDir), { root: "ultrafast", lanes: "fast" });
+});
+
+test("a malformed /speed changes nothing and says how to use it", async () => {
+  const h = load({ mode: "rpc" });
+  await h.start();
+  for (const bad of ["lanes", "lanes warp", "everyone fast", "root fast now"]) await h.run(bad);
+  assert.deepEqual(readSpeed(h.runDir), undefined, "nothing was written");
+  assert.equal(h.notes.length, 4);
+  assert.ok(h.notes.every((n) => n.startsWith("usage: /speed")));
+});
+
+test("without a run dir /speed still sets the root and says the lanes stay standard", async () => {
+  const h = load({ runDir: null, mode: "rpc" });
+  await h.start();
+  await h.run("both fast");
+  assert.deepEqual(h.request(), { model: "m", input: [], service_tier: "priority" });
+  assert.match(h.notes.at(-1)!, /lanes stay standard/);
+});
+
+test("a lane process registers nothing", () => {
+  const h = load({ child: true });
+  assert.equal(h.handlers.size, 0);
+  assert.equal(h.commands.size, 0);
+});

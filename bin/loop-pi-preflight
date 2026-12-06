@@ -22,6 +22,70 @@ skipped.
 Stdlib only. Exit 0 on a clean repository; exit 1 with every failing reason listed on
 stderr otherwise.
 """
+
+# python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 15):
+    import os
+    import subprocess
+
+    def _on_path(name):
+        # Absolute PATH entries only: "." or an empty entry would run a file from the caller's directory.
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            path = os.path.join(directory, name)
+            if os.path.isabs(directory) and os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        return None
+
+    def _uv_python(uv, args, capture):
+        # uv only resolves an interpreter, from "/" with --directory, its environment and config cleared, so a
+        # project, .venv, VIRTUAL_ENV, UV_WORKING_DIR or uv.toml in the caller's directory is never consulted.
+        try:
+            done = subprocess.run(
+                [uv, "--directory", "/", "python", *args],
+                check=False,
+                cwd="/",
+                env=dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if capture else None,
+                text=True,
+            )
+        except OSError:
+            return None
+        found = done.stdout.strip() if capture and done.returncode == 0 else ""
+        if (
+            os.path.isabs(found)
+            and os.path.isfile(found)
+            and os.access(found, os.X_OK)
+            and ".venv" not in found.split(os.sep)
+            and ".venv" not in os.path.realpath(found).split(os.sep)
+        ):
+            return found
+        return None
+
+    _python = _on_path("python3.15")
+    for _path in ("/opt/homebrew/bin/python3.15", "/home/linuxbrew/.linuxbrew/bin/python3.15"):
+        if not _python and os.path.isfile(_path) and os.access(_path, os.X_OK):
+            _python = _path
+    _uv = _on_path("uv")
+    if not _python and _uv:
+        _find = ["find", "--no-project", "--no-config", "--no-python-downloads", "3.15"]
+        _python = _uv_python(_uv, _find, True)
+        if not _python:
+            _uv_python(_uv, ["install", "--no-config", "3.15"], False)
+            _python = _uv_python(_uv, _find, True)
+    if not _python:
+        sys.exit(
+            os.path.basename(sys.argv[0])
+            + " needs Python 3.15 or later and found "
+            + sys.version.split()[0]
+            + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again."
+        )
+    os.execv(_python, [_python] + sys.argv)
+# python-floor: end
+
 import argparse
 import json
 import os
@@ -66,7 +130,9 @@ def parse_frontmatter_name(path: str) -> str | None:
     if not match:
         return None
     name = match.group(1).strip()
-    if (name.startswith('"') and name.endswith('"')) or (name.startswith("'") and name.endswith("'")):
+    if (name.startswith('"') and name.endswith('"')) or (
+        name.startswith("'") and name.endswith("'")
+    ):
         name = name[1:-1]
     return name or None
 
@@ -74,6 +140,7 @@ def parse_frontmatter_name(path: str) -> str | None:
 def run_git(repo: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-C", repo, *args],
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -87,7 +154,7 @@ def is_git_checkout(repo: str) -> bool:
     ".git"))` so a worktree target is accepted."""
     try:
         result = run_git(repo, "rev-parse", "--git-dir")
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return False
     return result.returncode == 0
 
@@ -102,11 +169,18 @@ def check_no_pi_project_files(repo: str, failures: list[str]) -> None:
     ]
     for path, label in checks:
         if os.path.isfile(path):
-            failures.append(f"{repo} carries {label}, which would load into every child regardless of trust.")
+            failures.append(
+                f"{repo} carries {label}, which would load into every child regardless of trust."
+            )
 
-    for subdir, label in ((os.path.join(pi_dir, "extensions"), ".pi/extensions/"), (os.path.join(pi_dir, "agents"), ".pi/agents/")):
+    for subdir, label in (
+        (os.path.join(pi_dir, "extensions"), ".pi/extensions/"),
+        (os.path.join(pi_dir, "agents"), ".pi/agents/"),
+    ):
         if os.path.isdir(subdir) and any(os.scandir(subdir)):
-            failures.append(f"{repo} carries files under {label}, which would load into every child regardless of trust.")
+            failures.append(
+                f"{repo} carries files under {label}, which would load into every child regardless of trust."
+            )
 
     agents_dir = os.path.join(repo, ".agents")
     if os.path.isdir(agents_dir):
@@ -136,7 +210,9 @@ def check_pi_gitignored(repo: str, failures: list[str]) -> None:
         )
         return
     if result.returncode == 1:
-        failures.append(f"{repo} does not gitignore .pi/; pi-subagents writes .pi/subagents/ into the checkout.")
+        failures.append(
+            f"{repo} does not gitignore .pi/; pi-subagents writes .pi/subagents/ into the checkout."
+        )
 
 
 def check_clean_checkout(repo: str, failures: list[str]) -> None:
@@ -147,7 +223,9 @@ def check_clean_checkout(repo: str, failures: list[str]) -> None:
         failures.append(f"could not check git status in {repo}: {exc}")
         return
     if result.returncode != 0:
-        failures.append(f"`git status --porcelain` in {repo} exited {result.returncode}: {result.stderr.strip()}")
+        failures.append(
+            f"`git status --porcelain` in {repo} exited {result.returncode}: {result.stderr.strip()}"
+        )
         return
     if result.stdout.strip():
         dirty_lines = [line for line in result.stdout.splitlines() if line.strip()]
@@ -167,7 +245,9 @@ def check_c3_agent_set(failures: list[str]) -> None:
         return
     agents_glob_dir = os.path.join(os.path.expanduser(agent_dir_env), "agents")
     if not os.path.isdir(agents_glob_dir):
-        failures.append(f"{agents_glob_dir} does not exist; no agents are defined for this loop-pi home.")
+        failures.append(
+            f"{agents_glob_dir} does not exist; no agents are defined for this loop-pi home."
+        )
         return
 
     found_names: set[str] = set()
@@ -185,14 +265,18 @@ def check_c3_agent_set(failures: list[str]) -> None:
         found_names.add(name)
 
     if unparseable:
-        failures.append(f"could not read a `name:` frontmatter field from: {', '.join(unparseable)}")
+        failures.append(
+            f"could not read a `name:` frontmatter field from: {', '.join(unparseable)}"
+        )
 
     extra = sorted(found_names - C3_AGENTS)
     missing = sorted(C3_AGENTS - found_names)
     if extra:
         failures.append(f"agent name(s) outside the C3 set are defined: {', '.join(extra)}")
     if missing:
-        failures.append(f"C3 agent name(s) are missing from {agents_glob_dir}: {', '.join(missing)}")
+        failures.append(
+            f"C3 agent name(s) are missing from {agents_glob_dir}: {', '.join(missing)}"
+        )
 
 
 def enabled_model_ids(agent_dir: str) -> list[tuple[str, str]]:
@@ -202,7 +286,7 @@ def enabled_model_ids(agent_dir: str) -> list[tuple[str, str]]:
     try:
         with open(os.path.join(agent_dir, "settings.json"), "r", encoding="utf-8") as fh:
             settings = json.load(fh)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return []
     entries = settings.get("enabledModels") if isinstance(settings, dict) else None
     if not isinstance(entries, list):
@@ -230,13 +314,16 @@ def pi_env(agent_dir: str, offline: bool) -> dict[str, str]:
     return env
 
 
-def list_pi_models(node: str, pi_cli: str, agent_dir: str) -> tuple[set[tuple[str, str]] | None, str]:
+def list_pi_models(
+    node: str, pi_cli: str, agent_dir: str
+) -> tuple[set[tuple[str, str]] | None, str]:
     """Run `--list-models` offline. Returns the resolvable `(provider, id)` pairs, or None and a
     reason when the listing could not be taken. The table is on stdout with a `provider model ...`
     header; warnings go to stderr."""
     try:
         result = subprocess.run(
             [node, pi_cli, "--list-models"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=LIST_TIMEOUT_SECONDS,
@@ -256,6 +343,7 @@ def refresh_pi_models(node: str, pi_cli: str, agent_dir: str) -> str:
     try:
         result = subprocess.run(
             [node, pi_cli, "update", "--models"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=REFRESH_TIMEOUT_SECONDS,
@@ -265,7 +353,9 @@ def refresh_pi_models(node: str, pi_cli: str, agent_dir: str) -> str:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return str(exc)
     if result.returncode != 0:
-        return f"exited {result.returncode}: {(result.stderr.strip() or result.stdout.strip())[-300:]}"
+        return (
+            f"exited {result.returncode}: {(result.stderr.strip() or result.stdout.strip())[-300:]}"
+        )
     return ""
 
 
@@ -308,7 +398,9 @@ def check_enabled_models(node: str | None, pi_cli: str | None, failures: list[st
     refresh_error = refresh_pi_models(node, pi_cli, agent_dir)
     available, reason = list_pi_models(node, pi_cli, agent_dir)
     if available is None:
-        failures.append(f"cannot verify enabledModels after refreshing the model catalogue: {reason}")
+        failures.append(
+            f"cannot verify enabledModels after refreshing the model catalogue: {reason}"
+        )
         return
     missing = [pair for pair in wanted if pair not in available]
     if not missing:
@@ -331,7 +423,9 @@ def preflight(repo: str, node: str | None = None, pi_cli: str | None = None) -> 
     if not os.path.isdir(repo):
         return [f"{repo} is not a directory."]
     if not is_git_checkout(repo):
-        failures.append(f"{repo} is not a git checkout (no .git directory); worktree isolation requires one.")
+        failures.append(
+            f"{repo} is not a git checkout (no .git directory); worktree isolation requires one."
+        )
     else:
         check_pi_gitignored(repo, failures)
         check_clean_checkout(repo, failures)
@@ -343,14 +437,21 @@ def preflight(repo: str, node: str | None = None, pi_cli: str | None = None) -> 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("repo", help="Path to the target repository the root is about to spawn children into.")
-    parser.add_argument("--node", help="Node binary that runs pi; passed by the generated launcher.")
+    parser.add_argument(
+        "repo", help="Path to the target repository the root is about to spawn children into."
+    )
+    parser.add_argument(
+        "--node", help="Node binary that runs pi; passed by the generated launcher."
+    )
     parser.add_argument("--pi-cli", help="pi's CLI entry point; passed by the generated launcher.")
     args = parser.parse_args()
 
     failures = preflight(args.repo, args.node, args.pi_cli)
     if failures:
-        print(f"loop-pi-preflight: refusing to proceed for {os.path.abspath(args.repo)}:", file=sys.stderr)
+        print(
+            f"loop-pi-preflight: refusing to proceed for {os.path.abspath(args.repo)}:",
+            file=sys.stderr,
+        )
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1

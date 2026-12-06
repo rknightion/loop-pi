@@ -217,15 +217,20 @@ test("lane tool_call: absent guard scripts that are not required do not block", 
   }
 });
 
-test("lane.ts does not register subagent/watch_start/bg_wait root-only rules", async () => {
+test("lane guard refuses dispatch and resume but leaves unrelated root-only tools to the tool roster", async () => {
   const { api, handlers } = fakeApi();
   laneExtension(api as any);
   const handler = toolCallHandler(handlers);
-  // subagent, watch_start and bg_wait are not among the toolName branches
-  // lane.ts checks; the handler must return undefined (allow-through) rather
-  // than a root-only verdict, since those tools are not part of a lane's
-  // resolved tool set in the first place (SEAMS.md "Names and paths").
-  for (const toolName of ["subagent", "watch_start", "bg_wait"]) {
+  for (const input of [
+    { agent: "scout", task: "synthetic", async: true },
+    { action: "resume", id: "example" },
+    { options: { action: "resume", id: "example" } },
+  ]) {
+    const result = await handler({ type: "tool_call", toolCallId: "1", toolName: "subagent", input }, fakeCtx(agentDir));
+    assert.equal(result?.block, true);
+    assert.match(result.reason, /only the root may launch or resume lanes/);
+  }
+  for (const toolName of ["watch_start", "bg_wait"]) {
     const result = await handler({ type: "tool_call", toolCallId: "1", toolName, input: {} }, fakeCtx(agentDir));
     assert.equal(result, undefined, `lane.ts must not special-case ${toolName}`);
   }

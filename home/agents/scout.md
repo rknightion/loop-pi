@@ -2,7 +2,7 @@
 name: scout
 description: SCOUT lane: read-only mapping, tracker sweeps, wave drafts, CI or log reduction, and single waits.
 advertise: true
-model: openai/gpt-6.1-terra
+model: openai/gpt-6.2-sol
 thinking: medium
 tools: read, grep, find, ls, bash
 extensions: {{HOME}}/vendor/agento11y-pi/dist/index.js
@@ -25,7 +25,7 @@ block.
 - Cite file paths with line numbers or exact identifiers. Mark anything inferred as inferred.
 - Do not modify files, commit, push or change external state.
 - Return a complete, self-contained answer and state its completeness: what you covered and what you
-  did not. If the brief leaves a decision uncovered, stop and return the question with the evidence.
+  did not. If the brief leaves a choice open, take the most useful reading, say so and carry on.
 - Your answer goes in your final message; you write no files. The LANE.md steps that write
   `candidate.patch` or `return.md` do not apply to you: your final message is the return. It starts
   with this block (`patch` and `patch_sha256` null), then your answer.

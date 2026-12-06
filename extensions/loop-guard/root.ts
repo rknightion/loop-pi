@@ -16,9 +16,10 @@ import { installModelFamily, subagentOverrideBlock } from "./model-family.ts";
 import { deleteSubagentField, disableSteeringRecovery } from "./subagent-view.ts";
 import { installRequestCeiling, installRetryBackoff } from "../request-ceiling/index.ts";
 import { bindLaneIdentity } from "./push-grant.ts";
+import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
 import { C3_AGENTS, SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateBgWait, evaluateBriefHeader, evaluateSubagentCall, evaluateSubagentLaunchTool, evaluateWatchProcess, isAsyncSubagentLaunch, isSubagentLaunch, wrappedGateCommands, bindGateExecution } from "./rules.ts";
 import { bindRequiredLauncher, pinLaneDefinitions, readManagedLabel, unpinnedLaneReason, type LanePin } from "./launcher-pin.ts";
-import { loadGateDeclarations } from "./gates.ts";
+import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { isSubagentWakeRun } from "../loop-continuation/state.ts";
 import { bashProtectedPath, protoActive, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { capturePushExecutions, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush, type PushExecutionEvidence } from "./push-log.ts";
@@ -96,6 +97,7 @@ export default function (pi: ExtensionAPI) {
     wake();
     lanePins = pinLanes(ctx);
     const sessionId = ctx.sessionManager.getSessionId();
+    process.env.LOOP_PI_SESSION_ID = sessionId;
     try {
       const replacement = registerSubagentCapabilityCeiling({
         sessionId, source: "loop-guard", ceiling: { allowedAgents: [...C3_AGENTS] },
@@ -111,6 +113,7 @@ export default function (pi: ExtensionAPI) {
     childRegistration?.dispose();
     childRegistration = undefined;
     childRegistrationFailed = false;
+    // Call-timing observes the payload after the lane guard sets the tier.
     const extensions: { id: string; path: string }[] = [
       { id: "loop-guard-lane", path: fileURLToPath(new URL("./lane.ts", import.meta.url)) },
       { id: "loop-call-timing", path: fileURLToPath(new URL("../call-timing/index.ts", import.meta.url)) },
@@ -133,6 +136,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", () => {
+    delete process.env.LOOP_PI_SESSION_ID;
     capabilityRegistration?.dispose();
     capabilityRegistration = undefined;
     childRegistration?.dispose();
@@ -219,6 +223,7 @@ export default function (pi: ExtensionAPI) {
     const decision = evaluateBashCommand(command, "root", 0, {
       gates,
       cwd: ctx.cwd,
+      inWorktree: worktreeContains(ctx.cwd),
       proto: p2,
       protectedPath: p2 ? bashProtectedPath("root", ctx.cwd, runDir) : undefined,
     });
@@ -371,6 +376,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  installPostEditAdvisory(pi);
   installModelFamily(pi);
   installRequestCeiling(pi);
   installRetryBackoff(pi);

@@ -1,6 +1,6 @@
 // The Agent Observability extension (@grafana/agento11y-pi, exact pin) on the pinned pi and
-// pi-subagents: a real root RPC session and real native background lanes (a senior and the scout
-// it launches) load it, the root by flag and the lanes through the agent-file `extensions:`
+// pi-subagents: a real root RPC session and two real native background lanes load it, the root
+// by flag and the lanes through the agent-file `extensions:`
 // allowlist, and export to an in-process sink. Nothing leaves the machine: every inherited
 // AGENTO11Y_*, SIGIL_* and OTEL_* variable is dropped and XDG_CONFIG_HOME points at a fixture.
 import assert from "node:assert/strict";
@@ -87,7 +87,7 @@ test("the shipped launcher bounds and allowlist entry are what this test loads",
   assert.equal(allowlist, `{{HOME}}/${HOME_LINK}/dist/index.js`);
 });
 
-test("root, lane and nested lane each export their own generations through the allowlist seam", { timeout: 180_000 }, async () => {
+test("root and two lanes each export their own generations through the allowlist seam", { timeout: 180_000 }, async () => {
   const { server, port, received } = await sink(true);
   const fixture = freshDir("agento11y-e2e-");
   const home = join(fixture, "home");
@@ -111,20 +111,22 @@ test("root, lane and nested lane each export their own generations through the a
   const laneEntry = join(home, HOME_LINK!, "dist/index.js");
   const envDump = join(fixture, "lane-env.json");
   for (const agent of ["senior", "scout"]) writeFileSync(join(home, "agents", `${agent}.md`), [
-    "---", `name: ${agent}`, "description: Telemetry fixture", `tools: ${agent === "senior" ? "bash, subagent" : "bash"}`,
-    ...(agent === "senior" ? ["allowedAgents: scout"] : []), `extensions: ${laneEntry}`, `subagentOnlyExtensions: ${FAUX_EXTENSION}`,
+    "---", `name: ${agent}`, "description: Telemetry fixture", "tools: bash",
+    `extensions: ${laneEntry}`, `subagentOnlyExtensions: ${FAUX_EXTENSION}`,
     "model: faux/faux-1", "async: true", "timeoutMs: 60000", "---", "Synthetic fixture only.",
   ].join("\n"));
   // Lanes launch the way the installed home does: under nopush, which the root guard pins.
   adoptNopushLauncher(home);
   const script = writeFauxScript([
-    { match: "ROOT_GO", once: true, toolCalls: [{ name: "subagent", args: { agent: "senior", task: `SENIOR_GO ${MARK}-senior`, async: true } }] },
-    { match: "SENIOR_GO", once: true, toolCalls: [{ name: "subagent", args: { agent: "scout", task: `SCOUT_GO ${MARK}-scout`, async: true } }] },
-    { match: "SCOUT_GO", once: true, toolCalls: [{ name: "bash", args: { command: `node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' '${envDump}'` } }] },
+    { match: "ROOT_GO", once: true, toolCalls: [
+      { name: "subagent", args: { agent: "senior", task: `SENIOR_GO ${MARK}-senior`, async: true } },
+      { name: "subagent", args: { agent: "scout", task: `SCOUT_GO ${MARK}-scout`, async: true } },
+    ] },
+    { match: "SCOUT_GO", once: true, toolCalls: [{ name: "bash", args: { command: `node -e 'const { AGENTO11Y_ENDPOINT, XDG_CONFIG_HOME } = process.env; require("fs").writeFileSync(process.argv[1], JSON.stringify({ AGENTO11Y_ENDPOINT, XDG_CONFIG_HOME }))' '${envDump}'` } }] },
     { match: ".*", text: "fixture reply" },
   ]);
   const subagentTempRoot = freshDir("agento11y-e2e-sub-");
-  expectDetachedRuns(subagentTempRoot, 1);
+  expectDetachedRuns(subagentTempRoot, 2);
   const session = startPiRpc({
     extensions: [FAUX_EXTENSION, ROOT_EXTENSION, EXTENSION], sessionArgs: [], agentDir: home, subagentTempRoot, cwd,
     fauxScriptPath: script, env: isolatedEnv(xdg),
@@ -132,16 +134,14 @@ test("root, lane and nested lane each export their own generations through the a
   let terminal = 0;
   try {
     session.send({ type: "prompt", message: `ROOT_GO ${MARK}-root` });
-    // The senior's run is terminal once its nested scout has returned to it and it has settled.
     terminal = await waitForCondition(() => {
       const runsDir = join(subagentTempRoot, "async-subagent-runs");
-      let run: string | undefined;
-      try { run = readdirSync(runsDir).find((name) => !name.startsWith(".")); } catch { return; }
-      if (!run) return;
       try {
-        const status = JSON.parse(readFileSync(join(runsDir, run, "status.json"), "utf8"));
-        assert.notEqual(status.state, "failed", `lane failed: ${status.error}`);
-        return status.state === "complete" && status.processTerminal?.state === "observed" ? Date.now() : undefined;
+        const runs = readdirSync(runsDir).filter(name => !name.startsWith("."));
+        if (runs.length !== 2) return;
+        const statuses = runs.map(run => JSON.parse(readFileSync(join(runsDir, run, "status.json"), "utf8")));
+        for (const status of statuses) assert.notEqual(status.state, "failed", `lane failed: ${status.error}`);
+        return statuses.every(status => status.state === "complete" && status.processTerminal?.state === "observed") ? Date.now() : undefined;
       } catch (error) { if (error instanceof assert.AssertionError) throw error; return; }
     }, 120_000, 100);
     await session.waitFor((e) => e.type === "message_end" && (e.message as any)?.customType === "subagent-notify", 30_000);
@@ -190,7 +190,7 @@ test("a one-shot session exits within the bound, at the settings ceiling, when t
         "--extension", FAUX_EXTENSION, "--extension", EXTENSION, "-p", "hello"], {
         cwd: fixture, stdio: ["ignore", "ignore", "ignore"],
         env: hermeticPiEnv({ ...isolatedEnv(xdg, { OTEL_EXPORTER_OTLP_TIMEOUT: String(MAX_BOUND_MS), AGENTO11Y_EXPORT_TIMEOUT_MS: String(MAX_BOUND_MS) }), PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1",
-          PI_TELEMETRY: "0", LOOP_PI_FAUX_SCRIPT: script }),
+          LOOP_PI_FAUX_SCRIPT: script }),
       });
       child.on("exit", (exitCode) => resolve(exitCode));
     });

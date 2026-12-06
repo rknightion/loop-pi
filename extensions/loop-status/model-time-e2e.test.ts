@@ -13,9 +13,9 @@ const CALL_TIMING = join(import.meta.dirname, "..", "call-timing", "index.ts");
 
 after(cleanupAll);
 
-const isStatus = (e: RpcEvent): boolean => e.type === "extension_ui_request" && e.method === "setStatus" && e.statusKey === "loop-status";
-const text = (e: RpcEvent): string => String(e.statusText);
-const SHARE = /· root model time (\d+)% of [\dhms]+ ·/;
+const isStatus = (e: RpcEvent): boolean => e.type === "extension_ui_request" && e.method === "setWidget" && e.widgetKey === "loop-status" && Array.isArray(e.widgetLines);
+const text = (e: RpcEvent): string => (e.widgetLines as string[]).join("\n");
+const SHARE = /^root  model (\d+)% of [\dhms]+ ·/m;
 
 test("the status line shows the root's model-time share, and a resumed session shows it again", async () => {
   const store = freshDir("loop-model-time-sessions-");
@@ -25,7 +25,7 @@ test("the status line shows the root's model-time share, and a resumed session s
   let agentDir: string;
   try {
     const initial = await first.waitFor(isStatus);
-    assert.doesNotMatch(text(initial), /model time/, "nothing to show before the first request");
+    assert.doesNotMatch(text(initial), /model /, "nothing to show before the first request");
     first.send({ id: "t1", type: "prompt", message: "hello" });
     const shown = await first.waitFor((e) => isStatus(e) && SHARE.test(text(e)), 20_000);
     const share = Number(SHARE.exec(text(shown))![1]);
@@ -37,8 +37,8 @@ test("the status line shows the root's model-time share, and a resumed session s
 
   const second = startPiRpc({ extensions: [FAUX_EXTENSION, CALL_TIMING, STATUS_EXTENSION], fauxScriptPath: script, sessionDir: store, sessionArgs, agentDir });
   try {
-    const resumed = await second.waitFor((e) => isStatus(e) && /root model time \d+% of /.test(text(e)), 20_000);
-    assert.match(text(resumed), /· root model time \d+% of \d+[sm]/);
+    const resumed = await second.waitFor((e) => isStatus(e) && SHARE.test(text(e)), 20_000);
+    assert.match(text(resumed), /^root  model \d+% of \d+[sm]/m);
   } finally {
     await second.close();
   }
@@ -50,8 +50,8 @@ test("without call-timing the share is unknown, never a number", async () => {
   try {
     await pi.waitFor(isStatus);
     pi.send({ id: "t1", type: "prompt", message: "hello" });
-    const shown = await pi.waitFor((e) => isStatus(e) && /root model time \? ·/.test(text(e)), 20_000);
-    assert.match(text(shown), /root model time \? ·/);
+    const shown = await pi.waitFor((e) => isStatus(e) && /^root  model \? ·/m.test(text(e)), 20_000);
+    assert.match(text(shown), /^root  model \? ·/m);
   } finally {
     await pi.close();
   }

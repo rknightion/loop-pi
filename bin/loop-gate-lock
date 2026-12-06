@@ -5,7 +5,71 @@ Only `- gate: <name> | <exact command>` under `## Mutexes` declares a gate.
 Ordinary mutex prose is advisory. Lock identity depends only on the stable name,
 not the repository, worktree, pi home or command. Requires POSIX fcntl.flock.
 """
+
 from __future__ import annotations
+
+# python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 15):
+    import os
+    import subprocess
+
+    def _on_path(name):
+        # Absolute PATH entries only: "." or an empty entry would run a file from the caller's directory.
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            path = os.path.join(directory, name)
+            if os.path.isabs(directory) and os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        return None
+
+    def _uv_python(uv, args, capture):
+        # uv only resolves an interpreter, from "/" with --directory, its environment and config cleared, so a
+        # project, .venv, VIRTUAL_ENV, UV_WORKING_DIR or uv.toml in the caller's directory is never consulted.
+        try:
+            done = subprocess.run(
+                [uv, "--directory", "/", "python", *args],
+                check=False,
+                cwd="/",
+                env=dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if capture else None,
+                text=True,
+            )
+        except OSError:
+            return None
+        found = done.stdout.strip() if capture and done.returncode == 0 else ""
+        if (
+            os.path.isabs(found)
+            and os.path.isfile(found)
+            and os.access(found, os.X_OK)
+            and ".venv" not in found.split(os.sep)
+            and ".venv" not in os.path.realpath(found).split(os.sep)
+        ):
+            return found
+        return None
+
+    _python = _on_path("python3.15")
+    for _path in ("/opt/homebrew/bin/python3.15", "/home/linuxbrew/.linuxbrew/bin/python3.15"):
+        if not _python and os.path.isfile(_path) and os.access(_path, os.X_OK):
+            _python = _path
+    _uv = _on_path("uv")
+    if not _python and _uv:
+        _find = ["find", "--no-project", "--no-config", "--no-python-downloads", "3.15"]
+        _python = _uv_python(_uv, _find, True)
+        if not _python:
+            _uv_python(_uv, ["install", "--no-config", "3.15"], False)
+            _python = _uv_python(_uv, _find, True)
+    if not _python:
+        sys.exit(
+            os.path.basename(sys.argv[0])
+            + " needs Python 3.15 or later and found "
+            + sys.version.split()[0]
+            + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again."
+        )
+    os.execv(_python, [_python] + sys.argv)
+# python-floor: end
 
 import argparse
 import fcntl
@@ -84,8 +148,12 @@ def account_lock_directory() -> Path:
 def validate_directory(fd: int, *, account_owned: bool, private: bool = False) -> None:
     info = os.fstat(fd)
     owners = {os.getuid()} if account_owned else {0, os.getuid()}
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners or
-            info.st_mode & 0o022 or (private and stat.S_IMODE(info.st_mode) != 0o700)):
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid not in owners
+        or info.st_mode & 0o022
+        or (private and stat.S_IMODE(info.st_mode) != 0o700)
+    ):
         raise ValueError("unsafe gate lock directory owner, type or permissions")
 
 
@@ -99,7 +167,9 @@ def open_lock(name: str) -> int:
     try:
         validate_directory(directory_fd, account_owned=False)
         for part in home.parts[1:]:
-            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
+            next_fd = os.open(
+                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd
+            )
             os.close(directory_fd)
             directory_fd = next_fd
             validate_directory(directory_fd, account_owned=False)
@@ -109,18 +179,28 @@ def open_lock(name: str) -> int:
                 os.mkdir(part, mode=0o700, dir_fd=directory_fd)
             except FileExistsError:
                 pass
-            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
+            next_fd = os.open(
+                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd
+            )
             os.close(directory_fd)
             directory_fd = next_fd
             validate_directory(directory_fd, account_owned=True, private=part == "gate-locks")
         filename = hashlib.sha256(name.encode()).hexdigest() + ".lock"
         # Never unlink: every waiter must flock this inode. FIFO/device/hardlink
         # substitution fails before flock, without blocking on a forged FIFO.
-        fd = os.open(filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     0o600, dir_fd=directory_fd)
+        fd = os.open(
+            filename,
+            os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=directory_fd,
+        )
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
-                stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1
+        ):
             os.close(fd)
             raise ValueError("unsafe gate lock file owner, type, permissions or links")
         return fd
@@ -135,8 +215,12 @@ class GateTiming:
         self.writer = None
         if not enabled:
             return
-        self.identity = {"type": "loop_gate_timing", "v": 1, "invocation_uid": str(uuid.uuid4()),
-                         "lock_id": hashlib.sha256(name.encode()).hexdigest()}
+        self.identity = {
+            "type": "loop_gate_timing",
+            "v": 1,
+            "invocation_uid": str(uuid.uuid4()),
+            "lock_id": hashlib.sha256(name.encode()).hexdigest(),
+        }
         self.records = queue.Queue(maxsize=3)
         self.writer = threading.Thread(target=self._write_records, daemon=True)
         try:
@@ -159,8 +243,12 @@ class GateTiming:
     def emit(self, event: str, **measurements: int) -> None:
         if self.writer is None:
             return
-        record = {**self.identity, "event": event, "observed_at_ms": time.time_ns() // 1_000_000,
-                  **measurements}
+        record = {
+            **self.identity,
+            "event": event,
+            "observed_at_ms": time.time_ns() // 1_000_000,
+            **measurements,
+        }
         data = (json.dumps(record, separators=(",", ":")) + "\n").encode()
         try:
             self.records.put_nowait((data, event == "finished"))
@@ -188,7 +276,13 @@ def run_locked(name: str, command: str, cwd: Path) -> int:
         wait_ms = (time.monotonic_ns() - wait_started) // 1_000_000
         env = dict(os.environ)
         for key in list(env):
-            if key.startswith("GIT_") or key in ("LOOP_PI_RUN_DIR", "LOOP_PI_REPO", "LOOP_PI_GATE_LOCK_DIR", "BASH_ENV", "ENV"):
+            if key.startswith("GIT_") or key in (
+                "LOOP_PI_RUN_DIR",
+                "LOOP_PI_REPO",
+                "LOOP_PI_GATE_LOCK_DIR",
+                "BASH_ENV",
+                "ENV",
+            ):
                 env.pop(key, None)
         env["PWD"] = str(cwd)
         child = None
@@ -209,8 +303,13 @@ def run_locked(name: str, command: str, cwd: Path) -> int:
             # Share the flock fd with the child. Even SIGKILL of this supervisor
             # cannot release the lock while the declared command is still alive.
             execution_started = time.monotonic_ns()
-            child = subprocess.Popen(["/bin/bash", "-c", command], cwd=cwd, env=env,
-                                     start_new_session=True, pass_fds=(lock.fileno(),))
+            child = subprocess.Popen(
+                ["/bin/bash", "-c", command],
+                cwd=cwd,
+                env=env,
+                start_new_session=True,
+                pass_fds=(lock.fileno(),),
+            )
             for sig in pending:
                 try:
                     os.killpg(child.pid, sig)
@@ -223,9 +322,13 @@ def run_locked(name: str, command: str, cwd: Path) -> int:
                 signal.signal(sig, handler)
     # Release the flock before reporting completion; telemetry cannot extend its
     # hold after the declared child has finished.
-    timing.emit("finished", wait_ms=wait_ms,
-                execution_ms=(finished - execution_started) // 1_000_000,
-                elapsed_ms=(finished - wait_started) // 1_000_000, returncode=result)
+    timing.emit(
+        "finished",
+        wait_ms=wait_ms,
+        execution_ms=(finished - execution_started) // 1_000_000,
+        elapsed_ms=(finished - wait_started) // 1_000_000,
+        returncode=result,
+    )
     timing.drain()
     return result
 

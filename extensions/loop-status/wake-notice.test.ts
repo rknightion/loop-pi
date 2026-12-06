@@ -52,7 +52,7 @@ async function load(opts: Options) {
   const ctx = {
     hasUI: true,
     cwd: "/nonexistent",
-    ui: { setStatus: (_key: string, text: string | undefined) => statuses.push(text) },
+    ui: { setWidget: (_key: string, lines: string[] | undefined) => statuses.push(lines?.join("\n")) },
     sessionManager: {
       getSessionFile: () => "/nonexistent/session.jsonl",
       getSessionId: () => "session",
@@ -71,7 +71,11 @@ async function load(opts: Options) {
   };
   fire("session_start", { type: "session_start" });
   await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
-  return { fire, statuses, restore: () => { Date.now = realNow; } };
+  const emit = async (name: string) => {
+    for (const listener of listeners.get(name) ?? []) listener({});
+    await new Promise((resolve) => queueMicrotask(() => resolve(undefined)));
+  };
+  return { fire, emit, statuses, restore: () => { Date.now = realNow; } };
 }
 
 const customWake = (customType: string) => ({ type: "before_agent_start", messageType: "custom", message: { customType, content: "x" } });
@@ -85,7 +89,7 @@ test("the status line shows the share of wall time since the launch, and a reloa
   const first = await load({ entries, launchAgo: 190, sessionAgo: 300 });
   const reloaded = await load({ entries: JSON.parse(JSON.stringify(entries)), launchAgo: 190, sessionAgo: 300 });
   try {
-    for (const run of [first, reloaded]) assert.match(run.statuses.at(-1) ?? "", /· root model time 63% of 3h10m · nudge 0\/3 ·/);
+    for (const run of [first, reloaded]) assert.match(run.statuses.at(-1) ?? "", /^root  model 63% of 3h10m · nudge 0\/3 ·/m);
   } finally {
     first.restore();
     reloaded.restore();
@@ -95,7 +99,19 @@ test("the status line shows the share of wall time since the launch, and a reloa
 test("with no launch the wall time runs from the session start", async () => {
   const run = await load({ entries: [request(60, 30)], sessionAgo: 120 });
   try {
-    assert.match(run.statuses.at(-1) ?? "", /· root model time 25% of 2h00m · /);
+    assert.match(run.statuses.at(-1) ?? "", /^root  model 25% of 2h00m · /m);
+  } finally {
+    run.restore();
+  }
+});
+
+test("a resume scheduled after the run settled rebuilds the line", async () => {
+  const entries = [request(60, 30)];
+  const run = await load({ entries, sessionAgo: 120 });
+  try {
+    entries.push(request(30, 0));
+    await run.emit("loop-continuation:resume-changed");
+    assert.match(run.statuses.at(-1) ?? "", /^root  model 50% of 2h00m · /m);
   } finally {
     run.restore();
   }
@@ -104,7 +120,7 @@ test("with no launch the wall time runs from the session start", async () => {
 test("unreadable session state shows an unknown share and adds no notice", async () => {
   const run = await load({ entries: () => { throw new Error("stale session"); }, launchAgo: 190 });
   try {
-    assert.match(run.statuses.at(-1) ?? "", /· root model time \? · /);
+    assert.match(run.statuses.at(-1) ?? "", /^root  model \? · /m);
     assert.equal(run.fire("before_agent_start", customWake("loop-wake")), undefined);
   } finally {
     run.restore();

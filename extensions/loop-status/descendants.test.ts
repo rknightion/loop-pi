@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { asyncRunsDir, findNestedRun, formatNestedRun, formatNestedRuns, listNestedRuns, sessionScope } from "./descendants.ts";
+import { asyncRunsDir, findNestedRun, formatNestedRun, formatNestedRuns, listNestedRuns, listOwnRuns, sessionScope } from "./descendants.ts";
 import loopStatus from "./index.ts";
 
 const dirs: string[] = [];
@@ -47,6 +47,26 @@ function fixture(): Fixture {
   write(OTHER, { state: "running", mode: "single", sessionId: join(tempRoot, "sessions", "--repo--", "another-session.jsonl"), steps: [{ agent: "worker" }] });
   return { tempRoot: join(tempRoot, "tmp"), runs, rootFile, laneFile, childFile };
 }
+
+test("this session's own live runs are read from disk with their agent, and nothing else is", () => {
+  const f = fixture();
+  assert.deepEqual(listOwnRuns(f.runs, f.rootFile), [{ id: LANE, agent: "senior", startedAt: 1000 }]);
+  writeFileSync(join(f.runs, LANE, "status.json"), JSON.stringify({ runId: LANE, state: "complete", sessionId: f.rootFile }));
+  assert.deepEqual(listOwnRuns(f.runs, f.rootFile), [], "a finished run is not live");
+  assert.deepEqual(listOwnRuns(null, f.rootFile), []);
+  assert.deepEqual(listOwnRuns(f.runs, null), []);
+});
+
+test("a status.json rewritten to the same size is read again, and a run that left the index is forgotten", () => {
+  const f = fixture();
+  assert.deepEqual(listNestedRuns(f.runs, f.rootFile).map((run) => run.state), ["running"]);
+  assert.deepEqual(listNestedRuns(f.runs, f.rootFile).map((run) => run.state), ["running"], "second read of unchanged files");
+  const file = join(f.runs, CHILD, "status.json");
+  const body = JSON.stringify({ runId: CHILD, state: "running", mode: "single", sessionId: f.laneFile, steps: [{ agent: "worker" }], startedAt: 3000, lastUpdate: 4000 });
+  assert.equal(body.length, JSON.stringify({ runId: CHILD, state: "stopped", mode: "single", sessionId: f.laneFile, steps: [{ agent: "worker" }], startedAt: 3000, lastUpdate: 4000 }).length);
+  writeFileSync(file, body.replace('"running"', '"stopped"'));
+  assert.deepEqual(listNestedRuns(f.runs, f.rootFile), [], "the rewrite is seen even though the size is unchanged");
+});
 
 test("a run launched by a lane is listed with its parent lane, and another session's run is not", () => {
   const f = fixture();
@@ -129,6 +149,36 @@ test("the root's subagent status listing gains the nested runs", () => {
     assert.ok(text.startsWith(`Active async runs: 1\n\n- ${LANE} senior`));
     assert.match(text, new RegExp(`Nested runs below this session's lanes, not in the list above: 1`));
     assert.match(text, new RegExp(`- ${CHILD} worker \\(single, running\\) parent ${LANE}`));
+  } finally {
+    if (previous === undefined) delete process.env.PI_SUBAGENTS_TEMP_ROOT;
+    else process.env.PI_SUBAGENTS_TEMP_ROOT = previous;
+  }
+});
+
+test("a nested run the native listing already shows under its lane is not listed again", () => {
+  const f = fixture();
+  const previous = process.env.PI_SUBAGENTS_TEMP_ROOT;
+  try {
+    // pi-subagents 0.90.0 projects a lane's nested children under the lane as "↳ <label> [<id>] <state>".
+    const native = `Active async runs: 1\n\n- ${LANE} senior\n  ↳ worker [${CHILD}] running`;
+    assert.equal(startRoot(f)({ action: "status" }, native), undefined, "nothing to add: the native listing has the child");
+    // A child the native listing could not project (for example a failed nested reconciliation) is still added.
+    const result = startRoot(f)({ action: "status" }, `Active async runs: 1\n\n- ${LANE} senior`);
+    assert.match(result.content[0].text, new RegExp(`- ${CHILD} worker \\(single, running\\) parent ${LANE}`));
+    // An id in other native text (a lane's own progress line, a warning) is not a nested row.
+    const mentioned = `Active async runs: 1\n\n- ${LANE} senior\n  progress: worker [${CHILD}] running\n  Warning: Nested status unavailable`;
+    const kept = startRoot(f)({ action: "status" }, mentioned);
+    assert.match(kept.content[0].text, new RegExp(`- ${CHILD} worker \\(single, running\\) parent ${LANE}`));
+    // Another row's error text that names this run is not this run's row, and neither is a forged
+    // row in a multi-line error whose state does not match the run's own.
+    const other = "55555555-aaaa-4bbb-8ccc-000000000005";
+    for (const text of [
+      `Active async runs: 1\n\n- ${LANE} senior\n  ↳ worker [${other}] failed | error: retry of [${CHILD}] running`,
+      `Active async runs: 1\n\n- ${LANE} senior\n  Error: boom\n  ↳ worker [${CHILD}] complete`,
+    ]) {
+      const added = startRoot(f)({ action: "status" }, text);
+      assert.match(added.content[0].text, new RegExp(`- ${CHILD} worker \\(single, running\\) parent ${LANE}`), text);
+    }
   } finally {
     if (previous === undefined) delete process.env.PI_SUBAGENTS_TEMP_ROOT;
     else process.env.PI_SUBAGENTS_TEMP_ROOT = previous;

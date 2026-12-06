@@ -4,15 +4,15 @@
   "forceTopLevelAsync": true,
   "autoResume": false,
   "defaultSubagentContext": "fresh",
-  "maxSubagentDepth": 2,
-  "maxActiveAsyncRunsPerSession": 19,
+  "maxSubagentDepth": 1,
+  "maxActiveAsyncRunsPerSession": 50,
   "checkpointBeforeDeadlineMs": 600000,
   "toolDescriptionMode": "custom",
   "toolActivation": "eager",
   "disabledFeatures": [
     "agent-management", "watchdog", "panes", "missions", "lane-management", "spawn-budget-grants",
     "preflight", "gates", "usage-budgets", "tool-budgets", "control-overrides",
-    "external-machines"
+    "external-machines", "session-sharing"
   ],
   "control": { "activeNoticeAfterMs": 3600000, "failedToolAttemptsBeforeAttention": 1000000 },
   "scheduledRuns": { "enabled": false },
@@ -20,6 +20,7 @@
   "intercomBridge": { "mode": "off" },
   "worktreeBaseDir": "{{HOME}}/worktrees",
   "artifactDir": "session",
+  "artifactConfig": { "cleanupDays": 30 },
   "authorityPolicy": {
     "discardWorktree": "forbid",
     "destructiveCleanup": "forbid",

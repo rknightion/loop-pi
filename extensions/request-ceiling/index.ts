@@ -22,8 +22,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { newProgress, observeAssistantEvent, type RequestProgress } from "../call-timing/progress.ts";
 import { publishCeilingPolicy } from "../call-timing/writer.ts";
-import { installRecovery } from "./recovery.ts";
-import { backoffConfig, classifyRetryError, extraRetryDelayMs, retryPolicy } from "./backoff.ts";
+import { AUTH_RETRY_LIMIT, AUTH_RETRY_MIN_DELAY_MS, AUTH_RETRY_TEXT, hardStopFor, hardStopText, isRetryableAuthentication } from "./hard-stop.ts";
+import { backoffConfig, classifyRetryError, extraRetryDelayMs, retryAfterMs, retryPolicy } from "./backoff.ts";
 import {
   type CeilingConfig,
   EMPTY_LENGTH_ERROR,
@@ -38,8 +38,8 @@ import {
 function readSettings(ctx?: ExtensionContext): unknown {
   if (ctx) {
     const settings = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
-    // Unknown effective retry configuration cannot authorize unobservable HTTP retries.
-    if (settings.drainErrors().length) return { ...settings.getGlobalSettings(), retry: { provider: { maxRetries: "unknown" } } };
+    // A settings file pi could not read falls back to the home's own settings, as pi itself does.
+    if (settings.drainErrors().length) return settings.getGlobalSettings();
     return settings.getSettings();
   }
   try {
@@ -158,25 +158,15 @@ export function installRequestCeiling(pi: ExtensionAPI, supplied: CeilingConfig 
     pending = undefined;
     if (!incident) return;
     consecutive++;
-    let recoveryAllowsFollowUp = true;
-    pi.events.emit("loop-recovery:may-follow-up", { reply: (allowed: boolean) => { recoveryAllowsFollowUp = allowed; } });
-    let decision = { managed: false, allowed: recoveryAllowsFollowUp, attempts: 0, maxAttempts: 0 };
-    pi.events.emit("loop-recovery:ceiling-decision", {
-      consecutive, maxFollowUps: config.maxFollowUps,
-      reply: (value: typeof decision) => { decision = value; },
-    });
-    const continuing = recoveryAllowsFollowUp && decision.allowed && consecutive <= config.maxFollowUps;
+    const continuing = consecutive <= config.maxFollowUps;
     const attempt = continuing ? consecutive : config.maxFollowUps;
-    writeRequestIncident(getAgentDir(), sessionId, ctx.cwd, incident, decision.managed ? decision.attempts : consecutive, !continuing);
-    // Managed denial/exhaustion owns its one actionable notice. Still retain the
-    // incident file, but do not double-report it or accidentally trigger a turn.
-    if (decision.managed && !continuing) return;
+    writeRequestIncident(getAgentDir(), sessionId, ctx.cwd, incident, consecutive, !continuing);
     pi.sendMessage(
       {
         customType: INCIDENT_CUSTOM_TYPE,
-        content: incidentText(incident, attempt, config.maxFollowUps, continuing, decision.managed ? { attempts: decision.attempts, maxAttempts: decision.maxAttempts } : undefined),
+        content: incidentText(incident, attempt, config.maxFollowUps, continuing),
         display: true,
-        details: { limitType: incident.limitType ?? null, inactivityMs: incident.inactivityMs ?? config.inactivityMs, absoluteMs: incident.absoluteMs ?? config.absoluteMs, wallClockMs: incident.wallClockMs, idleMs: incident.idleMs ?? null, lastModelEventAt: incident.lastModelEventAt ?? null, kind: incident.kind, attempt: decision.managed ? decision.attempts : consecutive, exhausted: !continuing, elapsedMs: incident.elapsedMs },
+        details: { limitType: incident.limitType ?? null, inactivityMs: incident.inactivityMs ?? config.inactivityMs, absoluteMs: incident.absoluteMs ?? config.absoluteMs, wallClockMs: incident.wallClockMs, idleMs: incident.idleMs ?? null, lastModelEventAt: incident.lastModelEventAt ?? null, kind: incident.kind, attempt: consecutive, exhausted: !continuing, elapsedMs: incident.elapsedMs },
       },
       { triggerTurn: continuing },
     );
@@ -189,8 +179,12 @@ export function installRequestCeiling(pi: ExtensionAPI, supplied: CeilingConfig 
 }
 
 /**
- * Retry backoff (SEAMS.md "Retry backoff"): jitter on all retries and a minimum wait on 429, added in
- * front of pi's own agent-level retry wait. pi awaits `agent_end` handlers before it decides to
+ * Retry and hard stops (SEAMS.md "Retry and hard stops"): pi's native retry handles every transient
+ * failure. At `message_end` we either scrub and admit a narrowly evidenced HTTP 401 to that
+ * same retry machinery, or scrub an owner-actionable refusal so pi's classifier rejects it.
+ *
+ * Retry backoff (SEAMS.md "Retry backoff"): jitter on ordinary retries and minimum waits on 429
+ * and these 401s, added in front of pi's own retry wait. pi awaits `agent_end` before it decides to
  * retry and sleeps its own `retryDelayMs`, so a wait here delays the retry without touching pi's
  * policy. Without this extension pi's backoff is unchanged.
  *
@@ -199,20 +193,61 @@ export function installRequestCeiling(pi: ExtensionAPI, supplied: CeilingConfig 
  * assistant message, and is always back at zero once the run settles.
  */
 export function installRetryBackoff(pi: ExtensionAPI, loadSettings: (ctx?: ExtensionContext) => unknown = readSettings): void {
-  installRecovery(pi, loadSettings);
   let attempt = 0;
+  let authAttempts = 0;
+  let routeAtTurnStart: string | undefined;
+  let pendingAuthRoute: string | undefined;
+  // The latest HTTP response in the current turn, including responses the provider rejected.
+  let responseStatus: number | undefined;
+  let serverRetryAfterMs: number | undefined;
 
-  pi.on("session_start", () => {
-    attempt = 0;
+  function route(ctx: ExtensionContext): string | undefined {
+    const model = ctx.model;
+    // A virtual selection can route pi's native retry to a different provider.
+    return model && model.api !== "pi-virtual"
+      ? JSON.stringify([model.provider, model.id, model.api, model.baseUrl, ctx.thinkingLevel])
+      : undefined;
+  }
+
+  const clearRetry = () => {
+    attempt = authAttempts = 0;
+    pendingAuthRoute = routeAtTurnStart = undefined;
+    responseStatus = serverRetryAfterMs = undefined;
+  };
+  pi.on("session_start", clearRetry);
+  pi.on("agent_settled", clearRetry);
+
+  pi.on("turn_start", (_event, ctx) => {
+    routeAtTurnStart = route(ctx);
+    if (pendingAuthRoute !== undefined && (pendingAuthRoute !== routeAtTurnStart || ctx.hasPendingMessages())) ctx.abort();
+    pendingAuthRoute = undefined;
+    responseStatus = serverRetryAfterMs = undefined;
   });
 
-  pi.on("message_end", (event) => {
-    const message = event.message as { role?: string; stopReason?: string };
-    if (message.role === "assistant" && message.stopReason !== "error") attempt = 0;
+  pi.on("after_provider_response", (event) => {
+    responseStatus = event.status;
+    serverRetryAfterMs = event.status >= 400 ? retryAfterMs(event.headers) : undefined;
   });
 
-  pi.on("agent_settled", () => {
-    attempt = 0;
+  pi.on("message_end", (event, ctx) => {
+    if (event.message.role !== "assistant") return;
+    const message = event.message as AssistantMessage;
+    if (message.stopReason !== "error") { attempt = authAttempts = 0; return; }
+    const stop = hardStopFor(message);
+    if (!stop) return;
+    if (stop.category === "authentication" && responseStatus === 401 && message.content.length === 0
+      && authAttempts < AUTH_RETRY_LIMIT && !ctx.signal?.aborted && !ctx.hasPendingMessages()
+      && routeAtTurnStart !== undefined && routeAtTurnStart === route(ctx)
+      && ctx.model?.provider === message.provider && ctx.model?.id === message.model && ctx.model?.api === message.api
+      && isRetryableAuthentication(message.errorMessage ?? "") && !isContextOverflow(message, ctx.model.contextWindow)) {
+      const policy = retryPolicy(loadSettings(ctx));
+      if (policy.enabled && attempt + 1 <= policy.maxRetries) {
+        pendingAuthRoute = routeAtTurnStart;
+        return { message: { ...message, errorMessage: AUTH_RETRY_TEXT,
+          loopPiAuthRetry: { attempt: ++authAttempts, limit: AUTH_RETRY_LIMIT, status: 401 } } };
+      }
+    }
+    return { message: { ...message, errorMessage: hardStopText(stop), loopPiHardStop: stop } };
   });
 
   pi.on("agent_end", async (event, ctx: ExtensionContext) => {
@@ -226,7 +261,10 @@ export function installRetryBackoff(pi: ExtensionAPI, loadSettings: (ctx?: Exten
     if (!isRetryableAssistantError(last) || isContextOverflow(last, ctx.model?.contextWindow ?? 0)) return;
     if (attempt + 1 > policy.maxRetries) return;
     attempt++;
-    const extra = extraRetryDelayMs(classifyRetryError(last.errorMessage), retryDelayMs(policy, attempt), backoffConfig(settings));
+    const nativeDelayMs = retryDelayMs(policy, attempt);
+    const extra = last.errorMessage === AUTH_RETRY_TEXT
+      ? Math.max(0, AUTH_RETRY_MIN_DELAY_MS - nativeDelayMs)
+      : extraRetryDelayMs(classifyRetryError(last.errorMessage), nativeDelayMs, backoffConfig(settings), Math.random, serverRetryAfterMs);
     if (extra > 0) await abortableSleep(extra, ctx.signal);
   });
 }

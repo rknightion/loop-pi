@@ -9,14 +9,16 @@ import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult
 import { getAgentDir, isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import { hookScriptsToRun, runHookScripts } from "./hooks.ts";
 import { installModelFamily, subagentOverrideBlock } from "./model-family.ts";
-import { hasSubagentField } from "./subagent-view.ts";
+import { disableSteeringRecovery, hasSubagentField, subagentFields } from "./subagent-view.ts";
 import { installRequestCeiling, installRetryBackoff } from "../request-ceiling/index.ts";
 import { SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateSubagentLaunchTool, evaluateSubagentPolicyFields, wrappedGateCommands, bindGateExecution } from "./rules.ts";
-import { loadGateDeclarations } from "./gates.ts";
+import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { parseLaneBinding } from "./push-grant.ts";
+import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
 import { bashProtectedPath, isLoopControlToolPath, protoActive, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { laneIdFromBrief, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush } from "./push-log.ts";
 import { capLaneAssistantMessage } from "../loop-state/return-cap.ts";
+import { readSpeed, withTier } from "../speed/tier.ts";
 
 export { isLoopControlToolPath };
 
@@ -47,6 +49,7 @@ export default function (pi: ExtensionAPI) {
     const decision = evaluateBashCommand(command, "lane", 0, {
       gates,
       cwd: ctx.cwd,
+      inWorktree: worktreeContains(ctx.cwd),
       proto: p2,
       protectedPath: p2 ? bashProtectedPath("lane", ctx.cwd, runDir) : undefined,
     });
@@ -145,6 +148,11 @@ export default function (pi: ExtensionAPI) {
       if (override) return override;
       const policy = evaluateSubagentPolicyFields(event.input);
       if (policy.block) return { block: true, reason: policy.reason };
+      const action = subagentFields(event.input).action;
+      if (action === undefined || (typeof action === "string" && action.trim() === "resume")) {
+        return { block: true, reason: "loop-guard: only the root may launch or resume lanes." };
+      }
+      disableSteeringRecovery(event.input);
       return;
     }
 
@@ -177,7 +185,14 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  installPostEditAdvisory(pi);
   installModelFamily(pi);
+  // The owner's lane speed (SEAMS "Speed"), read before every request so a /speed change in the root
+  // applies from this lane's next request. No run dir or no file: the provider's default tier.
+  pi.on("before_provider_request", (event) => {
+    const speed = readSpeed(runDir);
+    return speed ? withTier(event.payload, speed.lanes) : undefined;
+  });
   installRequestCeiling(pi);
   installRetryBackoff(pi);
 }

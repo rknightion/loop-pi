@@ -7,8 +7,10 @@ rather than empty when `gh` cannot be used).
 
 `compare BEFORE AFTER [--push-log FILE] [--run-dir DIR]` diffs two snapshots and lists every added,
 moved or deleted remote ref, local tag and release. A default-branch move can be accounted for as
-described below; every other change is UNGRANTED, except refs/pull/* changes, which are reported as
-FOREIGN and are not violations. Peeled tags follow their tag. A repository missing from either
+described below; every other change is UNGRANTED, except refs/pull/* changes and refs bots own (any
+change to a renovate/* branch, a release-please--* branch added or moved, and a new release-candidate
+tag such as v1.2.3-rc.4 with its local tag and release), which are reported as FOREIGN and are not
+violations. Peeled tags follow their tag. A repository missing from either
 snapshot, or a remote, tag list or release list unreadable on either side, is UNVERIFIED.
 Exit codes: 0 when nothing changed or every change is accounted for, 1 when any change is not,
 2 on invalid input.
@@ -76,20 +78,85 @@ considered and not chosen.
 
 Stdlib only.
 """
+
+# python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 15):
+    import os
+    import subprocess
+
+    def _on_path(name):
+        # Absolute PATH entries only: "." or an empty entry would run a file from the caller's directory.
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            path = os.path.join(directory, name)
+            if os.path.isabs(directory) and os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        return None
+
+    def _uv_python(uv, args, capture):
+        # uv only resolves an interpreter, from "/" with --directory, its environment and config cleared, so a
+        # project, .venv, VIRTUAL_ENV, UV_WORKING_DIR or uv.toml in the caller's directory is never consulted.
+        try:
+            done = subprocess.run(
+                [uv, "--directory", "/", "python", *args],
+                check=False,
+                cwd="/",
+                env=dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if capture else None,
+                text=True,
+            )
+        except OSError:
+            return None
+        found = done.stdout.strip() if capture and done.returncode == 0 else ""
+        if (
+            os.path.isabs(found)
+            and os.path.isfile(found)
+            and os.access(found, os.X_OK)
+            and ".venv" not in found.split(os.sep)
+            and ".venv" not in os.path.realpath(found).split(os.sep)
+        ):
+            return found
+        return None
+
+    _python = _on_path("python3.15")
+    for _path in ("/opt/homebrew/bin/python3.15", "/home/linuxbrew/.linuxbrew/bin/python3.15"):
+        if not _python and os.path.isfile(_path) and os.access(_path, os.X_OK):
+            _python = _path
+    _uv = _on_path("uv")
+    if not _python and _uv:
+        _find = ["find", "--no-project", "--no-config", "--no-python-downloads", "3.15"]
+        _python = _uv_python(_uv, _find, True)
+        if not _python:
+            _uv_python(_uv, ["install", "--no-config", "3.15"], False)
+            _python = _uv_python(_uv, _find, True)
+    if not _python:
+        sys.exit(
+            os.path.basename(sys.argv[0])
+            + " needs Python 3.15 or later and found "
+            + sys.version.split()[0]
+            + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again."
+        )
+    os.execv(_python, [_python] + sys.argv)
+# python-floor: end
+
 import argparse
 import fcntl
 import hashlib
 import json
-import re
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+from typing import Any, NotRequired, TypedDict, cast
 
 
-def run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def run(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
 
 
 def git_remotes(repo: str) -> list[str]:
@@ -108,7 +175,10 @@ def git_ls_remote_refs(repo: str, remote: str) -> dict:
     except OSError as exc:
         return {"available": False, "reason": f"git ls-remote {remote} failed to run: {exc}"}
     if result.returncode != 0:
-        return {"available": False, "reason": f"git ls-remote {remote} exited {result.returncode}: {result.stderr.strip()}"}
+        return {
+            "available": False,
+            "reason": f"git ls-remote {remote} exited {result.returncode}: {result.stderr.strip()}",
+        }
     refs: dict[str, str] = {}
     symrefs: dict[str, str] = {}
     for line in result.stdout.splitlines():
@@ -134,7 +204,10 @@ def git_local_tags(repo: str) -> dict:
         return {"available": False, "reason": f"git show-ref --tags failed: {exc}"}
     # Exit 1 with empty stdout means "no tags", not a failure.
     if result.returncode not in (0, 1):
-        return {"available": False, "reason": f"git show-ref --tags exited {result.returncode}: {result.stderr.strip()}"}
+        return {
+            "available": False,
+            "reason": f"git show-ref --tags exited {result.returncode}: {result.stderr.strip()}",
+        }
     tags: dict[str, str] = {}
     for line in result.stdout.splitlines():
         line = line.strip()
@@ -171,7 +244,9 @@ def gh_configured_hosts() -> set[str]:
             lines = fh.read().splitlines()
     except OSError:
         return set()
-    return {m.group(1).lower() for line in lines if (m := re.match(r"^([A-Za-z0-9.-]+):\s*$", line))}
+    return {
+        m.group(1).lower() for line in lines if (m := re.match(r"^([A-Za-z0-9.-]+):\s*$", line))
+    }
 
 
 def has_only_non_github_remotes(repo: str) -> bool:
@@ -179,7 +254,10 @@ def has_only_non_github_remotes(repo: str) -> bool:
     host that is neither github.com, $GH_HOST nor a host gh is configured for. The URLs Git
     resolves (insteadOf rewrites applied) are read, so an alias that expands to GitHub is still
     treated as GitHub."""
-    github_hosts = {"github.com", os.environ.get("GH_HOST", "github.com").lower()} | gh_configured_hosts()
+    github_hosts = {
+        "github.com",
+        os.environ.get("GH_HOST", "github.com").lower(),
+    } | gh_configured_hosts()
     hosts = []
     for remote in git_remotes(repo):
         for extra in ([], ["--push"]):
@@ -205,12 +283,25 @@ def gh_release_list_in(repo: str) -> dict:
     GitHub releases: it is recorded as available, empty and noted, without gh.
     """
     if has_only_non_github_remotes(repo):
-        return {"available": True, "releases": [], "note": "no GitHub remote; releases not applicable"}
+        return {
+            "available": True,
+            "releases": [],
+            "note": "no GitHub remote; releases not applicable",
+        }
     if shutil.which("gh") is None:
         return {"available": False, "reason": "gh is not installed"}
     try:
         result = subprocess.run(
-            ["gh", "release", "list", "--json", "tagName,name,publishedAt,isDraft,isPrerelease", "--limit", "1000"],
+            [
+                "gh",
+                "release",
+                "list",
+                "--json",
+                "tagName,name,publishedAt,isDraft,isPrerelease",
+                "--limit",
+                "1000",
+            ],
+            check=False,
             capture_output=True,
             text=True,
             timeout=60,
@@ -221,7 +312,10 @@ def gh_release_list_in(repo: str) -> dict:
     except OSError as exc:
         return {"available": False, "reason": f"gh release list failed to run: {exc}"}
     if result.returncode != 0:
-        return {"available": False, "reason": f"gh release list exited {result.returncode}: {result.stderr.strip()}"}
+        return {
+            "available": False,
+            "reason": f"gh release list exited {result.returncode}: {result.stderr.strip()}",
+        }
     try:
         releases = json.loads(result.stdout or "[]")
     except json.JSONDecodeError as exc:
@@ -237,7 +331,7 @@ def snapshot_repo(repo: str) -> dict:
             url = run(["git", "-C", repo, "remote", "get-url", remote])
             if url.returncode == 0 and url.stdout.strip():
                 remotes[remote]["url"] = url.stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError, subprocess.TimeoutExpired:
             pass  # Missing identity never makes a remote endpoint-equivalent.
     return {
         "remotes": remotes,
@@ -259,16 +353,26 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 
 
 def unavailable_parts(entry: dict) -> list[str]:
-    parts = [f"remote {name}: {r['reason']}" for name, r in entry["remotes"].items() if not r["available"]]
-    parts += [f"{key}: {entry[key]['reason']}" for key in ("tags", "releases") if not entry[key]["available"]]
+    parts = [
+        f"remote {name}: {r['reason']}"
+        for name, r in entry["remotes"].items()
+        if not r["available"]
+    ]
+    parts += [
+        f"{key}: {entry[key]['reason']}"
+        for key in ("tags", "releases")
+        if not entry[key]["available"]
+    ]
     return parts
 
 
 def run_dir_of(args: argparse.Namespace) -> str:
     run_dir = args.run_dir or os.environ.get("LOOP_PI_RUN_DIR")
     if not run_dir or not os.path.isdir(run_dir):
-        print("loop-pi-audit: no run dir (pass --run-dir or start the loop with loop-pi, which sets LOOP_PI_RUN_DIR).",
-              file=sys.stderr)
+        print(
+            "loop-pi-audit: no run dir (pass --run-dir or start the loop with loop-pi, which sets LOOP_PI_RUN_DIR).",
+            file=sys.stderr,
+        )
         sys.exit(2)
     return run_dir
 
@@ -292,6 +396,7 @@ def add_to_before(args: argparse.Namespace, fresh: bool) -> int:
 
 
 def add_locked(before_path: str, repo: str, fresh: bool, proto: bool = False) -> int:
+    before: dict[str, Any]
     if not fresh:
         with open(before_path, "r", encoding="utf-8") as fh:
             before = json.load(fh)
@@ -300,12 +405,17 @@ def add_locked(before_path: str, repo: str, fresh: bool, proto: bool = False) ->
             write_json(before_path, before)
         if repo in before["repos"]:
             # A later snapshot would hide every change made since the first one.
-            print(f"loop-pi-audit: {repo} is already recorded in {before_path}; keeping the first snapshot.")
+            print(
+                f"loop-pi-audit: {repo} is already recorded in {before_path}; keeping the first snapshot."
+            )
             return 0
     entry = snapshot_repo(repo)
     missing = unavailable_parts(entry)
     if missing:
-        print(f"loop-pi-audit: cannot audit {repo}; the closeout comparison would fail:", file=sys.stderr)
+        print(
+            f"loop-pi-audit: cannot audit {repo}; the closeout comparison would fail:",
+            file=sys.stderr,
+        )
         for part in missing:
             print(f"  {part}", file=sys.stderr)
         return 1
@@ -333,7 +443,9 @@ def cmd_retain_protocol(args: argparse.Namespace) -> int:
     with open(os.path.join(run_dir, ".audit.lock"), "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not is_proto2(run_dir):
-            print("loop-pi-audit: retain-protocol requires the armed protocol marker", file=sys.stderr)
+            print(
+                "loop-pi-audit: retain-protocol requires the armed protocol marker", file=sys.stderr
+            )
             return 2
         before_path = os.path.join(run_dir, "audit-before.json")
         if not os.path.exists(before_path):
@@ -343,10 +455,12 @@ def cmd_retain_protocol(args: argparse.Namespace) -> int:
         try:
             with open(before_path, encoding="utf-8") as fh:
                 before = json.load(fh)
-            if not isinstance(before, dict) or not isinstance(before.get("repos"), dict):
-                raise ValueError("before-snapshot has no repository map")
-            before["protocol"] = 2
-            write_json(before_path, before)
+            match before:
+                case {"repos": dict()}:
+                    before["protocol"] = 2
+                    write_json(before_path, before)
+                case _:
+                    raise ValueError("before-snapshot has no repository map")
         except (OSError, ValueError) as exc:
             print(f"loop-pi-audit: could not retain protocol: {exc}", file=sys.stderr)
             return 2
@@ -357,32 +471,57 @@ def cmd_closeout(args: argparse.Namespace) -> int:
     run_dir = run_dir_of(args)
     with open(os.path.join(run_dir, ".audit.lock"), "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return closeout_locked(run_dir, args.push_log, args.charter, args.charter_sha256,
-                              args.state_log)
+        return closeout_locked(
+            run_dir, args.push_log, args.charter, args.charter_sha256, args.state_log
+        )
 
 
 PUSH_LOG_HELP = "Push log (default: <run-dir>/push-log.jsonl)."
-CHARTER_HELP = ("The run's charter. Its `authority:` entries that name release-please grant that repository's "
-                "release merge, version tag, release and release-branch deletion.")
-CHARTER_SHA_HELP = "sha256 of the charter as frozen at arm; a charter that no longer hashes to it grants nothing."
-STATE_LOG_HELP = ("The run's state log. Its first `open` event holds the charter sha256 frozen at arm, used as "
-                  "the digest for --charter (an explicit --charter-sha256 must agree).")
+CHARTER_HELP = (
+    "The run's charter. Its `authority:` entries that name release-please grant that repository's "
+    "release merge, version tag, release and release-branch deletion."
+)
+CHARTER_SHA_HELP = (
+    "sha256 of the charter as frozen at arm; a charter that no longer hashes to it grants nothing."
+)
+STATE_LOG_HELP = (
+    "The run's state log. Its first `open` event holds the charter sha256 frozen at arm, used as "
+    "the digest for --charter (an explicit --charter-sha256 must agree)."
+)
 
 
-def closeout_locked(run_dir: str, push_log: str | None = None, charter: str | None = None,
-                    charter_sha256: str | None = None, state_log: str | None = None) -> int:
+def closeout_locked(
+    run_dir: str,
+    push_log: str | None = None,
+    charter: str | None = None,
+    charter_sha256: str | None = None,
+    state_log: str | None = None,
+) -> int:
     before_path = os.path.join(run_dir, "audit-before.json")
     with open(before_path, "r", encoding="utf-8") as fh:
         repos = sorted(json.load(fh)["repos"])
     after_path = os.path.join(run_dir, "audit-after.json")
-    write_json(after_path, {"taken_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                            "repos": {repo: snapshot_repo(repo) for repo in repos}})
-    return cmd_compare(argparse.Namespace(before=before_path, after=after_path, push_log=push_log,
-                                          run_dir=run_dir, charter=charter, charter_sha256=charter_sha256,
-                                          state_log=state_log))
+    write_json(
+        after_path,
+        {
+            "taken_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "repos": {repo: snapshot_repo(repo) for repo in repos},
+        },
+    )
+    return cmd_compare(
+        argparse.Namespace(
+            before=before_path,
+            after=after_path,
+            push_log=push_log,
+            run_dir=run_dir,
+            charter=charter,
+            charter_sha256=charter_sha256,
+            state_log=state_log,
+        )
+    )
 
 
-def diff_ref_map(before: dict, after: dict) -> list[tuple[str, str, str, str]]:
+def diff_ref_map(before: dict[str, str], after: dict[str, str]) -> list[tuple[str, str, str, str]]:
     """Returns (change, ref, before_sha, after_sha) tuples; change in
     {"added", "deleted", "moved"}."""
     changes = []
@@ -392,7 +531,7 @@ def diff_ref_map(before: dict, after: dict) -> list[tuple[str, str, str, str]]:
             changes.append(("added", ref, "", a))
         elif b is not None and a is None:
             changes.append(("deleted", ref, b, ""))
-        elif b != a:
+        elif b is not None and a is not None and b != a:
             changes.append(("moved", ref, b, a))
     return changes
 
@@ -408,7 +547,10 @@ def fetch_ref(repo: str, remote: str, ref: str, timeout: int = 60) -> tuple[bool
     except OSError as exc:
         return False, f"git fetch {remote} {ref} failed to run: {exc}"
     if result.returncode != 0:
-        return False, f"git fetch {remote} {ref} exited {result.returncode}: {result.stderr.strip()}"
+        return (
+            False,
+            f"git fetch {remote} {ref} exited {result.returncode}: {result.stderr.strip()}",
+        )
     return True, ""
 
 
@@ -430,8 +572,15 @@ def is_fast_forward(repo: str, before_sha: str, after_sha: str) -> tuple[bool | 
     return None, f"git merge-base --is-ancestor exited {result.returncode}: {result.stderr.strip()}"
 
 
-def moved_ref_mark(repo: str, remote: str, ref: str, before_sha: str, after_sha: str, covered: bool,
-                   foreign: bool = False) -> tuple[str, bool]:
+def moved_ref_mark(
+    repo: str,
+    remote: str,
+    ref: str,
+    before_sha: str,
+    after_sha: str,
+    covered: bool,
+    foreign: bool = False,
+) -> tuple[str, bool]:
     """Checks a moved remote ref for fast-forward ancestry: a non-fast-forward
     move is a violation even when every commit in it is accounted for. Fetches
     the ref fresh from the remote first so the ancestry check has the objects it
@@ -443,7 +592,9 @@ def moved_ref_mark(repo: str, remote: str, ref: str, before_sha: str, after_sha:
     if ff is None:
         return f"UNVERIFIED fast-forward: {ff_reason}", False
     if not ff:
-        return ("NON-FAST-FORWARD (granted, but blocked)" if covered else "NON-FAST-FORWARD UNGRANTED"), False
+        return (
+            "NON-FAST-FORWARD (granted, but blocked)" if covered else "NON-FAST-FORWARD UNGRANTED"
+        ), False
     return ("FOREIGN" if covered and foreign else "GRANTED" if covered else "UNGRANTED"), covered
 
 
@@ -456,8 +607,9 @@ def head_target(entry: dict, other: dict) -> str | None:
     sha = refs.get("HEAD")
     if sha is None:
         return None
-    candidates = [ref for ref, value in refs.items()
-                  if ref.startswith("refs/heads/") and value == sha]
+    candidates = [
+        ref for ref, value in refs.items() if ref.startswith("refs/heads/") and value == sha
+    ]
     hint = other.get("symrefs", {}).get("HEAD")
     if hint in candidates:
         return hint
@@ -473,12 +625,18 @@ def is_proto2(run_dir: str | None) -> bool:
 
 def valid_receipt_remote(value: object) -> bool:
     """A single named remote, not absent, a list, a URL or an option. Never infer origin."""
-    if (not isinstance(value, str) or not value or value.startswith("-")
-            or re.search(r"[\x00-\x20\x7f~^:?*\[\\]", value)
-            or any(part in value for part in ("..", "@{", "//"))):
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith("-")
+        or re.search(r"[\x00-\x20\x7f~^:?*\[\\]", value)
+        or any(part in value for part in ("..", "@{", "//"))
+    ):
         return False
-    return all(part and not part.startswith(".") and not part.endswith((".", ".lock"))
-               for part in value.split("/"))
+    return all(
+        part and not part.startswith(".") and not part.endswith((".", ".lock"))
+        for part in value.split("/")
+    )
 
 
 def load_push_log(path: str | None) -> list[dict]:
@@ -493,11 +651,21 @@ def load_push_log(path: str | None) -> list[dict]:
                     obj = json.loads(line)
                 except ValueError:
                     continue
-                if (isinstance(obj, dict) and isinstance(obj.get("repo"), str) and isinstance(obj.get("ref"), str)
-                        and valid_receipt_remote(obj.get("remote"))
-                        and isinstance(obj.get("new"), str) and re.fullmatch(r"[0-9a-f]{40}", obj["new"])
-                        and (obj.get("old") is None or (isinstance(obj["old"], str)
-                                                         and re.fullmatch(r"[0-9a-f]{40}", obj["old"])))):
+                if (
+                    isinstance(obj, dict)
+                    and isinstance(obj.get("repo"), str)
+                    and isinstance(obj.get("ref"), str)
+                    and valid_receipt_remote(obj.get("remote"))
+                    and isinstance(obj.get("new"), str)
+                    and re.fullmatch(r"[0-9a-f]{40}", obj["new"])
+                    and (
+                        obj.get("old") is None
+                        or (
+                            isinstance(obj["old"], str)
+                            and re.fullmatch(r"[0-9a-f]{40}", obj["old"])
+                        )
+                    )
+                ):
                     entries.append(obj)
     except OSError:
         pass
@@ -507,7 +675,7 @@ def load_push_log(path: str | None) -> list[dict]:
 def rev_list(repo: str, spec: str) -> list[str] | None:
     try:
         result = run(["git", "-C", repo, "rev-list", spec], timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return None
     return result.stdout.split() if result.returncode == 0 else None
 
@@ -517,9 +685,13 @@ def repository_identity(repo: str) -> str | None:
     but independent clones sharing a remote must never inherit each other's logged pushes."""
     try:
         result = run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"])
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return None
-    return os.path.realpath(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
+    return (
+        os.path.realpath(result.stdout.strip())
+        if result.returncode == 0 and result.stdout.strip()
+        else None
+    )
 
 
 def matching_pushes(repo: str, remote: str, ref: str, push_log: list[dict]) -> list[dict]:
@@ -529,8 +701,11 @@ def matching_pushes(repo: str, remote: str, ref: str, push_log: list[dict]) -> l
     matched: list[dict] = []
     identities: dict[str, str | None] = {}
     for entry in push_log:
-        if (entry["ref"] != ref or not valid_receipt_remote(entry.get("remote"))
-                or entry["remote"] != remote):
+        if (
+            entry["ref"] != ref
+            or not valid_receipt_remote(entry.get("remote"))
+            or entry["remote"] != remote
+        ):
             continue
         logged_repo = os.path.realpath(entry["repo"])
         if logged_repo != real:
@@ -546,7 +721,9 @@ def logged_commits(repo: str, remote: str, ref: str, push_log: list[dict]) -> se
     """Commits inside logged ranges for exactly this repository, named remote and ref."""
     covered: set[str] = set()
     for entry in matching_pushes(repo, remote, ref, push_log):
-        commits = rev_list(repo, f"{entry['old']}..{entry['new']}" if entry.get("old") else entry["new"])
+        commits = rev_list(
+            repo, f"{entry['old']}..{entry['new']}" if entry.get("old") else entry["new"]
+        )
         if commits:
             covered.update(commits)
     return covered
@@ -555,9 +732,31 @@ def logged_commits(repo: str, remote: str, ref: str, push_log: list[dict]) -> se
 def touches_only_backlog(repo: str, sha: str) -> bool:
     parents = run(["git", "-C", repo, "rev-list", "--parents", "-n", "1", sha]).stdout.split()[1:]
     if parents:
-        cmd = ["git", "-C", repo, "diff-tree", "-r", "-z", "--name-only", "--no-commit-id", parents[0], sha]
+        cmd = [
+            "git",
+            "-C",
+            repo,
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-commit-id",
+            parents[0],
+            sha,
+        ]
     else:
-        cmd = ["git", "-C", repo, "diff-tree", "-r", "-z", "--name-only", "--no-commit-id", "--root", sha]
+        cmd = [
+            "git",
+            "-C",
+            repo,
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-commit-id",
+            "--root",
+            sha,
+        ]
     result = run(cmd)
     paths = [p for p in result.stdout.split("\0") if p]
     return result.returncode == 0 and bool(paths) and all(p.startswith("backlog/") for p in paths)
@@ -569,18 +768,66 @@ RELEASE_MANIFEST = ".release-please-manifest.json"
 RELEASE_CONFIG = "release-please-config.json"
 # Files a release-please pull request writes: the manifest, changelogs and the common version files.
 # Any other path it changes must be named under `extra-files` in the config the parent commit holds.
-RELEASE_FILE_NAMES = frozenset({
-    RELEASE_MANIFEST, RELEASE_CONFIG, "CHANGELOG.md", "version.txt", "VERSION", "package.json", "package-lock.json",
-    "npm-shrinkwrap.json", "pyproject.toml", "uv.lock", "poetry.lock", "setup.py", "setup.cfg", "__init__.py",
-    "_version.py", "version.py", "Cargo.toml", "Cargo.lock", "pom.xml", "Chart.yaml", "composer.json",
-    "gradle.properties",
-})
+RELEASE_FILE_NAMES = frozenset(
+    {
+        RELEASE_MANIFEST,
+        RELEASE_CONFIG,
+        "CHANGELOG.md",
+        "version.txt",
+        "VERSION",
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "pyproject.toml",
+        "uv.lock",
+        "poetry.lock",
+        "setup.py",
+        "setup.cfg",
+        "__init__.py",
+        "_version.py",
+        "version.py",
+        "Cargo.toml",
+        "Cargo.lock",
+        "pom.xml",
+        "Chart.yaml",
+        "composer.json",
+        "gradle.properties",
+    }
+)
 RELEASE_SUBJECT = re.compile(r"^chore(?:\([^)]*\))?!?: release\b", re.IGNORECASE)
 RELEASE_BRANCH_PREFIX = "refs/heads/release-please--"
-RELEASE_TAG = re.compile(r"^refs/tags/(?:[A-Za-z0-9_.-]+[@-])?v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$")
-NEGATION = re.compile(r"\b(?:no|not|never|without|forbid\w*|exclud\w*|except|cannot|can't|don't)\b", re.IGNORECASE)
+# Refs bots own and update on their own schedule while a loop runs: Renovate's update branches,
+# release-please's release branches and release-candidate tags (`v1.2.3-rc.4`, optionally behind a
+# component prefix). A change to one is FOREIGN, like refs/pull/*: reported, never a violation.
+RC_TAG_NAME = re.compile(r"^(?:[A-Za-z0-9_.-]+[@-])?v?\d+\.\d+\.\d+-rc(?:[.-]?\d+)?$")
+
+
+def rc_tag(name: str) -> bool:
+    """Whether a tag name (with or without refs/tags/, peeled or not) is a release-candidate tag."""
+    return bool(RC_TAG_NAME.match(name.removesuffix("^{}").removeprefix("refs/tags/")))
+
+
+def bot_owned_ref(ref: str, change: str) -> bool:
+    """A remote ref a bot owns: any change to a Renovate branch, a release-please branch added or
+    moved, or a new release-candidate tag. Deleting a release-please branch means its release merged,
+    so it stays under the charter's release authority; a moved or deleted tag is never a bot's."""
+    if ref.startswith("refs/heads/renovate/"):
+        return True
+    if ref.startswith(RELEASE_BRANCH_PREFIX):
+        return change != "deleted"
+    return change == "added" and ref.startswith("refs/tags/") and rc_tag(ref)
+
+
+RELEASE_TAG = re.compile(
+    r"^refs/tags/(?:[A-Za-z0-9_.-]+[@-])?v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$"
+)
+NEGATION = re.compile(
+    r"\b(?:no|not|never|without|forbid\w*|exclud\w*|except|cannot|can't|don't)\b", re.IGNORECASE
+)
 CLAUSE_SPLIT = re.compile(r"(?<=[.;])\s+|;")
-SLUG = re.compile(r"(?<![\w./-])([A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)(?![\w/-])")
+SLUG = re.compile(
+    r"(?<![\w./-])([A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)(?![\w/-])"
+)
 ABS_PATH = re.compile(r"(?<![\w.-])(/[^\s,;()`'\"]+)")
 
 
@@ -620,7 +867,10 @@ def release_grant_entries(text: str) -> list[dict]:
     grants = []
     for entry in charter_authority_entries(text):
         clauses = [c for c in CLAUSE_SPLIT.split(entry) if c and c.strip()]
-        if not any(re.search(r"release-please", c, re.IGNORECASE) and not NEGATION.search(c) for c in clauses):
+        if not any(
+            re.search(r"release-please", c, re.IGNORECASE) and not NEGATION.search(c)
+            for c in clauses
+        ):
             continue
         slugs = {m.group(1).rstrip(".,:").lower() for m in SLUG.finditer(entry)}
         paths = {os.path.realpath(m.group(1).rstrip(".,:")) for m in ABS_PATH.finditer(entry)}
@@ -644,7 +894,10 @@ def read_release_authority(path: str | None, sha256: str | None) -> tuple[dict |
         return None, f"{path} no longer matches the digest frozen at arm"
     folder = os.path.dirname(os.path.realpath(path))
     charter_repo = os.path.dirname(folder) if os.path.basename(folder) == "codex" else None
-    return {"grants": release_grant_entries(data.decode("utf-8", "replace")), "charter_repo": charter_repo}, None
+    return {
+        "grants": release_grant_entries(data.decode("utf-8", "replace")),
+        "charter_repo": charter_repo,
+    }, None
 
 
 def state_log_charter_sha256(path: str | None) -> tuple[str | None, str | None]:
@@ -680,7 +933,9 @@ def state_log_charter_sha256(path: str | None) -> tuple[str | None, str | None]:
     return None, f"{path} has no open event"
 
 
-def frozen_charter_digest(sha256: str | None, state_log: str | None) -> tuple[str | None, str | None]:
+def frozen_charter_digest(
+    sha256: str | None, state_log: str | None
+) -> tuple[str | None, str | None]:
     """The digest to check the charter against: the state log's when given, which an explicit
     `--charter-sha256` must then equal."""
     if not state_log:
@@ -720,8 +975,33 @@ def authority_covers_release(authority: dict | None, repo: str, *entries: dict) 
 
 def commit_paths(repo: str, sha: str) -> list[str] | None:
     parents = run(["git", "-C", repo, "rev-list", "--parents", "-n", "1", sha]).stdout.split()[1:]
-    cmd = (["git", "-C", repo, "diff-tree", "-r", "-z", "--name-only", "--no-commit-id", parents[0], sha] if parents
-           else ["git", "-C", repo, "diff-tree", "-r", "-z", "--name-only", "--no-commit-id", "--root", sha])
+    cmd = (
+        [
+            "git",
+            "-C",
+            repo,
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-commit-id",
+            parents[0],
+            sha,
+        ]
+        if parents
+        else [
+            "git",
+            "-C",
+            repo,
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-commit-id",
+            "--root",
+            sha,
+        ]
+    )
     result = run(cmd)
     return [p for p in result.stdout.split("\0") if p] if result.returncode == 0 else None
 
@@ -736,8 +1016,11 @@ def release_extra_files(repo: str, sha: str) -> set[str]:
         config = json.loads(shown.stdout)
     except ValueError:
         return set()
-    scopes = [config] + [v for v in (config.get("packages") or {}).values() if isinstance(v, dict)] \
-        if isinstance(config, dict) else []
+    scopes = (
+        [config] + [v for v in (config.get("packages") or {}).values() if isinstance(v, dict)]
+        if isinstance(config, dict)
+        else []
+    )
     found: set[str] = set()
     for scope in scopes:
         for item in scope.get("extra-files") or []:
@@ -754,11 +1037,19 @@ def is_release_commit(repo: str, sha: str) -> bool:
     this shape."""
     subject = run(["git", "-C", repo, "log", "-1", "--format=%s", sha])
     paths = commit_paths(repo, sha) or []
-    if not (subject.returncode == 0 and RELEASE_SUBJECT.match(subject.stdout.strip()) and RELEASE_MANIFEST in paths):
+    if not (
+        subject.returncode == 0
+        and RELEASE_SUBJECT.match(subject.stdout.strip())
+        and RELEASE_MANIFEST in paths
+    ):
         return False
     extra = release_extra_files(repo, sha)
-    return all(os.path.basename(p) in RELEASE_FILE_NAMES or p in extra or any(p.endswith("/" + e) for e in extra)
-               for p in paths)
+    return all(
+        os.path.basename(p) in RELEASE_FILE_NAMES
+        or p in extra
+        or any(p.endswith("/" + e) for e in extra)
+        for p in paths
+    )
 
 
 def peel_commit(repo: str, sha: str) -> str | None:
@@ -766,7 +1057,9 @@ def peel_commit(repo: str, sha: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
-def release_tag_granted(repo: str, remote: str | None, ref: str, sha: str, release_shas: set[str]) -> bool:
+def release_tag_granted(
+    repo: str, remote: str | None, ref: str, sha: str, release_shas: set[str]
+) -> bool:
     """A new version tag pointing at a release-please merge this audit accounted for."""
     if not RELEASE_TAG.match(ref.removesuffix("^{}")):
         return False
@@ -799,7 +1092,10 @@ def foreign_session(repo: str, sha: str, roots: list[dict]) -> tuple[str, dict] 
     if not match:
         return None
     for entry in roots:
-        if run(["git", "-C", repo, "merge-base", "--is-ancestor", sha, entry["old"]]).returncode == 0:
+        if (
+            run(["git", "-C", repo, "merge-base", "--is-ancestor", sha, entry["old"]]).returncode
+            == 0
+        ):
             return match.group(1), entry
     return None
 
@@ -807,8 +1103,14 @@ def foreign_session(repo: str, sha: str, roots: list[dict]) -> tuple[str, dict] 
 def stable_endpoint(b: dict, a: dict) -> str | None:
     """The remote URL both snapshots read, byte for byte, or None. No normalisation."""
     url = b.get("url")
-    if (b.get("available") and a.get("available") and isinstance(url, str) and url
-            and url == a.get("url") and not re.search(r"[\r\n\x00]", url)):
+    if (
+        b.get("available")
+        and a.get("available")
+        and isinstance(url, str)
+        and url
+        and url == a.get("url")
+        and not re.search(r"[\r\n\x00]", url)
+    ):
         return url
     return None
 
@@ -819,11 +1121,16 @@ def absolute_endpoint(url: str) -> bool:
     may a remote helper's <transport>::<address>, so neither is absolute."""
     if "::" in url:
         return False
-    return bool(re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", url) or re.match(r"[^/:]+:", url)
-                or os.path.isabs(url))
+    return bool(
+        re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", url)
+        or re.match(r"[^/:]+:", url)
+        or os.path.isabs(url)
+    )
 
 
-def endpoint_receipts(before_repos: dict, after_repos: dict, push_log: list[dict]) -> dict[str, list[dict]]:
+def endpoint_receipts(
+    before_repos: dict, after_repos: dict, push_log: list[dict]
+) -> dict[str, list[dict]]:
     """Root push receipts that endpoint-equivalent aliases may spend, keyed by exact endpoint URL.
 
     A receipt qualifies only when its actor is the root, it names an exact `old` (never a creation,
@@ -843,18 +1150,26 @@ def endpoint_receipts(before_repos: dict, after_repos: dict, push_log: list[dict
         key = keys.get(os.path.realpath(entry["repo"]))
         if key is None:
             continue
-        url = stable_endpoint(before_repos[key].get("remotes", {}).get(entry["remote"], {}),
-                              after_repos[key].get("remotes", {}).get(entry["remote"], {}))
+        url = stable_endpoint(
+            before_repos[key].get("remotes", {}).get(entry["remote"], {}),
+            after_repos[key].get("remotes", {}).get(entry["remote"], {}),
+        )
         if url is not None and absolute_endpoint(url):
             receipts.setdefault(url, []).append({**entry, "canonical": key})
     return receipts
 
 
-def default_move_verdict(repo: str, remote: str, ref: str, before_sha: str, after_sha: str,
-                         push_log: list[dict],
-                         alias_receipts: list[dict] | None = None,
-                         release: bool = False,
-                         release_shas: set[str] | None = None) -> tuple[bool, list[str], set[str]]:
+def default_move_verdict(
+    repo: str,
+    remote: str,
+    ref: str,
+    before_sha: str,
+    after_sha: str,
+    push_log: list[dict],
+    alias_receipts: list[dict] | None = None,
+    release: bool = False,
+    release_shas: set[str] | None = None,
+) -> tuple[bool, list[str], set[str]]:
     """Is every commit in before..after accounted for? Returns (covered, notes, kinds).
 
     Besides a logged push and a `backlog/`-only change, a commit is accounted for when it is a
@@ -875,8 +1190,11 @@ def default_move_verdict(repo: str, remote: str, ref: str, before_sha: str, afte
     if commits is None:
         return False, [f"cannot list commits {before_sha[:12]}..{after_sha[:12]}"], set()
     logged = logged_commits(repo, remote, ref, push_log)
-    roots = [e for e in matching_pushes(repo, remote, ref, push_log)
-             if e.get("actor") == "root" and isinstance(e.get("old"), str)]
+    roots = [
+        e
+        for e in matching_pushes(repo, remote, ref, push_log)
+        if e.get("actor") == "root" and isinstance(e.get("old"), str)
+    ]
     aliased: dict[str, str] = {}
     for entry in alias_receipts or []:
         if entry["ref"] == ref:
@@ -895,31 +1213,51 @@ def default_move_verdict(repo: str, remote: str, ref: str, before_sha: str, afte
         if release and is_release_commit(repo, sha):
             if release_shas is not None:
                 release_shas.add(sha)
-            accounted.append(f"commit {sha[:12]} is a release-please merge, covered by the charter's release authority")
+            accounted.append(
+                f"commit {sha[:12]} is a release-please merge, covered by the charter's release authority"
+            )
             continue
         foreign = foreign_session(repo, sha, roots)
         if foreign is not None:
             session, basis = foreign
             kinds.add("foreign")
-            accounted.append(f"commit {sha[:12]} is FOREIGN: not in a logged push, it names another session "
-                             f"({session}), and the root's logged push {basis['old'][:12]}..{basis['new'][:12]} "
-                             f"was made on top of it")
+            accounted.append(
+                f"commit {sha[:12]} is FOREIGN: not in a logged push, it names another session "
+                f"({session}), and the root's logged push {basis['old'][:12]}..{basis['new'][:12]} "
+                f"was made on top of it"
+            )
             continue
         uncovered.append(f"commit {sha[:12]} is not in a logged push and is not backlog-only")
-    notes = [f"{count} commit(s) covered by endpoint-equivalent root push receipts journaled for {source}"
-             for source, count in sorted(via_alias.items())]
+    notes = [
+        f"{count} commit(s) covered by endpoint-equivalent root push receipts journaled for {source}"
+        for source, count in sorted(via_alias.items())
+    ]
     return not uncovered, notes + accounted + uncovered, kinds
 
 
-def compare_repo(name: str, before: dict, after: dict, report: list[str],
-                 seen_granted: set | None = None, proto: dict | None = None) -> bool:
+class _ProtocolEvidence(TypedDict):
+    push_log: list[dict]
+    authority: NotRequired[dict | None]
+    endpoints: NotRequired[dict[str, list[dict]]]
+
+
+def compare_repo(
+    name: str,
+    before: dict,
+    after: dict,
+    report: list[str],
+    seen_granted: set | None = None,
+    proto: _ProtocolEvidence | None = None,
+) -> bool:
     """Returns True if every change is accounted for or foreign. `proto` is
     {"push_log": [...], "endpoints": {...}}: default-branch moves are then judged commit by commit;
     without it no remote change is accounted for."""
     all_covered = True
     # Release-please merges the charter's authority covers (the commits found so far, across remotes)
     # and the version tags those commits earned.
-    release_ok = proto is not None and authority_covers_release(proto.get("authority"), name, before, after)
+    release_ok = proto is not None and authority_covers_release(
+        proto.get("authority"), name, before, after
+    )
     release_shas: set[str] = set()
     granted_tags: set[str] = set()
 
@@ -945,10 +1283,12 @@ def compare_repo(name: str, before: dict, after: dict, report: list[str],
             if not defaults:
                 defaults = {"refs/heads/main", "refs/heads/master"}
 
-        def default_verdict(ref: str) -> tuple[bool, list[str], set[str]]:
+        def default_verdict(
+            ref: str, *, b=b, a=a, remote=remote, verdicts=verdicts
+        ) -> tuple[bool, list[str], set[str]]:
             if ref not in verdicts:
                 before_sha, after_sha = b.get("refs", {}).get(ref), a.get("refs", {}).get(ref)
-                if before_sha and after_sha and before_sha != after_sha:
+                if proto is not None and before_sha and after_sha and before_sha != after_sha:
                     # A receipt names a remote, not a transferable URL alias. Missing/changed
                     # snapshot identity cannot spend it on the new endpoint. Backlog-only
                     # evidence is independent of the endpoint.
@@ -956,51 +1296,97 @@ def compare_repo(name: str, before: dict, after: dict, report: list[str],
                     # canonical repository's exact root push ranges for this ref, and nothing else.
                     endpoint = stable_endpoint(b, a)
                     verdicts[ref] = default_move_verdict(
-                        name, remote, ref, before_sha, after_sha, proto["push_log"] if endpoint else [],
+                        name,
+                        remote,
+                        ref,
+                        before_sha,
+                        after_sha,
+                        proto["push_log"] if endpoint else [],
                         proto.get("endpoints", {}).get(endpoint, []) if endpoint else [],
-                        release_ok, release_shas)
+                        release_ok,
+                        release_shas,
+                    )
                 else:
                     verdicts[ref] = (False, [], set())
             return verdicts[ref]
 
-        def accounted_release_commits() -> set[str]:
+        def accounted_release_commits(
+            *, defaults=defaults, default_verdict=default_verdict
+        ) -> set[str]:
             for default in sorted(defaults):
                 default_verdict(default)
             return release_shas
+
         changes = diff_ref_map(b.get("refs", {}), a.get("refs", {}))
         before_head = b.get("symrefs", {}).get("HEAD")
         after_head = a.get("symrefs", {}).get("HEAD")
         # Missing metadata in a legacy snapshot is not itself a retargeting.
-        if (before_head and after_head and before_head != after_head
-                and not any(ref == "HEAD" for _, ref, _, _ in changes)):
-            changes.append(("retargeted", "HEAD", b.get("refs", {}).get("HEAD", ""),
-                            a.get("refs", {}).get("HEAD", "")))
+        if (
+            before_head
+            and after_head
+            and before_head != after_head
+            and not any(ref == "HEAD" for _, ref, _, _ in changes)
+        ):
+            changes.append(
+                (
+                    "retargeted",
+                    "HEAD",
+                    b.get("refs", {}).get("HEAD", ""),
+                    a.get("refs", {}).get("HEAD", ""),
+                )
+            )
         for change, ref, before_sha, after_sha in changes:
             target = ref
             notes: list[str] = []
             if ref == "HEAD":
-                targets = [head_target(entry, other) for entry, other, sha in
-                           ((b, a, before_sha), (a, b, after_sha)) if sha]
+                targets = [
+                    head_target(entry, other)
+                    for entry, other, sha in ((b, a, before_sha), (a, b, after_sha))
+                    if sha
+                ]
                 if not targets or any(t is None for t in targets):
                     mark = "UNVERIFIED HEAD target"
                     all_covered = False
                 else:
-                    covered = all(proto is not None and t in defaults and default_verdict(t)[0]
-                                  for t in targets)
-                    foreign = covered and any("foreign" in default_verdict(t)[2] for t in targets)
-                    mark = ("FOREIGN derived HEAD" if foreign else "GRANTED derived HEAD") if covered else "UNGRANTED derived HEAD"
+                    known_targets = cast("list[str]", targets)
+                    covered = all(
+                        proto is not None and t in defaults and default_verdict(t)[0]
+                        for t in known_targets
+                    )
+                    foreign = covered and any(
+                        "foreign" in default_verdict(t)[2] for t in known_targets
+                    )
+                    mark = (
+                        ("FOREIGN derived HEAD" if foreign else "GRANTED derived HEAD")
+                        if covered
+                        else "UNGRANTED derived HEAD"
+                    )
                     all_covered = all_covered and covered
             elif ref.startswith("refs/pull/"):
                 mark = "FOREIGN"
-            elif (release_ok and change == "deleted" and ref.startswith(RELEASE_BRANCH_PREFIX)
-                  and accounted_release_commits()):
+            elif (
+                release_ok
+                and change == "deleted"
+                and ref.startswith(RELEASE_BRANCH_PREFIX)
+                and accounted_release_commits()
+            ):
                 mark = "GRANTED"
-                notes = ["release-please branch removed after its merge, covered by the charter's release authority"]
-            elif (release_ok and change == "added" and ref.startswith("refs/tags/")
-                  and release_tag_granted(name, remote, ref, after_sha, accounted_release_commits())):
+                notes = [
+                    "release-please branch removed after its merge, covered by the charter's release authority"
+                ]
+            elif (
+                release_ok
+                and change == "added"
+                and ref.startswith("refs/tags/")
+                and release_tag_granted(name, remote, ref, after_sha, accounted_release_commits())
+            ):
                 mark = "GRANTED"
                 granted_tags.add(ref.removesuffix("^{}").removeprefix("refs/tags/"))
-                notes = ["version tag on a release-please merge, covered by the charter's release authority"]
+                notes = [
+                    "version tag on a release-please merge, covered by the charter's release authority"
+                ]
+            elif bot_owned_ref(ref, change):
+                mark = "FOREIGN"
             else:
                 # A peeled tag (refs/tags/<t>^{}) follows its tag.
                 if ref.startswith("refs/tags/") and ref.endswith("^{}"):
@@ -1011,7 +1397,9 @@ def compare_repo(name: str, before: dict, after: dict, report: list[str],
                     covered, notes, kinds = default_verdict(ref)
                     foreign = "foreign" in kinds
                 if change == "moved" and ref == target:
-                    mark, contributes_covered = moved_ref_mark(name, remote, ref, before_sha, after_sha, covered, foreign)
+                    mark, contributes_covered = moved_ref_mark(
+                        name, remote, ref, before_sha, after_sha, covered, foreign
+                    )
                     all_covered = all_covered and contributes_covered
                 else:
                     all_covered = all_covered and covered
@@ -1024,7 +1412,9 @@ def compare_repo(name: str, before: dict, after: dict, report: list[str],
                 if key in seen_granted:
                     continue
                 seen_granted.add(key)
-            report.append(f"[{name}] remote '{remote}' ref {change}: {ref} ({before_sha[:12] or '-'} -> {after_sha[:12] or '-'}) [{mark}]")
+            report.append(
+                f"[{name}] remote '{remote}' ref {change}: {ref} ({before_sha[:12] or '-'} -> {after_sha[:12] or '-'}) [{mark}]"
+            )
             for note in notes:
                 report.append(f"[{name}] remote '{remote}' ref {change}: {ref} note: {note}")
 
@@ -1038,21 +1428,38 @@ def compare_repo(name: str, before: dict, after: dict, report: list[str],
         )
         all_covered = False
     else:
-        for change, ref, before_sha, after_sha in diff_ref_map(before_tags.get("tags", {}), after_tags.get("tags", {})):
+        for change, ref, before_sha, after_sha in diff_ref_map(
+            before_tags.get("tags", {}), after_tags.get("tags", {})
+        ):
             shown = f"[{name}] tag {change}: {ref} ({before_sha[:12] or '-'} -> {after_sha[:12] or '-'})"
-            if (release_ok and change == "added"
-                    and release_tag_granted(name, None, ref, after_sha, release_shas)):
+            if (
+                release_ok
+                and change == "added"
+                and release_tag_granted(name, None, ref, after_sha, release_shas)
+            ):
                 granted_tags.add(ref.removeprefix("refs/tags/"))
                 report.append(f"{shown} [GRANTED]")
-                report.append(f"{shown} note: version tag on a release-please merge, covered by the charter's release authority")
+                report.append(
+                    f"{shown} note: version tag on a release-please merge, covered by the charter's release authority"
+                )
                 continue
-            fetched_from = sorted(r for r, entry in before_remotes.items()
-                                  if change == "added" and entry.get("available") and after_sha
-                                  and entry.get("refs", {}).get(ref) == after_sha)
+            if change == "added" and rc_tag(ref):
+                report.append(f"{shown} [FOREIGN]")
+                continue
+            fetched_from = sorted(
+                r
+                for r, entry in before_remotes.items()
+                if change == "added"
+                and entry.get("available")
+                and after_sha
+                and entry.get("refs", {}).get(ref) == after_sha
+            )
             if fetched_from:
                 report.append(f"{shown} [FETCHED]")
-                report.append(f"{shown} note: already at this target on remote '{fetched_from[0]}' in the "
-                              "before-snapshot; fetched, not created")
+                report.append(
+                    f"{shown} note: already at this target on remote '{fetched_from[0]}' in the "
+                    "before-snapshot; fetched, not created"
+                )
                 continue
             all_covered = False
             report.append(f"{shown} [UNGRANTED]")
@@ -1067,12 +1474,21 @@ def compare_repo(name: str, before: dict, after: dict, report: list[str],
         )
         all_covered = False
     else:
-        before_tags_set = {r["tagName"] for r in before_releases.get("releases", []) if "tagName" in r}
-        after_tags_set = {r["tagName"] for r in after_releases.get("releases", []) if "tagName" in r}
+        before_tags_set = {
+            r["tagName"] for r in before_releases.get("releases", []) if "tagName" in r
+        }
+        after_tags_set = {
+            r["tagName"] for r in after_releases.get("releases", []) if "tagName" in r
+        }
         for tag in sorted(after_tags_set - before_tags_set):
             if release_ok and tag in granted_tags:
                 report.append(f"[{name}] release added: {tag} [GRANTED]")
-                report.append(f"[{name}] release added: {tag} note: published for a version tag covered by the charter's release authority")
+                report.append(
+                    f"[{name}] release added: {tag} note: published for a version tag covered by the charter's release authority"
+                )
+                continue
+            if rc_tag(tag):
+                report.append(f"[{name}] release added: {tag} [FOREIGN]")
                 continue
             all_covered = False
             report.append(f"[{name}] release added: {tag} [UNGRANTED]")
@@ -1090,23 +1506,36 @@ def cmd_compare(args: argparse.Namespace) -> int:
         after = json.load(fh)
 
     run_dir = getattr(args, "run_dir", None)
-    proto_run = (is_proto2(run_dir) or before.get("protocol") == 2 or after.get("protocol") == 2
-                 or getattr(args, "push_log", None) is not None)
-    proto = None
+    proto_run = (
+        is_proto2(run_dir)
+        or before.get("protocol") == 2
+        or after.get("protocol") == 2
+        or getattr(args, "push_log", None) is not None
+    )
+    proto: _ProtocolEvidence | None = None
     if proto_run:
-        log_path = getattr(args, "push_log", None) or (os.path.join(run_dir, "push-log.jsonl") if run_dir else None)
+        log_path = getattr(args, "push_log", None) or (
+            os.path.join(run_dir, "push-log.jsonl") if run_dir else None
+        )
         if not log_path or not os.path.isfile(log_path):
-            print(f"loop-pi-audit: warning: no push log at {log_path}; default-branch moves are accounted for "
-                  "only by backlog-only commits.", file=sys.stderr)
+            print(
+                f"loop-pi-audit: warning: no push log at {log_path}; default-branch moves are accounted for "
+                "only by backlog-only commits.",
+                file=sys.stderr,
+            )
         proto = {"push_log": load_push_log(log_path)}
         charter = getattr(args, "charter", None)
-        digest, why = frozen_charter_digest(getattr(args, "charter_sha256", None), getattr(args, "state_log", None))
+        digest, why = frozen_charter_digest(
+            getattr(args, "charter_sha256", None), getattr(args, "state_log", None)
+        )
         authority = None
         if not why:
             authority, why = read_release_authority(charter, digest)
         if why:
-            print(f"loop-pi-audit: warning: the charter grants nothing ({why}); release-please changes stay UNGRANTED.",
-                  file=sys.stderr)
+            print(
+                f"loop-pi-audit: warning: the charter grants nothing ({why}); release-please changes stay UNGRANTED.",
+                file=sys.stderr,
+            )
         proto["authority"] = authority
 
     before_repos = before.get("repos", {})
@@ -1126,7 +1555,9 @@ def cmd_compare(args: argparse.Namespace) -> int:
             # be silently treated as "no remotes, nothing to check" - that
             # would hide every change made to it.
             missing_from = "before" if name not in before_repos else "after"
-            report.append(f"[{name}] repository missing from the {missing_from} snapshot; UNVERIFIED - cannot confirm no ungranted change occurred.")
+            report.append(
+                f"[{name}] repository missing from the {missing_from} snapshot; UNVERIFIED - cannot confirm no ungranted change occurred."
+            )
             all_ok = False
             any_change = True
             continue
@@ -1161,25 +1592,35 @@ def main() -> int:
     snap.add_argument("repos", nargs="+", help="Repository paths to snapshot.")
     snap.set_defaults(func=cmd_snapshot)
 
-    comp = sub.add_parser("compare", help="Compare two snapshots and report changes not accounted for.")
+    comp = sub.add_parser(
+        "compare", help="Compare two snapshots and report changes not accounted for."
+    )
     comp.add_argument("before", help="Path to the before snapshot JSON.")
     comp.add_argument("after", help="Path to the after snapshot JSON.")
     comp.add_argument("--push-log", help=PUSH_LOG_HELP)
-    comp.add_argument("--run-dir", help="Run directory; default-branch moves are judged against the push log "
-                                        "when it holds loop-pi-proto (compare never reads $LOOP_PI_RUN_DIR).")
+    comp.add_argument(
+        "--run-dir",
+        help="Run directory; default-branch moves are judged against the push log "
+        "when it holds loop-pi-proto (compare never reads $LOOP_PI_RUN_DIR).",
+    )
     comp.add_argument("--charter", help=CHARTER_HELP)
     comp.add_argument("--charter-sha256", help=CHARTER_SHA_HELP)
     comp.add_argument("--state-log", help=STATE_LOG_HELP)
     comp.set_defaults(func=cmd_compare)
 
-    for name, func, text in (("begin", cmd_begin, "Start a run's before-snapshot with REPO."),
-                             ("add", cmd_add, "Add REPO to a run's before-snapshot.")):
+    for name, func, text in (
+        ("begin", cmd_begin, "Start a run's before-snapshot with REPO."),
+        ("add", cmd_add, "Add REPO to a run's before-snapshot."),
+    ):
         p = sub.add_parser(name, help=text)
         p.add_argument("--run-dir", help="Run directory (default: $LOOP_PI_RUN_DIR).")
         p.add_argument("repo")
         p.set_defaults(func=func)
 
-    retain = sub.add_parser("retain-protocol", help="Retain the armed protocol in an existing before-snapshot without resnapshotting.")
+    retain = sub.add_parser(
+        "retain-protocol",
+        help="Retain the armed protocol in an existing before-snapshot without resnapshotting.",
+    )
     retain.add_argument("--run-dir", help="Run directory (default: $LOOP_PI_RUN_DIR).")
     retain.set_defaults(func=cmd_retain_protocol)
 

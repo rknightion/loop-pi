@@ -6,7 +6,7 @@
   loop-state digest <log> [--json]
   loop-state check <log>
 
-Stdlib only; runs under Python 3.9 (macOS /usr/bin/python3).
+Stdlib only; needs Python 3.15 or later (it re-runs itself there, see the python-floor block below).
 
 Run dir (`--run-dir DIR` on append, else $LOOP_PI_RUN_DIR; a $LOOP_PI_RUN_DIR that holds
 `loop-pi-proto` wins over a different `--run-dir`, with a warning): when it holds `loop-pi-proto`, a
@@ -17,14 +17,78 @@ Exit codes: 0 ok; 2 append rejected (validation error, a second `open`, a pre-gr
 unlicensed budget close) or usage error;
 1 digest/check failure (unreadable log, or the first invalid line for `check`).
 """
+
 from __future__ import annotations
+
+# python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 15):
+    import os
+    import subprocess
+
+    def _on_path(name):
+        # Absolute PATH entries only: "." or an empty entry would run a file from the caller's directory.
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            path = os.path.join(directory, name)
+            if os.path.isabs(directory) and os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        return None
+
+    def _uv_python(uv, args, capture):
+        # uv only resolves an interpreter, from "/" with --directory, its environment and config cleared, so a
+        # project, .venv, VIRTUAL_ENV, UV_WORKING_DIR or uv.toml in the caller's directory is never consulted.
+        try:
+            done = subprocess.run(
+                [uv, "--directory", "/", "python", *args],
+                check=False,
+                cwd="/",
+                env=dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if capture else None,
+                text=True,
+            )
+        except OSError:
+            return None
+        found = done.stdout.strip() if capture and done.returncode == 0 else ""
+        if (
+            os.path.isabs(found)
+            and os.path.isfile(found)
+            and os.access(found, os.X_OK)
+            and ".venv" not in found.split(os.sep)
+            and ".venv" not in os.path.realpath(found).split(os.sep)
+        ):
+            return found
+        return None
+
+    _python = _on_path("python3.15")
+    for _path in ("/opt/homebrew/bin/python3.15", "/home/linuxbrew/.linuxbrew/bin/python3.15"):
+        if not _python and os.path.isfile(_path) and os.access(_path, os.X_OK):
+            _python = _path
+    _uv = _on_path("uv")
+    if not _python and _uv:
+        _find = ["find", "--no-project", "--no-config", "--no-python-downloads", "3.15"]
+        _python = _uv_python(_uv, _find, True)
+        if not _python:
+            _uv_python(_uv, ["install", "--no-config", "3.15"], False)
+            _python = _uv_python(_uv, _find, True)
+    if not _python:
+        sys.exit(
+            os.path.basename(sys.argv[0])
+            + " needs Python 3.15 or later and found "
+            + sys.version.split()[0]
+            + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again."
+        )
+    os.execv(_python, [_python] + sys.argv)
+# python-floor: end
 
 import fcntl
 import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 VERSION = 1
 DIGEST_MAX_BYTES = 4096
@@ -43,7 +107,7 @@ OWNED = "owned"
 LEGACY = "legacy"  # a retired field older logs and roots still carry: any value, never read
 ARTIFACT = "artifact"
 
-STATUS = ("complete", "partial", "blocked", "failed")
+STATUS = ("complete", "candidate", "partial", "blocked", "failed")
 TIER = ("routine", "guarded")
 
 # ev -> (required {field: type}, optional {field: type}); a tuple type is an enum of strings.
@@ -63,9 +127,16 @@ SCHEMA = {
     ),
     "dispatch": (
         {"lane": STR, "task": STR, "agent": STR, "run": STR, "base": STR},
-        {"deadline": STR, "model": STR, "effort": STR, "surface": STR,
-         "tier": TIER, "tasks": STRLIST, "kind": ("work", "review"),
-         "recovery_of": STR},
+        {
+            "deadline": STR,
+            "model": STR,
+            "effort": STR,
+            "surface": STR,
+            "tier": TIER,
+            "tasks": STRLIST,
+            "kind": ("work", "review"),
+            "recovery_of": STR,
+        },
     ),
     "return": (
         {"lane": STR, "run": STR, "status": STATUS},
@@ -134,34 +205,34 @@ def _check_value(field, kind, value):
     """Return None when value fits kind, else a message."""
     if isinstance(kind, tuple):
         if not isinstance(value, str) or value not in kind:
-            return "%s must be one of %s" % (field, "|".join(kind))
+            return f"{field} must be one of {'|'.join(kind)}"
         return None
     if kind == ARTIFACT:
         if not isinstance(value, str) or not value.startswith("/") or "\x00" in value:
-            return "%s must be an absolute path without NUL" % field
+            return f"{field} must be an absolute path without NUL"
     elif kind == STR:
         if not isinstance(value, str) or value == "":
-            return "%s must be a non-empty string" % field
+            return f"{field} must be a non-empty string"
     elif kind == STR_OR_NULL:
         if value is not None and (not isinstance(value, str) or value == ""):
-            return "%s must be a non-empty string or null" % field
+            return f"{field} must be a non-empty string or null"
     elif kind == INT:
         if not _is_int(value):
-            return "%s must be an integer" % field
+            return f"{field} must be an integer"
     elif kind == INT_OR_NULL:
         if value is not None and not _is_int(value):
-            return "%s must be an integer or null" % field
+            return f"{field} must be an integer or null"
     elif kind == BOOL:
         if not isinstance(value, bool):
-            return "%s must be true or false" % field
+            return f"{field} must be true or false"
     elif kind == STRLIST:
         if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-            return "%s must be a list of strings" % field
+            return f"{field} must be a list of strings"
     elif kind == OWNED:
         ok = isinstance(value, str) and value != ""
         ok = ok or (isinstance(value, list) and all(isinstance(x, str) for x in value))
         if not ok:
-            return "%s must be a string or a list of strings" % field
+            return f"{field} must be a string or a list of strings"
     return None
 
 
@@ -172,41 +243,41 @@ def validate_event(obj, framed=False):
         raise Rejected("event must be a JSON object")
     ev = obj.get("ev")
     if not isinstance(ev, str) or ev not in SCHEMA:
-        raise Rejected("ev must be one of %s" % "|".join(SCHEMA))
+        raise Rejected(f"ev must be one of {'|'.join(SCHEMA)}")
     required, optional = SCHEMA[ev]
     framing = {"ev", "v", "seq", "ts", "by"}
     for field in obj:
         if field not in required and field not in optional and field not in framing:
             raise Rejected(
-                "%s: unknown field %s; allowed fields: %s"
-                % (ev, field, ", ".join(list(required) + list(optional)))
+                f"{ev}: unknown field {field}; allowed fields: "
+                f"{', '.join(list(required) + list(optional))}"
             )
     for field, kind in required.items():
         if field not in obj:
-            raise Rejected("%s: missing required field %s" % (ev, field))
+            raise Rejected(f"{ev}: missing required field {field}")
         msg = _check_value(field, kind, obj[field])
         if msg:
-            raise Rejected("%s: %s" % (ev, msg))
+            raise Rejected(f"{ev}: {msg}")
     for field, kind in optional.items():
         if field in obj:
             msg = _check_value(field, kind, obj[field])
             if msg:
-                raise Rejected("%s: %s" % (ev, msg))
+                raise Rejected(f"{ev}: {msg}")
     if ev == "heartbeat":
         activity_at(obj["at"])
     if ev == "judgement" and len(obj["text"].encode("utf-8")) > JUDGEMENT_MAX_BYTES:
-        raise Rejected("judgement: text is over %d bytes" % JUDGEMENT_MAX_BYTES)
+        raise Rejected(f"judgement: text is over {JUDGEMENT_MAX_BYTES:d} bytes")
     if framed:
         if obj.get("v") != VERSION or not _is_int(obj.get("v")):
-            raise Rejected("v must be %d" % VERSION)
+            raise Rejected(f"v must be {VERSION:d}")
         if not _is_int(obj.get("seq")) or obj["seq"] < 1:
             raise Rejected("seq must be a positive integer")
         if not isinstance(obj.get("ts"), str) or not TS_RE.match(obj["ts"]):
             raise Rejected("ts must be an ISO UTC timestamp ending in Z")
         if obj.get("by") not in BY_VALUES:
-            raise Rejected("by must be one of %s" % "|".join(BY_VALUES))
+            raise Rejected(f"by must be one of {'|'.join(BY_VALUES)}")
     elif "by" in obj and obj["by"] not in BY_VALUES:
-        raise Rejected("by must be one of %s" % "|".join(BY_VALUES))
+        raise Rejected(f"by must be one of {'|'.join(BY_VALUES)}")
 
 
 def _field_kind(ev, field):
@@ -221,16 +292,16 @@ def parse_kv(ev, pairs):
     out = {"ev": ev}
     for token in pairs:
         if "=" not in token:
-            raise Rejected("expected k=v, got %r" % token)
+            raise Rejected(f"expected k=v, got {token!r}")
         key, raw = token.split("=", 1)
         if not key:
-            raise Rejected("empty key in %r" % token)
+            raise Rejected(f"empty key in {token!r}")
         if key == "by":
             raise Rejected("by is not a k=v field; use --by")
         if key in ("v", "seq", "ts", "ev"):
-            raise Rejected("%s is set by loop-state" % key)
+            raise Rejected(f"{key} is set by loop-state")
         if key in out:
-            raise Rejected("duplicate field %s" % key)
+            raise Rejected(f"duplicate field {key}")
         kind = _field_kind(ev, key) if ev in SCHEMA else None
         try:
             parsed = json.loads(raw)
@@ -259,7 +330,7 @@ def activity_at(at):
     if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z", at):
         raise Rejected("heartbeat: at must be an ISO UTC timestamp ending in Z")
     try:
-        return datetime.fromisoformat(at[:-1] + "+00:00")
+        return datetime.fromisoformat(at)
     except ValueError:
         raise Rejected("heartbeat: at must be a valid ISO UTC timestamp")
 
@@ -273,7 +344,7 @@ def replayed_activity(data, event):
         try:
             previous = json.loads(raw)
             validate_event(previous, framed=True)
-        except (ValueError, Rejected):
+        except ValueError, Rejected:
             continue
         if previous["ev"] != event["ev"]:
             continue
@@ -288,7 +359,7 @@ def replayed_activity(data, event):
 
 
 def utc_now():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _event_seq(raw):
@@ -337,8 +408,8 @@ def _tail_state(data):
                 "line out of the log (`loop-state check <log>` names it), then append again"
             )
         sys.stderr.write(
-            "loop-state: skipped a torn last line (%d bytes, a cut-short write); "
-            "the event starts on a fresh line\n" % len(tail)
+            f"loop-state: skipped a torn last line ({len(tail):d} bytes, a cut-short write); "
+            "the event starts on a fresh line\n"
         )
         prefix = b"\n"
     for raw in reversed(lines):
@@ -390,7 +461,7 @@ def do_append(log_path, event, by, run_dir=None):
         check_budget_close(run_dir)
     by = by or event.get("by") or "root"
     if by not in BY_VALUES:
-        raise Rejected("by must be one of %s" % "|".join(BY_VALUES))
+        raise Rejected(f"by must be one of {'|'.join(BY_VALUES)}")
     parent = os.path.dirname(os.path.abspath(log_path))
     os.makedirs(parent, exist_ok=True)
     fd = os.open(log_path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
@@ -414,7 +485,9 @@ def do_append(log_path, event, by, run_dir=None):
         for key, value in event.items():
             if key not in framed:
                 framed[key] = value
-        line = prefix + (json.dumps(framed, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        line = prefix + (
+            json.dumps(framed, separators=(",", ":"), ensure_ascii=False) + "\n"
+        ).encode("utf-8")
         view = memoryview(line)
         while view:
             written = os.write(fd, view)
@@ -456,7 +529,7 @@ def read_events(path, strict):
         try:
             obj = json.loads(raw.decode("utf-8"))
         except ValueError as exc:
-            yield lineno, None, "not valid JSON (%s)" % exc
+            yield lineno, None, f"not valid JSON ({exc!s})"
             continue
         yield lineno, obj, None
 
@@ -467,17 +540,19 @@ def do_check(path):
     prev = 0
     for lineno, obj, err in read_events(path, True):
         if err == TORN:
-            sys.stderr.write("loop-state: %s: line %d: skipped a torn line (a cut-short write)\n" % (path, lineno))
+            sys.stderr.write(
+                f"loop-state: {path!s}: line {lineno:d}: skipped a torn line (a cut-short write)\n"
+            )
             continue
         if err is None:
             try:
                 validate_event(obj, framed=True)
                 if obj["seq"] != prev + 1:
-                    raise Rejected("seq %s follows %s; expected %d" % (obj["seq"], prev, prev + 1))
+                    raise Rejected(f"seq {obj['seq']!s} follows {prev!s}; expected {prev + 1:d}")
             except Rejected as exc:
                 err = str(exc)
         if err is not None:
-            return "%s: line %d: %s" % (path, lineno, err)
+            return f"{path!s}: line {lineno:d}: {err}"
         prev = obj["seq"]
     return None
 
@@ -538,19 +613,30 @@ def fold(path):
             st["close"] = obj
         elif ev == "admit" and isinstance(obj.get("task"), str):
             t = task(obj["task"])
-            t.update(state="admitted", dispatched=False, accepted=False, landed=False, parked=None,
-                     tier=obj.get("tier"), surfaces=obj.get("surfaces", []))
+            t.update(
+                state="admitted",
+                dispatched=False,
+                accepted=False,
+                landed=False,
+                parked=None,
+                tier=obj.get("tier"),
+                surfaces=obj.get("surfaces", []),
+            )
         elif ev == "dispatch" and isinstance(obj.get("recovery_of"), str):
             # Block generation is a separate live lifecycle, not implementation work.
             st["lanes"][obj.get("run")] = {
-                "lane": obj.get("lane"), "task": obj.get("task"),
-                "agent": obj.get("agent"), "deadline": obj.get("deadline"),
+                "lane": obj.get("lane"),
+                "task": obj.get("task"),
+                "agent": obj.get("agent"),
+                "deadline": obj.get("deadline"),
                 "recovery_of": obj["recovery_of"],
             }
         elif ev == "dispatch" and isinstance(obj.get("task"), str):
             t = task(obj["task"])
-            overlapping = any(i.get("task") == obj["task"] and not i.get("recovery_of")
-                              for i in st["lanes"].values())
+            overlapping = any(
+                i.get("task") == obj["task"] and not i.get("recovery_of")
+                for i in st["lanes"].values()
+            )
             t["overlap_runs"] = (t["overlap_runs"] if overlapping else set()) | {obj.get("run")}
             lane, run = obj.get("lane"), obj.get("run")
             t.update(
@@ -594,7 +680,8 @@ def fold(path):
                 if not t["landed"] or obj.get("landed") is True:
                     t["sha"] = obj.get("sha")
                 t["state"] = "landed" if t["landed"] else "returned"
-                t["dispatched"] = obj.get("status") == "complete"
+                # A candidate needs root proof, not another implementation dispatch.
+                t["dispatched"] = obj.get("status") in ("complete", "candidate")
                 if obj.get("landed") is True:
                     t["landed"] = True
                     t["state"] = "landed"
@@ -603,7 +690,9 @@ def fold(path):
             if obj.get("accepted") is True:
                 t.update(accepted=True, state="accepted", reason=obj.get("reason"))
             else:
-                t.update(accepted=False, dispatched=False, state="rejected", reason=obj.get("reason"))
+                t.update(
+                    accepted=False, dispatched=False, state="rejected", reason=obj.get("reason")
+                )
         elif ev == "park" and isinstance(obj.get("task"), str):
             t = task(obj["task"])
             t.update(parked=obj.get("needs"), state="parked", reason=obj.get("reason"))
@@ -614,7 +703,11 @@ def fold(path):
             tid = obj.get("task")
             if not isinstance(tid, str):
                 tid = next(
-                    (i for i, t in st["tasks"].items() if t["landed"] and t["sha"] == obj.get("sha")),
+                    (
+                        i
+                        for i, t in st["tasks"].items()
+                        if t["landed"] and t["sha"] == obj.get("sha")
+                    ),
                     None,
                 )
             if tid in st["tasks"]:
@@ -642,27 +735,38 @@ def fold(path):
             constituents = obj.get("tasks")
             if not isinstance(constituents, list) or not constituents:
                 constituents = [obj.get("task")]
-            tiers = [st["tasks"].get(tid, {}).get("tier") if isinstance(tid, str) else None
-                     for tid in constituents]
+            tiers = [
+                st["tasks"].get(tid, {}).get("tier") if isinstance(tid, str) else None
+                for tid in constituents
+            ]
             tier = obj.get("tier")
             if tier not in TIER:
-                tier = ("guarded" if "guarded" in tiers else "routine") if all(t in TIER for t in tiers) else "unknown"
+                tier = (
+                    ("guarded" if "guarded" in tiers else "routine")
+                    if all(t in TIER for t in tiers)
+                    else "unknown"
+                )
             st["audit_lanes"][obj.get("run")] = {
-                "lane": obj.get("lane"), "run": obj.get("run"), "tasks": constituents,
-                "tier": tier, "surface": obj.get("surface"), "kind": obj.get("kind"),
+                "lane": obj.get("lane"),
+                "run": obj.get("run"),
+                "tasks": constituents,
+                "tier": tier,
+                "surface": obj.get("surface"),
+                "kind": obj.get("kind"),
             }
     # Legacy logs lack explicit recovery linkage. A first unfinished outcome
     # from overlapping work must not disappear behind another run's success.
     # Apply only after folding so neither delivery order nor replay can falsely
     # drain the task, and never replace the displayed state of a live successor.
     for t in st["tasks"].values():
-        if t["state"] != "returned" or t["status"] != "complete":
+        if t["state"] != "returned" or t["status"] not in ("complete", "candidate"):
             continue
         for run in sorted(t["overlap_runs"], key=str):
             outcome = st["returns"].get(run)
             if outcome and outcome.get("status") in ("partial", "blocked", "failed"):
-                t.update(status=outcome["status"], dispatched=False,
-                         lane=outcome.get("lane"), run=run)
+                t.update(
+                    status=outcome["status"], dispatched=False, lane=outcome.get("lane"), run=run
+                )
                 if not t["landed"]:
                     t["sha"] = outcome.get("sha")
                 break
@@ -679,7 +783,7 @@ def tier_audit(st):
 
 
 def classify(st):
-    live = set(i["task"] for i in st["lanes"].values())
+    live = {i["task"] for i in st["lanes"].values()}
     parked, admissible, open_tasks = [], [], []
     for tid in st["order"]:
         t = st["tasks"][tid]
@@ -719,28 +823,28 @@ def _task_line(t, level):
     if level >= 1:
         label = t["state"]
         if t["parked"]:
-            label = "parked:%s" % t["parked"]
+            label = f"parked:{t['parked']!s}"
         elif t["status"] and t["state"] == "returned":
-            label = "returned:%s" % t["status"]
+            label = f"returned:{t['status']!s}"
         elif _landed_unfinished(t):
-            label = "landed:%s" % t["status"]
-        return "- %s %s" % (t["id"], label)
-    state = "landed:%s" % t["status"] if _landed_unfinished(t) else t["state"]
-    parts = ["- %s: %s" % (t["id"], state)]
+            label = f"landed:{t['status']!s}"
+        return f"- {t['id']} {label}"
+    state = f"landed:{t['status']!s}" if _landed_unfinished(t) else t["state"]
+    parts = [f"- {t['id']}: {state}"]
     if t["state"] == "dispatched":
-        parts.append("lane=%s run=%s" % (t["lane"], t["run"]))
+        parts.append(f"lane={t['lane']!s} run={t['run']!s}")
         if t["deadline"]:
-            parts.append("deadline=%s" % t["deadline"])
+            parts.append(f"deadline={t['deadline']!s}")
     elif t["state"] == "returned":
-        parts.append("status=%s lane=%s run=%s" % (t["status"], t["lane"], t["run"]))
+        parts.append(f"status={t['status']!s} lane={t['lane']!s} run={t['run']!s}")
     elif t["state"] == "parked":
-        parts.append("needs=%s" % t["parked"])
+        parts.append(f"needs={t['parked']!s}")
         if t["reason"]:
-            parts.append("(%s)" % _clip(t["reason"], 80))
+            parts.append(f"({_clip(t['reason'], 80)})")
     elif t["state"] == "landed" and t["sha"]:
-        parts.append("sha=%s" % _short(t["sha"]))
+        parts.append(f"sha={_short(t['sha'])}")
     elif t["state"] in ("accepted", "rejected", "reverted") and t["reason"]:
-        parts.append("(%s)" % _clip(t["reason"], 80))
+        parts.append(f"({_clip(t['reason'], 80)})")
     return " ".join(parts)
 
 
@@ -749,58 +853,62 @@ def render_digest(st, judgements, task_level):
     out = ["# Loop state"]
     op = st["open"]
     if op:
-        tier = (", tier %s" % op["tier"]) if op.get("tier") else ""
+        tier = f", tier {op['tier']!s}" if op.get("tier") else ""
         out.append(
-            "charter %s%s, root %s (%s)"
-            % (op.get("charter_sha256"), tier, op.get("root"), op.get("root_model"))
+            f"charter {op.get('charter_sha256')!s}{tier}, "
+            f"root {op.get('root')!s} ({op.get('root_model')!s})"
         )
     else:
         out.append("charter unknown (no open event)")
-    status = "seq %d" % st["last_seq"]
+    status = f"seq {st['last_seq']:d}"
     if st["close"]:
-        status += ", closed: %s" % st["close"].get("reason")
+        status += f", closed: {st['close'].get('reason')!s}"
     if st["bad"]:
-        status += ", %d unreadable lines" % st["bad"]
+        status += f", {st['bad']:d} unreadable lines"
     out.append(status)
     if st["has_activity"]:
         if st["heartbeat"]:
-            out.append("last heartbeat: %s" % st["heartbeat"])
+            out.append(f"last heartbeat: {st['heartbeat']}")
         out.append("")
-        out.append("## Root watches (%d)" % len(st["watches"]))
+        out.append(f"## Root watches ({len(st['watches']):d})")
         for watch in st["watches"].values():
-            out.append("- %s deadline %s" % (_clip(watch["what"], 160), watch.get("deadline")))
+            out.append(f"- {_clip(watch['what'], 160)} deadline {watch.get('deadline')!s}")
     out.append("")
     out.append("## Tier audit")
     for tier, counts in summary["by_tier"].items():
-        out.append("- %s: lanes %d reviews %d" % (tier, counts["lanes"], counts["reviews"]))
+        out.append(f"- {tier}: lanes {counts['lanes']:d} reviews {counts['reviews']:d}")
     out.append("")
-    out.append("## Live lanes (%d)" % summary["live_lanes"])
+    out.append(f"## Live lanes ({summary['live_lanes']:d})")
     for run, info in st["lanes"].items():
-        line = "- %s task %s run %s" % (info["lane"], info["task"], run)
+        line = f"- {info['lane']!s} task {info['task']!s} run {run!s}"
         if info["deadline"]:
-            line += " deadline %s" % info["deadline"]
+            line += f" deadline {info['deadline']!s}"
         out.append(line)
     out.append("")
-    out.append("## Admissible (%d)" % len(summary["admissible"]))
+    out.append(f"## Admissible ({len(summary['admissible']):d})")
     out.append(", ".join(summary["admissible"]) if summary["admissible"] else "none")
     out.append("")
     tasks = [st["tasks"][i] for i in st["order"]]
     if task_level >= 3:
-        out.append("## Tasks (%d, detail omitted)" % len(tasks))
+        out.append(f"## Tasks ({len(tasks):d}, detail omitted)")
     else:
         if task_level == 2:
-            shown = [t for t in tasks if t["state"] not in ("landed", "accepted") or _landed_unfinished(t)]
-            out.append("## Tasks (%d, %d done omitted)" % (len(tasks), len(tasks) - len(shown)))
+            shown = [
+                t
+                for t in tasks
+                if t["state"] not in ("landed", "accepted") or _landed_unfinished(t)
+            ]
+            out.append(f"## Tasks ({len(tasks):d}, {len(tasks) - len(shown):d} done omitted)")
         else:
             shown = tasks
-            out.append("## Tasks (%d)" % len(tasks))
+            out.append(f"## Tasks ({len(tasks):d})")
         for t in shown:
             out.append(_task_line(t, task_level))
     out.append("")
-    out.append("## Judgements (last %d)" % len(judgements))
+    out.append(f"## Judgements (last {len(judgements):d})")
     for j in judgements:
-        scope = " ".join("%s=%s" % (k, j[k]) for k in ("task", "lane") if j.get(k))
-        out.append("- #%s%s %s" % (j.get("seq"), (" " + scope) if scope else "", _clip(j["text"], 400)))
+        scope = " ".join(f"{k}={j[k]!s}" for k in ("task", "lane") if j.get(k))
+        out.append(f"- #{j.get('seq')!s}{' ' + scope if scope else ''} {_clip(j['text'], 400)}")
     return "\n".join(out) + "\n"
 
 
@@ -867,8 +975,10 @@ def cmd_append(args):
         # The environment's marked run dir is authoritative: an agent-supplied --run-dir must not
         # point the budget-close check at a dir without the marker or the facts.
         if run_dir and os.path.realpath(run_dir) != os.path.realpath(env_dir):
-            sys.stderr.write("loop-state: warning: ignoring --run-dir %s; LOOP_PI_RUN_DIR %s holds "
-                             "loop-pi-proto and is used instead\n" % (run_dir, env_dir))
+            sys.stderr.write(
+                f"loop-state: warning: ignoring --run-dir {run_dir}; LOOP_PI_RUN_DIR {env_dir} holds "
+                "loop-pi-proto and is used instead\n"
+            )
         run_dir = env_dir
     else:
         run_dir = run_dir or env_dir
@@ -881,16 +991,16 @@ def cmd_append(args):
         try:
             event = json.loads(sys.stdin.read())
         except ValueError as exc:
-            raise Rejected("stdin is not valid JSON (%s)" % exc)
+            raise Rejected(f"stdin is not valid JSON ({exc!s})")
         if not isinstance(event, dict):
             raise Rejected("event must be a JSON object")
         for key in ("v", "seq", "ts"):
             if key in event:
-                raise Rejected("%s is set by loop-state" % key)
+                raise Rejected(f"{key} is set by loop-state")
     framed = do_append(log_path, event, by, run_dir)
     for warning in telemetry_warnings(framed):
-        sys.stderr.write("loop-state: warning: %s\n" % warning)
-    sys.stdout.write("seq=%d\n" % framed["seq"])
+        sys.stderr.write(f"loop-state: warning: {warning}\n")
+    sys.stdout.write(f"seq={framed['seq']:d}\n")
     return 0
 
 
@@ -899,8 +1009,10 @@ def telemetry_warnings(event):
     leaves the audit split unknown, so name the field."""
     out = []
     if event["ev"] == "admit" and "tier" not in event:
-        out.append("admit %s has no tier; pass tier=routine|guarded so its lanes and reviews "
-                   "are audited by tier" % event["task"])
+        out.append(
+            f"admit {event['task']} has no tier; pass tier=routine|guarded so its lanes and reviews "
+            "are audited by tier"
+        )
     return out
 
 
@@ -913,7 +1025,7 @@ def cmd_digest(args):
     try:
         st = fold(rest[0])
     except OSError as exc:
-        sys.stderr.write("loop-state: cannot read %s: %s\n" % (rest[0], exc.strerror))
+        sys.stderr.write(f"loop-state: cannot read {rest[0]}: {exc.strerror!s}\n")
         return 1
     if as_json:
         sys.stdout.write(json.dumps(classify(st), separators=(",", ":")) + "\n")
@@ -929,10 +1041,10 @@ def cmd_check(args):
     try:
         err = do_check(args[0])
     except OSError as exc:
-        sys.stderr.write("loop-state: cannot read %s: %s\n" % (args[0], exc.strerror))
+        sys.stderr.write(f"loop-state: cannot read {args[0]}: {exc.strerror!s}\n")
         return 1
     if err:
-        sys.stderr.write("loop-state: %s\n" % err)
+        sys.stderr.write(f"loop-state: {err}\n")
         return 1
     return 0
 
@@ -950,12 +1062,12 @@ def main(argv):
         if cmd == "check":
             return cmd_check(args)
     except Rejected as exc:
-        sys.stderr.write("loop-state: %s\n" % exc)
+        sys.stderr.write(f"loop-state: {exc!s}\n")
         return 2
     except OSError as exc:
-        sys.stderr.write("loop-state: %s\n" % exc)
+        sys.stderr.write(f"loop-state: {exc!s}\n")
         return 1
-    sys.stderr.write("loop-state: unknown command %r\n" % cmd)
+    sys.stderr.write(f"loop-state: unknown command {cmd!r}\n")
     return 2
 
 

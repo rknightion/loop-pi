@@ -37,6 +37,7 @@ interface RawStatus {
   sessionFile?: unknown;
   mode?: unknown;
   startedAt?: unknown;
+  endedAt?: unknown;
   lastUpdate?: unknown;
   steps?: unknown;
 }
@@ -53,14 +54,26 @@ export function sessionScope(sessionFile: string | null | undefined): string | n
   return sessionFile.slice(0, -".jsonl".length);
 }
 
+// A refresh lists every active run, so an unchanged status.json is not read and parsed again: the
+// parse is keyed by path and by the file's identity (inode, size, mtime, ctime). A run rewritten in
+// place changes at least one of them. listNestedRuns drops entries for runs that left the index.
+const statusCache = new Map<string, { key: string; status: RawStatus | null }>();
+
 function readStatus(runsDir: string, id: string): RawStatus | null {
   if (!SAFE_ID.test(id)) return null;
   const path = join(runsDir, id, "status.json");
   try {
-    if (statSync(path).size > MAX_STATUS_BYTES) return null;
+    const stat = statSync(path);
+    if (stat.size > MAX_STATUS_BYTES) return null;
+    const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const cached = statusCache.get(path);
+    if (cached?.key === key) return cached.status;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as RawStatus) : null;
+    const status = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as RawStatus) : null;
+    statusCache.set(path, { key, status });
+    return status;
   } catch {
+    statusCache.delete(path);
     return null;
   }
 }
@@ -148,7 +161,10 @@ export function listNestedRuns(runsDir: string | null, sessionKey: string | null
   if (!runsDir || !scope || !sessionKey) return [];
   const laneSessions = new Map<string, string>();
   const candidates: { id: string; status: RawStatus }[] = [];
-  for (const id of activeIds(runsDir)) {
+  const ids = activeIds(runsDir);
+  const indexed = new Set(ids.map((id) => join(runsDir, id, "status.json")));
+  for (const path of statusCache.keys()) if (!indexed.has(path)) statusCache.delete(path);
+  for (const id of ids) {
     const status = readStatus(runsDir, id);
     if (!status) continue;
     const runId = str(status.runId) ?? id;
@@ -169,6 +185,44 @@ export function listNestedRuns(runsDir: string | null, sessionKey: string | null
     if (nested) live.push(nested);
   }
   return live.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id));
+}
+
+export interface OwnRunRecord {
+  id: string;
+  agent: string | null;
+  state: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+}
+
+/** Read a single native record without reconciling or consulting any output or transcript. */
+export function ownRunRecord(runsDir: string, keys: readonly string[], id: string): OwnRunRecord | null {
+  const status = readStatus(runsDir, id);
+  if (!status || typeof status.sessionId !== "string" || !keys.includes(status.sessionId) || status.runId !== id) return null;
+  return { id, agent: agentOf(status), state: str(status.state), startedAt: num(status.startedAt), endedAt: num(status.endedAt) };
+}
+
+export function activeOwnRunRecords(runsDir: string, keys: readonly string[]): OwnRunRecord[] {
+  return activeIds(runsDir).flatMap((id) => {
+    const run = ownRunRecord(runsDir, keys, id);
+    return run && (run.state === "queued" || run.state === "running") ? [run] : [];
+  });
+}
+
+/**
+ * Live (queued or running) runs this session launched itself, read from disk. Unlike the
+ * `subagent:async-started` events, this survives a reload, a resume or a restart of the root.
+ */
+export function listOwnRuns(runsDir: string | null, sessionKey: string | null): { id: string; agent: string | null; startedAt: number | null }[] {
+  if (!runsDir || !sessionKey) return [];
+  const own: { id: string; agent: string | null; startedAt: number | null }[] = [];
+  for (const id of activeIds(runsDir)) {
+    const status = readStatus(runsDir, id);
+    if (!status || status.sessionId !== sessionKey) continue;
+    if (status.state !== "queued" && status.state !== "running") continue;
+    own.push({ id: str(status.runId) ?? id, agent: agentOf(status), startedAt: num(status.startedAt) });
+  }
+  return own;
 }
 
 /**

@@ -17,7 +17,7 @@ const fresh = (prefix: string) => {
   dirs.push(d);
   return d;
 };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 }).trim();
 
 function setup(opts: { marker?: boolean } = {}) {
   const repo = fresh("lw-repo-");
@@ -125,6 +125,7 @@ test("a candidate launch with isolation worktree gets a loop-owned worktree, its
     assert.equal(input.cwd, path);
     assert.equal("isolation" in input, false);
     assert.equal(input.worktree, false, "native default allocation is explicitly suppressed");
+    assert.equal(input.label, "L1", "the run is named by its lane id, never its task id");
     assert.equal(git(path, "rev-parse", "--abbrev-ref", "HEAD"), s.branch("L1"));
     assert.equal(git(path, "rev-parse", "HEAD"), git(s.repo, "rev-parse", "HEAD"));
 
@@ -156,6 +157,119 @@ test("other launches are left alone: no isolation, an unsupported landing, no br
     assert.equal(input.isolation, "worktree", "a legacy run keeps pi-subagents' own worktree");
   } finally {
     legacy.restore();
+  }
+});
+
+test("fresh lane base preflight refreshes tracking refs, fetches exact commits, and refuses missing bases", async () => {
+  const s = setup();
+  try {
+    const origin = fresh("lw-origin-");
+    git(s.repo, "clone", "-q", s.repo, origin);
+    git(origin, "config", "user.email", "t@example.com");
+    git(origin, "config", "user.name", "t");
+    git(origin, "config", "commit.gpgsign", "false");
+    git(s.repo, "remote", "add", "origin", origin);
+    git(s.repo, "fetch", "-q", "origin");
+    const original = git(s.repo, "rev-parse", "HEAD");
+    git(origin, "commit", "-qm", "exact base", "--allow-empty");
+    const exact = git(origin, "rev-parse", "HEAD");
+    git(origin, "commit", "-qm", "fresh tip", "--allow-empty");
+    const tip = git(origin, "rev-parse", "HEAD");
+    assert.equal(git(s.repo, "rev-parse", "origin/main"), original);
+
+    const pinned = await s.launch(brief("L1", "T1"), { worktree: true, options: { baseRef: exact } });
+    assert.equal(pinned.result, undefined, "fetch an absent full commit from origin");
+    assert.equal(git(s.path("L1"), "rev-parse", "HEAD"), exact, "never substitute the remote tip for a pin");
+    assert.equal((pinned.input.options as Record<string, unknown>).baseRef, undefined, "native pi-subagents does not accept a full commit as baseRef");
+
+    const tracked = await s.launch(brief("L2", "T2"), { worktree: true, baseRef: "origin/main" });
+    assert.equal(tracked.result, undefined);
+    assert.equal(git(s.path("L2"), "rev-parse", "HEAD"), tip);
+    assert.equal(git(s.repo, "rev-parse", "HEAD"), original, "fetch does not advance the root branch");
+
+    const existing = branches(s.repo);
+    git(s.repo, "update-ref", "refs/remotes/origin/gone", original);
+    const missing = await s.launch(brief("L3", "T3"), { worktree: true, baseRef: "refs/remotes/origin/gone" });
+    assert.equal(missing.result?.block, true, "a cached tip must not hide a deleted remote branch");
+    assert.match(missing.result?.reason ?? "", /base .*origin\/gone.*could not be fetched.*origin/);
+    assert.equal(missing.input.cwd, undefined);
+    assert.deepEqual(branches(s.repo), existing, "refusal does not allocate another branch");
+  } finally {
+    s.restore();
+  }
+});
+
+for (const route of ["worktree flag", "explicit retained cwd"] as const) {
+  for (const sameBase of [true, false]) {
+    test(`retained pin via ${route}: ${sameBase ? "matches the recorded base" : "refuses a different base"}`, async () => {
+      const s = setup();
+      try {
+        mkdirSync(join(s.repo, "sub"));
+        writeFileSync(join(s.repo, "sub", "seed"), "seed");
+        git(s.repo, "add", "sub/seed");
+        git(s.repo, "commit", "-qm", "base with subdirectory");
+        const pin = git(s.repo, "rev-parse", "HEAD");
+        const task = brief("L1", "T1");
+        const first = await s.launch(task, { worktree: true, baseRef: pin });
+        assert.equal(first.result, undefined);
+        await s.end(first.id, { runId: "run-1" });
+        const path = s.path("L1");
+        const cwd = join(path, "sub");
+        git(path, "commit", "-qm", "lane checkpoint", "--allow-empty");
+        const checkpoint = git(path, "rev-parse", "HEAD");
+        assert.notEqual(checkpoint, pin);
+        const launch = route === "worktree flag" ? { cwd: join(s.repo, "sub"), worktree: true } : { cwd };
+        const ref = sameBase ? pin : checkpoint;
+        const options = route === "worktree flag" ? { options: { baseRef: ref } } : { baseRef: ref };
+        const again = await s.launch(task, { ...launch, ...options });
+        if (sameBase) {
+          assert.equal(again.result, undefined);
+          assert.equal(again.input.baseRef, undefined, "do not forward a full ID to native pi-subagents");
+          assert.equal((again.input.options as Record<string, unknown> | undefined)?.baseRef, undefined, "consume a pin from options too");
+          assert.equal(again.input.worktree, false);
+          assert.equal(again.input.cwd, cwd);
+          await s.end(again.id, { runId: "run-2" });
+          const recorded = s.entries.at(-1)!.data.trees[0];
+          assert.equal(recorded.base, pin, "compare against the allocation base, not the lane's current HEAD");
+          assert.equal(recorded.runCwds["run-2"], "sub");
+        } else {
+          assert.equal(again.result?.block, true, "the current lane HEAD is not its allocation base");
+          assert.match(again.result.reason, /does not match.*recorded base/);
+          assert.deepEqual(again.input, { agent: "worker", task, ...launch, ...options });
+        }
+        assert.deepEqual(branches(s.repo), [s.branch("L1")], "reuse or refusal must not allocate another branch");
+        assert.equal(git(path, "rev-parse", "HEAD"), checkpoint, "no reset or rebase");
+      } finally {
+        s.restore();
+      }
+    });
+  }
+}
+
+test("retained pin does not hide conflicting base fields or malformed options, and leaves named refs alone", async () => {
+  const s = setup();
+  try {
+    const task = brief("L1", "T1");
+    const pin = git(s.repo, "rev-parse", "HEAD");
+    const first = await s.launch(task, { worktree: true, baseRef: pin });
+    assert.equal(first.result, undefined);
+    await s.end(first.id, { runId: "run-1" });
+    for (const extra of [{ worktree: true }, { cwd: s.path("L1") }]) {
+      const conflict = { ...extra, baseRef: "HEAD", options: { baseRef: pin } };
+      const refused = await s.launch(task, conflict);
+      assert.equal(refused.result?.block, true);
+      assert.match(refused.result.reason, /baseRef.*different values/);
+      assert.deepEqual(refused.input, { agent: "worker", task, ...conflict });
+      const malformed = { ...extra, baseRef: pin, options: [] };
+      const untouched = await s.launch(task, malformed);
+      assert.deepEqual(untouched.input, { agent: "worker", task, ...malformed });
+      const named = await s.launch(task, { ...extra, options: { baseRef: "HEAD" } });
+      assert.equal(named.result, undefined);
+      assert.deepEqual(named.input.options, { baseRef: "HEAD" });
+      await s.end(named.id, { isError: true });
+    }
+  } finally {
+    s.restore();
   }
 });
 
@@ -293,8 +407,9 @@ test("a relaunch of the same lane id reuses its worktree; an unsafe lane id is r
     const first = await s.launch(brief("L1", "T1"));
     await s.end(first.id, { runId: "run-1" });
     writeFileSync(join(s.path("L1"), "wip.txt"), "uncommitted");
-    const again = await s.launch(brief("L1", "T1"));
+    const again = await s.launch(brief("L1", "T1"), { isolation: "worktree", label: "Fix login redirect" });
     assert.equal(again.input.cwd, s.path("L1"));
+    assert.equal(again.input.label, "Fix login redirect", "a caller's own label is kept");
     assert.equal(existsSync(join(s.path("L1"), "wip.txt")), true, "the candidate's work is still there");
     const bad = await s.launch(brief("../x", "T9"));
     assert.equal(bad.result?.block, true);
@@ -752,6 +867,231 @@ test("failed launch rollback preserves commits on its branch and only deletes an
   }
 });
 
+/** A lane's candidate patch at the lane policy's path, made the way the policy says: `git diff --binary <base>`. */
+function writeCandidate(runDir: string, lane: string, path: string, base: string): string {
+  writeFileSync(join(path, "work.txt"), "the lane's work\n");
+  git(path, "add", "-N", "--", "work.txt");
+  mkdirSync(join(runDir, lane), { recursive: true });
+  const patch = join(runDir, lane, "candidate.patch");
+  writeFileSync(patch, execFileSync("git", ["diff", "--binary", base], { cwd: path }));
+  return patch;
+}
+
+test("an unverifiable retained worktree is kept and the lane is rebuilt from its base and candidate patch", async () => {
+  const s = setup();
+  try {
+    const base = git(s.repo, "rev-parse", "HEAD");
+    const a = await s.launch(brief("L1", "T1"));
+    await s.end(a.id, { runId: "run-1" });
+    const old = s.path("L1");
+    const patch = writeCandidate(s.runDir, "L1", old, base);
+    // Ownership becomes unknown: the lane's checkout no longer sits on its allocation branch.
+    git(old, "checkout", "-q", "--detach");
+    s.reload();
+    s.emit("subagent:async-complete", { runId: "run-1" });
+
+    const resume = await s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: "resume-1", input: { action: "resume", id: "run-1" } }, s.ctx);
+    assert.equal(resume?.block, true, "a session cannot move to another cwd");
+    const rebuilt = s.path("L1");
+    assert.notEqual(rebuilt, old);
+    assert.match(resume.reason, new RegExp(`rebuilt at ${rebuilt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} from base ${base} and `));
+    assert.ok(resume.reason.includes(patch));
+    assert.equal(readFileSync(join(rebuilt, "work.txt"), "utf8"), "the lane's work\n", "the candidate patch is applied");
+    assert.equal(git(rebuilt, "rev-parse", "HEAD"), base);
+    assert.equal(git(old, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD", "the unverified worktree is left untouched");
+    assert.equal(readFileSync(join(old, "work.txt"), "utf8"), "the lane's work\n");
+    const retry = await s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: "resume-2", input: { action: "resume", id: "run-1" } }, s.ctx);
+    assert.equal(retry?.block, true);
+    assert.ok(retry.reason.includes(`replaced by one rebuilt at ${rebuilt}`), retry.reason);
+    assert.equal(s.path("L1"), rebuilt, "a second resume rebuilds nothing more");
+
+    // The root carries on: a fresh launch of the lane into the rebuilt worktree is accepted.
+    const again = await s.launch(brief("L1", "T1"), { cwd: rebuilt });
+    assert.equal(again.result, undefined);
+    assert.equal(again.input.cwd, rebuilt);
+    await s.end(again.id, { runId: "run-2" });
+    s.emit("subagent:async-complete", { runId: "run-2" });
+
+    // Closeout keeps the unverified worktree and names it, and keeps the dirty rebuilt one too.
+    const lines: string[] = [];
+    const pending: Promise<unknown>[] = [];
+    s.emit("loop-closeout", { lines, pending });
+    await Promise.all(pending);
+    assert.equal(existsSync(old), true);
+    assert.match(lines.join("\n"), /kept unknown: L1~unverified-/);
+  } finally {
+    s.restore();
+  }
+});
+
+test("concurrent resumes of an unverifiable worktree rebuild it once and point at the same rebuilt worktree", async () => {
+  const s = setup();
+  const path = process.env.PATH;
+  try {
+    const base = git(s.repo, "rev-parse", "HEAD");
+    const a = await s.launch(brief("L1", "T1"));
+    await s.end(a.id, { runId: "run-1" });
+    const old = s.path("L1");
+    writeCandidate(s.runDir, "L1", old, base);
+    git(old, "checkout", "-q", "--detach");
+    s.reload();
+    s.emit("subagent:async-complete", { runId: "run-1" });
+    // Hold the first HEAD read (the step a detached allocation fails) until the other resume has
+    // verified and rebuilt, so that verification completes after the lane's record was replaced.
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = fresh("lw-slow-git-");
+    const slots = fresh("lw-slow-git-slots-");
+    writeFileSync(join(bin, "git"), [
+      "#!/bin/sh",
+      'case " $* " in *" symbolic-ref --quiet HEAD "*)',
+      `  i=1; while ! mkdir "${slots}/$i" 2>/dev/null; do i=$((i+1)); done`,
+      // The first caller holds until the test signals that the other resume has finished (bounded, so a
+      // broken test cannot hang): no fixed delay stands in for how long the rebuild takes.
+      `  if [ "$i" = 1 ]; then n=0; while [ ! -e "${slots}/release" ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done; fi;;`,
+      "esac",
+      `exec "${realGit}" "$@"`,
+      "",
+    ].join("\n"), { mode: 0o755 });
+    process.env.PATH = `${bin}:${path}`;
+    const resume = (id: string) => s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input: { action: "resume", id: "run-1" } }, s.ctx);
+    // Start the held resume, wait until it is actually inside the held git call, run the other to
+    // completion, then release the held one.
+    const held = resume("resume-a");
+    const heldDeadline = Date.now() + 120_000;
+    while (!existsSync(join(slots, "1"))) {
+      assert.ok(Date.now() < heldDeadline, "the first resume reached its held git call");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const other = await resume("resume-b");
+    writeFileSync(join(slots, "release"), "");
+    const results = [await held, other];
+    process.env.PATH = path;
+
+    const current = s.path("L1");
+    assert.notEqual(current, old);
+    const worktrees = git(s.repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree "));
+    assert.equal(worktrees.length, 3, `the main checkout, the kept worktree and one rebuild\n${worktrees.join("\n")}`);
+    for (const r of results) {
+      assert.equal(r?.block, true);
+      const named = /rebuilt at (\S+?)[;\s]/.exec(r.reason)?.[1];
+      assert.equal(named, current, r.reason);
+    }
+    const again = await s.launch(brief("L1", "T1"), { cwd: current });
+    assert.equal(again.result, undefined, "the named worktree is the lane's recorded one");
+  } finally {
+    process.env.PATH = path;
+    s.restore();
+  }
+});
+
+test("an unverifiable retained worktree with no candidate patch is refused and nothing is rebuilt", async () => {
+  const s = setup();
+  try {
+    const a = await s.launch(brief("L1", "T1"));
+    await s.end(a.id, { runId: "run-1" });
+    const old = s.path("L1");
+    git(old, "checkout", "-q", "--detach");
+    s.reload();
+    s.emit("subagent:async-complete", { runId: "run-1" });
+    const resume = await s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: "resume-1", input: { action: "resume", id: "run-1" } }, s.ctx);
+    assert.equal(resume?.block, true);
+    assert.match(resume.reason, /ownership or confinement is unknown, and no worktree was rebuilt: there is no candidate patch to rebuild from/);
+    assert.equal(s.path("L1"), old);
+    assert.deepEqual(git(s.repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length, 2);
+  } finally {
+    s.restore();
+  }
+});
+
+test("a rebuild whose rollback fails is recorded, never repeated, and reported at closeout", async () => {
+  const s = setup();
+  try {
+    const base = git(s.repo, "rev-parse", "HEAD");
+    const a = await s.launch(brief("L1", "T1"));
+    await s.end(a.id, { runId: "run-1" });
+    const old = s.path("L1");
+    writeCandidate(s.runDir, "L1", old, base);
+    git(old, "checkout", "-q", "--detach");
+    // A post-checkout hook generates a file the candidate patch also adds: the patch no longer
+    // applies, and the generated file leaves the new worktree dirty, so rollback cannot remove it.
+    const hooks = git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    writeFileSync(join(hooks, "hooks", "post-checkout"), "#!/bin/sh\necho generated > work.txt\n", { mode: 0o755 });
+    s.reload();
+    s.emit("subagent:async-complete", { runId: "run-1" });
+    const listed = () => git(s.repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+    const resume = (id: string) => s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input: { action: "resume", id: "run-1" } }, s.ctx);
+
+    const first = await resume("resume-1");
+    assert.equal(first?.block, true);
+    assert.match(first.reason, /no worktree was rebuilt: the candidate patch does not apply/);
+    assert.equal(s.path("L1"), old, "the lane keeps its recorded allocation");
+    const kept = listed().filter((p) => realpathSync(p) !== realpathSync(s.repo) && realpathSync(p) !== realpathSync(old));
+    assert.equal(kept.length, 1, `one failed rebuild left behind\n${listed().join("\n")}`);
+    const recordedTrees = () => (s.entries.filter((e) => Array.isArray(e.data?.trees)).at(-1)?.data.trees ?? []) as { lane: string; path: string }[];
+    const record = recordedTrees().find((t) => realpathSync(t.path) === realpathSync(kept[0]));
+    assert.ok(record, `the kept rebuild is a recorded allocation\n${JSON.stringify(recordedTrees())}`);
+    assert.notEqual(record.lane, "L1", "it is kept under its own key, never the lane's");
+
+    // A second resume, after a reload as well, makes no second orphan.
+    s.reload();
+    s.emit("subagent:async-complete", { runId: "run-1" });
+    const second = await resume("resume-2");
+    assert.equal(second?.block, true);
+    assert.ok(second.reason.includes(kept[0]) || second.reason.includes(record.path), second.reason);
+    assert.equal(listed().length, 3, `the main checkout, the unverified worktree and the kept rebuild\n${listed().join("\n")}`);
+
+    const lines: string[] = [];
+    const pending: Promise<unknown>[] = [];
+    s.emit("loop-closeout", { lines, pending });
+    await Promise.all(pending);
+    assert.equal(existsSync(kept[0]), true, "a dirty failed rebuild is never removed");
+    assert.ok(lines.join("\n").includes(`kept dirty: ${record.lane}`), lines.join("\n"));
+  } finally {
+    s.restore();
+  }
+});
+
+test("a failed rebuild the operator removed stops blocking the lane once git no longer lists it", async () => {
+  const s = setup();
+  try {
+    const base = git(s.repo, "rev-parse", "HEAD");
+    const a = await s.launch(brief("L1", "T1"));
+    await s.end(a.id, { runId: "run-1" });
+    const old = s.path("L1");
+    writeCandidate(s.runDir, "L1", old, base);
+    git(old, "checkout", "-q", "--detach");
+    const hook = join(git(s.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks", "post-checkout");
+    writeFileSync(hook, "#!/bin/sh\necho generated > work.txt\n", { mode: 0o755 });
+    s.reload();
+    s.emit("subagent:async-complete", { runId: "run-1" });
+    const resume = (id: string) => s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input: { action: "resume", id: "run-1" } }, s.ctx);
+    assert.equal((await resume("resume-1"))?.block, true);
+    const trees = () => (s.entries.filter((e) => Array.isArray(e.data?.trees)).at(-1)?.data.trees ?? []) as { lane: string; path: string; branch: string; rebuildOf?: string }[];
+    const record = trees().find((t) => t.rebuildOf === "L1");
+    assert.ok(record, "the failed rebuild is recorded");
+    rmSync(hook);
+
+    // Deleted but still listed by git: absence is not confirmed, so the lane stays refused.
+    rmSync(record.path, { recursive: true, force: true });
+    const listedStill = await resume("resume-2");
+    assert.equal(listedStill?.block, true);
+    assert.ok(listedStill.reason.includes(record.path), listedStill.reason);
+    assert.equal(s.path("L1"), old);
+
+    git(s.repo, "worktree", "prune");
+    s.reload();
+    s.emit("subagent:async-complete", { runId: "run-1" });
+    const recovered = await resume("resume-3");
+    assert.equal(recovered?.block, true, "a resumed session still cannot move to the new worktree");
+    assert.match(recovered.reason, /was rebuilt at /);
+    assert.notEqual(s.path("L1"), old);
+    assert.equal(trees().some((t) => t.lane === record.lane), false, "the absent record is reconciled away");
+    assert.equal(branches(s.repo).includes(record.branch), false, "its unused branch is gone");
+  } finally {
+    s.restore();
+  }
+});
+
 test("simultaneous resumes retain single-flight ownership during asynchronous identity verification", async () => {
   const s = setup();
   try {
@@ -778,6 +1118,7 @@ test("native naming is opaque, scoped and retains exact task/run identity throug
       assert.equal(a.result, undefined);
       assert.equal(a.input.task, text, "do not redact the governed brief or context");
       assert.equal(a.input.cwd, undefined, "native/default allocations keep package-owned cwd binding");
+      assert.equal(a.input.label, "N1", "the run is named by its lane id; the private task id stays out");
       assert.equal(metadata.key, nativeLaneKey(realpathSync(s.runDir), "N1", task));
       assert.match(String(metadata.key), /^r[0-9a-f]{32}l[0-9a-f]{32}$/);
       if ("lane" in extra) {
@@ -824,6 +1165,7 @@ test("native naming refuses a top-level lane and a different options.lane, as pi
     assert.match(String(conflict.result?.reason), /lane/);
     assert.deepEqual(conflict.input.lane, top, "a refused input must not be healed");
     assert.deepEqual(conflict.input.options, { lane: inner }, "a refused input must not be healed");
+    assert.equal(conflict.input.label, undefined, "a refused input gets no label");
     const same = await s.launch(text, { agent: "reviewer", worktree: true, lane: { ...top }, options: { lane: { ...top } } });
     assert.equal(same.result, undefined, "equal values in both places are one lane, as the package accepts");
     assert.equal((same.input.lane as Record<string, unknown>).key, nativeLaneKey(realpathSync(s.runDir), "N1", "T1"));
@@ -917,6 +1259,7 @@ test("a governed implementation lane may name an explicit cwd inside the tree al
       assert.equal(again.input.worktree, false, "the package's own worktree default is suppressed");
       assert.equal("isolation" in again.input, false);
       assert.equal(again.input.cwd, cwd);
+      assert.equal(again.input.label, "L1", "a launch into the retained cwd is named by its lane id");
       await s.end(again.id, { runId: `again-${basename(cwd)}` });
     }
     const recorded = s.entries.at(-1)!.data.trees.find((t: any) => t.lane === "L1");
@@ -931,6 +1274,7 @@ test("a governed implementation lane may name an explicit cwd inside the tree al
     await s.end(flagged.id, { runId: "run-flagged" });
     const conflicting = await s.launch(brief("L1", "T1"), { cwd: s.path("L1"), isolation: "none" });
     assert.equal(conflicting.result?.block, true);
+    assert.equal(conflicting.input.label, undefined, "a refused launch gets no label");
     // A second writer is refused while the lane's run is live, and admitted once it has finished.
     const live = await s.launch(brief("L1", "T1"), { cwd: s.path("L1") });
     assert.equal(live.result, undefined);

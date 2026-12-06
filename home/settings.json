@@ -1,6 +1,5 @@
 {
   "defaultProjectTrust": "never",
-  "enableInstallTelemetry": false,
   "enabledModels": [
     "openai/gpt-6.2-sol",
     "openai/gpt-6.1-terra",
@@ -9,7 +8,7 @@
   "httpIdleTimeoutMs": 300000,
   "tuiMode": "regular",
   "retry": {
-    "maxRetries": 60,
+    "maxRetries": 16,
     "baseDelayMs": 2000,
     "maxAgentDelayMs": 60000,
     "provider": {
@@ -19,9 +18,9 @@
   "extensions": [
     "-builtin:mcp",
     "-builtin:llama.cpp",
-    "-builtin:codemode",
     "-builtin:tool-search"
   ],
+  "defaultTools": ["+codemode"],
   "packages": [
     { "source": "{{PREFIX}}/node_modules/pi-subagents", "skills": [] }
   ],

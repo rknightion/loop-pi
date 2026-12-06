@@ -58,7 +58,8 @@ export function hasSubagentField(input: unknown, key: string): boolean {
  *  `steeringRecovery: false`: the message stays queued for the child's next boundary and nothing is
  *  interrupted. pi-subagents' own RPC and slash steering force the same value. */
 export function disableSteeringRecovery(input: Record<string, unknown>): void {
-  if (typeof input.action !== "string" || input.action.trim() !== "steer") return;
+  const action = subagentFields(input).action;
+  if (typeof action !== "string" || action.trim() !== "steer") return;
   delete input.steeringRecovery;
   if (input.options === undefined) input.options = {};
   if (isPlainObject(input.options)) input.options.steeringRecovery = false;

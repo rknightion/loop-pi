@@ -26,7 +26,8 @@ test("the rendered custom description refuses workflow, parallel included, and a
   const header = rendered.slice(0, packageAt);
   assert.match(header, /workflow:\s*"parallel"/, "the header names the parallel workflow");
   assert.match(header, /refuse/i);
-  assert.match(header, /async `subagent` call with \{agent, task\}, one call per lane/);
+  assert.match(header, /Only the root may launch or resume lanes\./);
+  assert.match(header, /async `subagent` call with \{agent, task\}; each call is a separate top-level run/);
   // The header's claim holds: the guard refuses the shape the package advertises.
   assert.equal(evaluateSubagentCall({ workflow: "parallel", args: { tasks: [{ agent: "worker", task: "x" }] } }).block, true);
 });

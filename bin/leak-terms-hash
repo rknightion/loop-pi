@@ -11,7 +11,71 @@ normalisation and the findability rule are imported from bin/leak-scan, so the t
 Exit 2 on a malformed line or a literal leak-scan could never find; the message names the line
 number only, never its text.
 """
+
 from __future__ import annotations
+
+# python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 15):
+    import os
+    import subprocess
+
+    def _on_path(name):
+        # Absolute PATH entries only: "." or an empty entry would run a file from the caller's directory.
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            path = os.path.join(directory, name)
+            if os.path.isabs(directory) and os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+        return None
+
+    def _uv_python(uv, args, capture):
+        # uv only resolves an interpreter, from "/" with --directory, its environment and config cleared, so a
+        # project, .venv, VIRTUAL_ENV, UV_WORKING_DIR or uv.toml in the caller's directory is never consulted.
+        try:
+            done = subprocess.run(
+                [uv, "--directory", "/", "python", *args],
+                check=False,
+                cwd="/",
+                env=dict(os.environ, VIRTUAL_ENV="", CONDA_PREFIX=""),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if capture else None,
+                text=True,
+            )
+        except OSError:
+            return None
+        found = done.stdout.strip() if capture and done.returncode == 0 else ""
+        if (
+            os.path.isabs(found)
+            and os.path.isfile(found)
+            and os.access(found, os.X_OK)
+            and ".venv" not in found.split(os.sep)
+            and ".venv" not in os.path.realpath(found).split(os.sep)
+        ):
+            return found
+        return None
+
+    _python = _on_path("python3.15")
+    for _path in ("/opt/homebrew/bin/python3.15", "/home/linuxbrew/.linuxbrew/bin/python3.15"):
+        if not _python and os.path.isfile(_path) and os.access(_path, os.X_OK):
+            _python = _path
+    _uv = _on_path("uv")
+    if not _python and _uv:
+        _find = ["find", "--no-project", "--no-config", "--no-python-downloads", "3.15"]
+        _python = _uv_python(_uv, _find, True)
+        if not _python:
+            _uv_python(_uv, ["install", "--no-config", "3.15"], False)
+            _python = _uv_python(_uv, _find, True)
+    if not _python:
+        sys.exit(
+            os.path.basename(sys.argv[0])
+            + " needs Python 3.15 or later and found "
+            + sys.version.split()[0]
+            + ". Install it (macOS: brew install python@3.15; elsewhere: uv python install 3.15) and run again."
+        )
+    os.execv(_python, [_python] + sys.argv)
+# python-floor: end
 
 import argparse
 import importlib.machinery
@@ -22,8 +86,11 @@ from pathlib import Path
 
 
 def _scanner():
-    loader = importlib.machinery.SourceFileLoader("leak_scan", str(Path(__file__).resolve().parent / "leak-scan"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
+    path = str(Path(__file__).resolve().parent / "leak-scan")
+    loader = importlib.machinery.SourceFileLoader("leak_scan", path)
+    spec = importlib.machinery.ModuleSpec(loader.name, loader, origin=path)
+    # Keep __file__ available to the extensionless script, as with a file-based spec.
+    spec.has_location = True
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
@@ -42,9 +109,13 @@ def convert(text: str, salt: str, scan) -> list[str]:
             raise ValueError(f"line {number}: empty label or pattern")
         if pattern.startswith("lit:"):
             if not scan.literal_findable(pattern[4:]):
-                raise ValueError(f"line {number}: literal is empty or longer than {scan.MAX_NGRAM} tokens; "
-                                 "use a re: line instead")
-            out.append(f"{label}\th:{salt}:{scan.term_hash(salt, scan.normalise_literal(pattern[4:]))}")
+                raise ValueError(
+                    f"line {number}: literal is empty or longer than {scan.MAX_NGRAM} tokens; "
+                    "use a re: line instead"
+                )
+            out.append(
+                f"{label}\th:{salt}:{scan.term_hash(salt, scan.normalise_literal(pattern[4:]))}"
+            )
         elif pattern.startswith(("re:", "h:")):
             out.append(f"{label}\t{pattern}")
         else:
@@ -72,7 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         print(f"leak-terms-hash: {error}", file=sys.stderr)
         return 2
-    except Exception as error:  # the scanner's ScanError, or anything else: never echo input
+    # Catch the dynamically loaded scanner's ScanError or any unexpected failure without echoing input.
+    except Exception as error:  # noqa: BLE001
         print(f"leak-terms-hash: failed ({type(error).__name__})", file=sys.stderr)
         return 2
     sys.stdout.write("\n".join(lines) + "\n")

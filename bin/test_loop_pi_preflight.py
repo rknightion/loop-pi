@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
 """Table-driven tests for loop-pi-preflight. Stdlib unittest,
 runnable as `python3 -m unittest bin.test_loop_pi_preflight -v` from `pi/`, or
 directly as a script. Builds scratch git repos under a temp dir; never touches
 ~/.pi, ~/.loop-pi-personal, or this checkout.
 """
+
 import importlib.machinery
 import importlib.util
 import json
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import ClassVar, cast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "loop-pi-preflight")
@@ -65,7 +66,14 @@ def run_preflight(repo, agent_dir=None, extra_args=(), extra_env=None):
         env["PI_CODING_AGENT_DIR"] = agent_dir
     else:
         env.pop("PI_CODING_AGENT_DIR", None)
-    return subprocess.run([sys.executable, SCRIPT, repo, *extra_args], capture_output=True, text=True, env=env, timeout=30)
+    return subprocess.run(
+        [sys.executable, SCRIPT, repo, *extra_args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
 
 
 class LoopPiPreflightTests(unittest.TestCase):
@@ -98,8 +106,14 @@ class LoopPiPreflightTests(unittest.TestCase):
         # never a directory; the preflight must accept it as a git checkout
         # rather than rejecting it via a bare os.path.isdir(".git") check.
         worktree = os.path.join(self.tmp, "worktree")
-        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", worktree, "-b", "wt-branch"], check=True)
-        self.assertTrue(os.path.isfile(os.path.join(worktree, ".git")), "fixture assumption: worktree .git is a file")
+        subprocess.run(
+            ["git", "-C", self.repo, "worktree", "add", "-q", worktree, "-b", "wt-branch"],
+            check=True,
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(worktree, ".git")),
+            "fixture assumption: worktree .git is a file",
+        )
         # The worktree already inherits the .gitignore committed in setUp.
         result = run_preflight(worktree, self.agent_dir)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -137,7 +151,10 @@ class LoopPiPreflightTests(unittest.TestCase):
     def test_dot_pi_not_gitignored_fails(self):
         os.remove(os.path.join(self.repo, ".gitignore"))
         subprocess.run(["git", "-C", self.repo, "rm", "-q", "--cached", ".gitignore"], check=True)
-        subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m", "remove gitignore", "--", ".gitignore"], check=True)
+        subprocess.run(
+            ["git", "-C", self.repo, "commit", "-q", "-m", "remove gitignore", "--", ".gitignore"],
+            check=True,
+        )
         result = run_preflight(self.repo, self.agent_dir)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not gitignore .pi/", result.stderr)
@@ -211,11 +228,13 @@ TABLE_HEADER = "provider  model          context  max-out  thinking  images\n"
 
 
 def table(*ids):
-    return TABLE_HEADER + "".join(f"{i.split('/')[0]}  {i.split('/', 1)[1]}  400K  128K  yes  yes\n" for i in ids)
+    return TABLE_HEADER + "".join(
+        f"{i.split('/')[0]}  {i.split('/', 1)[1]}  400K  128K  yes  yes\n" for i in ids
+    )
 
 
 class EnabledModelsTests(unittest.TestCase):
-    ENABLED = ["openai/gpt-6.2-sol", "openai/gpt-6.1-terra:high"]
+    ENABLED: ClassVar[list[str]] = ["openai/gpt-6.2-sol", "openai/gpt-6.1-terra:high"]
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-pi-preflight-models-")
@@ -265,8 +284,10 @@ class EnabledModelsTests(unittest.TestCase):
         self.assertEqual(calls[0]["agent_dir"], self.agent_dir)
 
     def test_missing_model_present_after_refresh_passes(self):
-        self.set_stub(before=table("openai/gpt-6.1-terra"),
-                      after=table("openai/gpt-6.1-terra", "openai/gpt-6.2-sol"))
+        self.set_stub(
+            before=table("openai/gpt-6.1-terra"),
+            after=table("openai/gpt-6.1-terra", "openai/gpt-6.2-sol"),
+        )
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         steps = [c["argv"][1:] for c in self.calls()]
@@ -294,7 +315,9 @@ class EnabledModelsTests(unittest.TestCase):
     def test_provider_with_no_listed_models_is_skipped_not_refused(self):
         # pi lists only models it has a credential for: a home with no sign-in for the provider
         # prints a "No models available" line and no rows, which says nothing about the catalogue.
-        self.set_stub(before="No models available. Use /login to log into a provider via OAuth or API key. See:\n")
+        self.set_stub(
+            before="No models available. Use /login to log into a provider via OAuth or API key. See:\n"
+        )
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no credential for provider openai", result.stderr)
@@ -309,8 +332,11 @@ class EnabledModelsTests(unittest.TestCase):
         self.assertIn("refresh went wrong", result.stderr)
 
     def test_failed_refresh_is_not_a_failure_when_models_resolve(self):
-        self.set_stub(before=table("openai/gpt-6.1-terra"),
-                      after=table("openai/gpt-6.1-terra", "openai/gpt-6.2-sol"), refresh_exit=1)
+        self.set_stub(
+            before=table("openai/gpt-6.1-terra"),
+            after=table("openai/gpt-6.1-terra", "openai/gpt-6.2-sol"),
+            refresh_exit=1,
+        )
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -341,8 +367,10 @@ class AgentSetParity(unittest.TestCase):
     @staticmethod
     def load(name, path):
         loader = importlib.machinery.SourceFileLoader(name, path)
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        module = importlib.util.module_from_spec(spec)
+        # The loader protocol still requires load_module, which Python 3.15 removed.
+        spec = importlib.util.spec_from_loader(loader.name, loader)  # ty: ignore[invalid-argument-type]
+        # An explicit source loader always produces a spec, even for extensionless files.
+        module = importlib.util.module_from_spec(cast("importlib.machinery.ModuleSpec", spec))
         loader.exec_module(module)
         return module
 
