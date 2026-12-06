@@ -37,8 +37,7 @@ never. A status change or acceptance tick you want goes in your lane return. The
 - Wait on a long command with one `watch_process` call: `deadline_s` at most 14400 (4 hours), set to
   cover the command's whole run, a gate's queue wait plus its own timeout included. Never cut a gate's
   own budget to fit the watch. A deadline exit is "not observed", never a pass.
-- Keep each `bash` call under 10 minutes. Your prompt cache lasts an hour, so a long wait on a gate
-  slot or a test run is fine.
+- Keep each `bash` call under 10 minutes.
 
 ## Git
 
