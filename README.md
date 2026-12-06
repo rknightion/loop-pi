@@ -92,13 +92,7 @@ The pi extensions, a home template and the CLI tools:
   and that share is above 60% with at least 30 minutes of wall time elapsed since the launch, the
   wake carries one extra line telling it to combine reviews and keep its ledgers to one-line
   appends. It repeats only when the share reaches a higher 10-point band or ten wakes later. It
-  only reads timing; no request is blocked or retried. In a terminal that reads OSC 7501 program
-  status (Orca, for one), it also keeps an armed root that is waiting on lanes, timers or watchers
-  reported as working with what it waits on, instead of the `done` pi reports each time a run
-  settles; a root that settles with nothing left to wait on reports that it needs the owner, and
-  only a closed loop reports done. Each lane shows as a child row while it runs and is cleared when
-  it ends. The installed launcher exports `PI_PROGRAM_STATUS=0`, so none of this is sent from a
-  `loop-pi` session and Orca raises no notices for it; run pi with `PI_PROGRAM_STATUS=1` to turn it on.
+  only reads timing; no request is blocked or retried. loop-pi sends no program status (OSC 7501) to the terminal, so Orca raises no notices for it: the launcher exports `PI_PROGRAM_STATUS=0`.
 - `extensions/lane-worktrees` retains lane worktrees when `loop-pi-proto` is present, tracks
   `scratch_register(path, kind, keep?, disposable?)` entries for `/loop-closeout` teardown when
   `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.

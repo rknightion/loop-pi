@@ -312,7 +312,7 @@ test("the rolling resume cap still applies to reset waits", async () => {
   assert.ok(h.pi.notes.some((n) => /not resuming automatically after resume-cap/.test(n.message)));
 });
 
-test("scheduling a resume tells loop-status, so the program status shows it", async () => {
+test("scheduling a resume tells loop-status, so the panel shows it", async () => {
   const h = await harness(() => body({ used: 100, resetAt: START + HOUR }));
   let due: unknown;
   h.pi.bus.set("loop-continuation:resume-changed", [() => { due = h.due(); }]);

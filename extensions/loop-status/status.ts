@@ -8,7 +8,7 @@ export type Tone = "text" | "dim" | "accent" | "success" | "warning" | "error";
 export interface Span { text: string; tone: Tone }
 export interface PanelLine { label: string; spans: Span[] }
 
-/** What the loop is doing, from the root's own run state and its loop facts (program-status.ts `loopState`). */
+/** What the loop is doing, from the root's own run state and its loop facts (`loopState` below). */
 export type LoopState =
   | { kind: "working" }
   | { kind: "waiting" }
@@ -18,6 +18,57 @@ export type LoopState =
   | { kind: "none" };
 
 export interface LaneInfo { agent: string | null; startedAt: number | null }
+
+/** What the root's loop is waiting on, read whenever the panel is rebuilt. */
+export interface LoopFacts {
+  /** A launch is armed in this session (loop-continuation answered a `reportPath`). */
+  armed: boolean;
+  /** The launch's closeout report counts: the loop is finished. */
+  closed: boolean;
+  /** This session's live async lanes. */
+  lanes: number;
+  /** Live runs below those lanes. */
+  nested: number;
+  timers: { at: string }[] | null;
+  watchers: { deadline?: string }[] | null;
+  /** Epoch ms of loop-continuation's pending automatic resume, or null. */
+  resumeDueAt: number | null;
+}
+
+/** How long after a due automatic resume the loop still counts as retrying; a resume due longer ago than this is stale. */
+export const RESUME_RECHECK_GRACE_MS = 5_000;
+
+/** One line naming what the loop waits on, or null when it waits on nothing. */
+export function waitingNote(facts: LoopFacts): string | null {
+  const parts: string[] = [];
+  if (facts.lanes > 0) parts.push(plural(facts.lanes, "lane") + (facts.nested > 0 ? ` (+${facts.nested} nested)` : ""));
+  else if (facts.nested > 0) parts.push(plural(facts.nested, "nested run"));
+  if (facts.timers?.length) parts.push(plural(facts.timers.length, "timer"));
+  if (facts.watchers?.length) parts.push(plural(facts.watchers.length, "watcher"));
+  if (parts.length === 0) return null;
+  const next = nextDeadline(facts.timers, facts.watchers);
+  return `Loop waiting on ${parts.join(", ")}${next === null ? "" : `, next ${clock(next)}`}`;
+}
+
+/** A resume loop-continuation still means to send, as epoch ms, or null. */
+function liveResume(facts: LoopFacts): number | null {
+  const due = facts.resumeDueAt;
+  return due !== null && due + RESUME_RECHECK_GRACE_MS > Date.now() ? due : null;
+}
+
+/**
+ * What the panel says the loop is doing. A running root is working; a resting armed loop is retrying
+ * when loop-continuation still means to resume it, waiting when it waits on something, and otherwise
+ * needs the owner.
+ */
+export function loopState(facts: LoopFacts, running: boolean): LoopState {
+  if (facts.armed && facts.closed) return { kind: "closed" };
+  if (running) return { kind: "working" };
+  if (!facts.armed) return { kind: "none" };
+  const due = liveResume(facts);
+  if (due !== null) return { kind: "retrying", at: due };
+  return waitingNote(facts) ? { kind: "waiting" } : { kind: "owner" };
+}
 
 export interface PanelInput {
   state: LoopState;

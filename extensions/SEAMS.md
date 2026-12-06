@@ -839,7 +839,7 @@ before any `await`. A missing reply means the provider extension is not loaded; 
     automatic resume is due ("Automatic root recovery"). Absent when none is pending.
 - `loop-continuation:resume-changed` `{}`: loop-continuation, after it scheduled a resume (a plan
   window reset wait is scheduled after `agent_settled`, once the usage was read). loop-status rebuilds
-  its line and program status on it. No reply.
+  its panel on it. No reply.
 - `loop-guard:push-recorded` `{ count: number }`: loop-guard's root entry, after a root `git push` or
   `gh pr merge` appended `count > 0` lines to the push log (the remote move was verified; a failed,
   rejected or up-to-date push emits nothing). loop-state listens (see "State-aware root context
@@ -1643,8 +1643,7 @@ model request. Orca mail remains the fallback when the hook is unavailable.
 `extensions/loop-status/` is a root-only extension (listed in the installer's root extension set
 only; lanes never load it). It is the sole owner of the widget key `loop-status`, the loop panel,
 set with `ctx.ui.setWidget` below the editor (`placement: "belowEditor"`, between the editor and pi's
-footer) and removed at `session_shutdown`. Its only other widget is the transient
-`loop-status-program-status` capture below, set and removed in the same call. It sets no footer status:
+footer) and removed at `session_shutdown`. It sets no footer status:
 pi joins every extension status on one footer line and cuts it at the terminal width.
 
 - The panel reads, and writes nothing to, existing seams: `loop-wait:query-timers` and
@@ -1653,8 +1652,8 @@ pi joins every extension status on one footer line and cuts it at the terminal w
   session's live async runs (`subagent:async-started` / `subagent:async-complete`, counted the way
   loop-continuation counts them), and the newest `heartbeat` row in the tail of the loop-state log
   beside the launch closeout. The closeout path (`reportPath`), and `concurrency` for the slot cap, come from
-  `loop-continuation:query-launch` once per launch. The loop state is `loopState` (program-status.ts) over
-  the same loop facts as the program status, plus whether the root is in a run (`agent_start` to
+  `loop-continuation:query-launch` once per launch. The loop state is `loopState` (status.ts) over
+  the loop facts (`LoopFacts`), plus whether the root is in a run (`agent_start` to
   `agent_settled`). Each lane's start time is its `status.json` `startedAt`, else when its launch event
   arrived. The speed tiers come from `speed:query` and the plan usage from `plan-usage:query`.
 - There is no timer. The panel is rebuilt, coalesced to one microtask, on `subagent:async-started`,
@@ -1731,46 +1730,13 @@ pi joins every extension status on one footer line and cuts it at the terminal w
   warnings, another row's error text, or a forged row with another state do not count. A run the package could not project, for
   example when it could not resolve a lane's nested route, is still added. A nested run is still not a top-level row of the
   root's listing.
-- **Program status (OSC 7501).** The installed launcher exports `PI_PROGRAM_STATUS=0` (`bin/loop-pi-install`
-  `launcher_preamble`), which pi-tui reads as "never query for support, never report": a `loop-pi` session
-  sends no program status at all, including the lane child records, and Orca raises no notice. What follows
-  applies only when a session runs with `PI_PROGRAM_STATUS=1` (the extension tests do).
-  pi 1.8.0's interactive mode reports its own state to a terminal that
-  supports the Program Status Protocol (Orca among them): `working` during a run, then `done`,
-  `error` or `idle` (after an abort) at `agent_settled`, and `blocked` while a dialog waits. A loop
-  root settles every time it goes back to waiting, so the terminal would show a finished task, and
-  raise its completion notice, on every wake. `loop-status/program-status.ts` therefore wraps
-  `setProgramStatus` on pi's terminal (`ui.terminal` of the TUI, obtained from a widget factory,
-  which is the only place pi hands an extension its TUI; RPC and print modes ignore factories, so
-  nothing is wrapped there). The wrap is per terminal (a reload takes it over with its own facts)
-  and never writes a root report of its own, so no `done` can slip out between pi's report and a
-  correction. For an armed launch that has not closed, a resting `done` becomes `working` with the
-  message `Loop waiting on <N lanes (+N nested), N timers, N watchers>, next HH:MM` while any of
-  those are live, or `blocked`/`question` with `Loop stopped: waiting for the owner` when none
-  are; an `error` becomes `working` (`Loop retrying at HH:MM`) while loop-continuation's automatic
-  resume is due. `working`, `blocked`, an owner's `idle`, a closed loop's `done` and every report
-  of an unarmed session pass through unchanged. The facts are read only for a resting report, from
-  `query-launch` (`closed: true` asked; `resumeDueAt`), loop-wait's timer and watcher queries, the
-  nested-run count and the lane count: this session's launches seen here plus the runs the
-  pi-subagents active-run index still lists as live for this session (`descendants.ts`
-  `listOwnRuns`; a reload or resume sees no launch events), less the runs seen to complete.
-  - A status-line rebuild re-decides pi's last report. A `working` decision (a new note) is sent at
-    once; one that leaves `working` is sent only if pi has not reported within `REBUILD_HOLD_MS`
-    (3 s): pi-subagents holds a lane's completion notice for up to a second before it wakes the root,
-    and a rebuild in that gap must not say the loop stopped, while something that ends without waking
-    the root (a run below a lane) still reaches the owner after the hold.
-  - The `idle` of a harness abort is also `working` (`Loop retrying at HH:MM`) while a resume is due;
-    an owner's abort cancels the resume, so its `idle` passes through. A retry decision is decided
-    again `RESUME_RECHECK_GRACE_MS` (5 s) after the resume was due (a longer wait than a timer holds is
-    re-checked at 2^31-1 ms), and a `resumeDueAt` older than that
-    counts as none, so a resume that is dropped or cancelled without a turn leaves pi's own report.
-  - Each live lane is also a child record (`id=<run id, bounded to one 32-character segment>`,
-    `title=` the agent): `working` while it runs, `clear` once it has ended (never `done`, which the
-    protocol defines as an unread result and a terminal may notify on), reconciled with the live
-    lanes on every rebuild and all cleared at `session_shutdown`. Records are written only while pi's
-    terminal reports the protocol supported. pi-tui re-sends its root report through
-    `writeProgramStatus` when the terminal confirms support and when it restarts (after a suspend or
-    an external editor); the wrap hooks that method too and sends the running lanes right after.
+- **No program status (OSC 7501).** pi's interactive mode reports its own state (`working`, `done`,
+  `blocked`) to a terminal that supports the Program Status Protocol, and Orca raises a notice for each.
+  A loop root settles on every wake, so loop-pi sends none of it: the installed launcher exports
+  `PI_PROGRAM_STATUS=0` (`bin/loop-pi-install` `launcher_preamble`), which pi-tui reads as "never query
+  for support, never report", and `bin/test_loop_pi_install.py` pins that line. loop-status wraps nothing
+  on pi's terminal and writes no child records for lanes. Do not add a terminal notification or status
+  report to a loop-pi extension.
 - A pi child's parent link is already recorded by pi-subagents: the child session header's
   `parentSession` is the launching session's file path. For a lane that file is always named
   `session.jsonl`, so a reader that wants the parent's id must resolve the path, not its basename.

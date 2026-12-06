@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatAge, formatPanel, nextDeadline, plainPanel, styledPanel, type PanelInput } from "./status.ts";
+import { formatAge, formatPanel, loopState, nextDeadline, plainPanel, RESUME_RECHECK_GRACE_MS, styledPanel, waitingNote, type LoopFacts, type PanelInput } from "./status.ts";
 
 const NOW = Date.parse("2026-10-08T12:00:00Z");
 const BASE: PanelInput = { state: { kind: "waiting" }, lanes: [], timers: [], watchers: [], nudges: 0, maxNudges: 3, heartbeatAt: null, now: NOW };
@@ -98,4 +98,32 @@ test("tones mark what needs attention", () => {
 test("the styled panel colours the label and each span by tone", () => {
   const out = styledPanel(formatPanel({ ...BASE, state: { kind: "working" } }), (tone, text) => `<${tone}>${text}`);
   assert.equal(out[0], "<accent>loop  <accent>● working<dim> · <dim>0 timers<dim> · <dim>0 watchers");
+});
+
+const idle: LoopFacts = { armed: true, closed: false, lanes: 0, nested: 0, timers: [], watchers: [], resumeDueAt: null };
+const inAnHour = new Date(Date.now() + 3_600_000).toISOString();
+
+test("waitingNote names what an armed loop waits on, and is null when it waits on nothing", () => {
+  const cases: [string, Partial<LoopFacts>, RegExp][] = [
+    ["a lane", { lanes: 1 }, /^Loop waiting on 1 lane$/],
+    ["lanes with nested runs", { lanes: 2, nested: 3 }, /^Loop waiting on 2 lanes \(\+3 nested\)$/],
+    ["only nested runs", { nested: 1 }, /^Loop waiting on 1 nested run$/],
+    ["a timer", { timers: [{ at: inAnHour }] }, /^Loop waiting on 1 timer, next \d\d:\d\d$/],
+    ["a watcher with a deadline", { watchers: [{ deadline: inAnHour }] }, /^Loop waiting on 1 watcher, next \d\d:\d\d$/],
+    ["a watcher without one", { watchers: [{}] }, /^Loop waiting on 1 watcher$/],
+  ];
+  for (const [label, facts, message] of cases) assert.match(String(waitingNote({ ...idle, ...facts })), message, label);
+  assert.equal(waitingNote(idle), null);
+});
+
+test("loopState: closed beats running, running beats resting, and a resting armed loop waits, retries or needs the owner", () => {
+  assert.deepEqual(loopState({ ...idle, closed: true, lanes: 2 }, true), { kind: "closed" });
+  assert.deepEqual(loopState(idle, true), { kind: "working" });
+  assert.deepEqual(loopState({ ...idle, armed: false }, false), { kind: "none" });
+  assert.deepEqual(loopState({ ...idle, lanes: 1 }, false), { kind: "waiting" });
+  assert.deepEqual(loopState(idle, false), { kind: "owner" });
+  const due = Date.now() + 60_000;
+  assert.deepEqual(loopState({ ...idle, resumeDueAt: due }, false), { kind: "retrying", at: due });
+  const stale = Date.now() - RESUME_RECHECK_GRACE_MS - 1;
+  assert.deepEqual(loopState({ ...idle, resumeDueAt: stale }, false), { kind: "owner" }, "a resume due long ago is stale");
 });
