@@ -255,7 +255,7 @@ jobs:
     name: secret-scan
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@90bf1d6c99c35349ab32b14d115dddee2f04b021 # v1.45.0
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@8246dbad9f85d21485648e11f4ca691ff2def753 # v1.45.1
 
   # Pull requests only: a push to main re-lints the workflow files the merged pull request already linted.
   actionlint:
@@ -263,7 +263,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@90bf1d6c99c35349ab32b14d115dddee2f04b021 # v1.45.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@8246dbad9f85d21485648e11f4ca691ff2def753 # v1.45.1
 
   zizmor:
     name: zizmor
@@ -271,7 +271,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@90bf1d6c99c35349ab32b14d115dddee2f04b021 # v1.45.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@8246dbad9f85d21485648e11f4ca691ff2def753 # v1.45.1
 
   # The single required check. It fails unless every gate above succeeded; test and macOS may be
   # skipped only on a pull request when the changes job succeeded and decided that only docs/** or
