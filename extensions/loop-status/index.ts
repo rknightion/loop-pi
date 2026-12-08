@@ -369,6 +369,7 @@ export default function (pi: ExtensionAPI): void {
     } catch {
       // A notice failure must never hold up the wake.
     }
+    return undefined;
   });
   // pi-subagents' `subagent status` lists only runs this session launched as rows. A run a lane
   // launched (depth 2) is not a row; from 0.90.0 the listing projects it under its lane as
@@ -404,6 +405,7 @@ export default function (pi: ExtensionAPI): void {
     } catch {
       // A lookup failure leaves pi-subagents' own answer untouched.
     }
+    return undefined;
   });
   pi.on("session_shutdown", () => {
     try {

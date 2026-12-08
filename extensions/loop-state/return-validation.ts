@@ -39,25 +39,33 @@ export function laneReturnError(block: Record<string, unknown> | null, cwd: stri
     return "patch_sha256 must be a SHA-256 digest for the named patch";
   }
   const path = resolve(cwd, block.patch);
+  let result: string | null = null;
   let fd: number | undefined;
   try {
     // Nonblocking open avoids hanging the event queue on a FIFO. Stat and hash the same opened
     // file so replacing the pathname between those operations cannot validate different bytes.
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) return `patch must name a regular file: ${path}`;
-    const actual = createHash("sha256").update(readFileSync(fd)).digest("hex");
-    const claimed = block.patch_sha256.toLowerCase();
-    if (actual !== claimed) return `patch_sha256 mismatch for named patch ${path}: claimed ${claimed}, actual ${actual}`;
-    return null;
+    if (!fstatSync(fd).isFile()) {
+      result = `patch must name a regular file: ${path}`;
+    } else {
+      const actual = createHash("sha256").update(readFileSync(fd)).digest("hex");
+      const claimed = block.patch_sha256.toLowerCase();
+      if (actual !== claimed) {
+        result = `patch_sha256 mismatch for named patch ${path}: claimed ${claimed}, actual ${actual}`;
+      }
+    }
   } catch (error) {
-    return `patch ${path} is unreadable: ${error instanceof Error ? error.message : String(error)}`;
+    result = `patch ${path} is unreadable: ${error instanceof Error ? error.message : String(error)}`;
   } finally {
     if (fd !== undefined) {
       try {
         closeSync(fd);
       } catch (error) {
-        return `patch close failed: ${error instanceof Error ? error.message : String(error)}`;
+        if (result === null) {
+          result = `patch close failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
       }
     }
   }
+  return result;
 }

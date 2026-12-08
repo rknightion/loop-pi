@@ -9,7 +9,9 @@
   },
   "scripts": {
     "test": "node --test --test-reporter=spec 'extensions/**/*.test.ts'",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "lint": "biome lint --diagnostic-level=error . && knip",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "knip": "knip"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0",
@@ -22,7 +24,9 @@
     }
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@types/node": "26.6.11",
+    "knip": "6.54.0",
     "typescript": "7.0.2"
   }
 }

@@ -102,9 +102,9 @@ for (const role of ["root", "lane"] as const) {
       symlinkSync(join(repo, "sub"), join(repo, "codex", "link"));
       const context = { gates: loadGateDeclarations(repo), cwd: repo, inWorktree: worktreeContains(repo), proto: true };
       // tee through a symlinked directory: the lexical path stays inside, tee would follow the link out.
-      const escape = evaluateBashCommand("loop-gate-lock heavy | tee escape/../gate.log", role, 0, context);
-      assert.equal(escape.block, true);
-      assert.match(escape.reason!, /output is returned.*tee is not accepted/);
+      const escapeResult = evaluateBashCommand("loop-gate-lock heavy | tee escape/../gate.log", role, 0, context);
+      assert.equal(escapeResult.block, true);
+      assert.match(escapeResult.reason!, /output is returned.*tee is not accepted/);
       for (const command of [
         "cd codex/link && cd .. && loop-gate-lock heavy | tee charter-test.md",
         "cd .git/hooks && loop-gate-lock heavy",

@@ -22,8 +22,8 @@ const safe = (value: unknown): string | null => typeof value === "string" && /^[
 function httpError(text: string): { status: number; error: { code?: unknown; type?: unknown } | undefined } | undefined {
   const http = /^(?:[^\r\n]{1,128} API error \((\d{3})\)|(\d{3})): ([\s\S]*)$/.exec(text);
   if (!http) return undefined;
-  let body: any;
-  try { body = JSON.parse(http[3]); } catch { body = undefined; }
+  let body: { error?: { code?: unknown; type?: unknown }; code?: unknown; type?: unknown } | undefined;
+  try { body = JSON.parse(http[3]) as typeof body; } catch { body = undefined; }
   return { status: Number(http[1] ?? http[2]), error: body?.error ?? body };
 }
 

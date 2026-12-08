@@ -25,16 +25,18 @@ fmt-check:
     just --fmt --check
     uv run --locked ruff format --check --no-cache {{ python_files }}
 
-# Type-check the extensions, lint owned Python files and parse the extensionless bin tools and scanner
+# Lint the extensions (Biome and Knip), owned Python files and parse the extensionless bin tools and scanner
 [group('check')]
 lint:
-    npx tsc --noEmit -p tsconfig.json
+    npx biome lint --diagnostic-level=error .
+    npx knip
     uv run --locked ruff check --no-cache {{ python_files }}
     uv run --locked python -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' bin/loop-pi-install bin/loop-pi-preflight bin/loop-pi-audit bin/leak-scan bin/leak-terms-hash bin/loop-state bin/loop-gate-lock
 
-# Type-check all owned Python files
+# Type-check the extensions and all owned Python files
 [group('check')]
 typecheck:
+    npx tsc --noEmit -p tsconfig.json
     uv run --locked ty check {{ python_files }}
 
 # Run the extension tests (faux provider, no live model) and the Python tool tests

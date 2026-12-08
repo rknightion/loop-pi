@@ -327,11 +327,6 @@ export function unloggedPushRefusal(command: string, tool: "bash" | "watch_proce
   );
 }
 
-/** Every `git push` in a command, with the directory it runs in. */
-export function pushTargets(command: string, cwd: string): PushTarget[] {
-  return commandTargets(command, cwd).pushes;
-}
-
 function run(file: string, cwd: string, args: string[], extraEnv: Record<string, string> = {}, raw = false): Promise<string | undefined> {
   return new Promise((done) => {
     try {

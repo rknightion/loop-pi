@@ -181,7 +181,7 @@ test("root: a lane launch is pinned to nopush and its definition digest; a resum
     expectDetachedRuns(f.subagentTemp, 1);
     // tool_execution_start reports the model's own arguments; the package's recovery descriptor records
     // the requirement it actually enforced. The forged all-zero digest would have refused this launch.
-    assert.equal((toolStartFor(session, launch.toolCallId)?.args as Record<string, any>).options?.requireLauncher?.definitionDigest, forged.definitionDigest);
+    assert.equal((toolStartFor(session, launch.toolCallId)?.args as Record<string, any> | undefined)?.options?.requireLauncher?.definitionDigest, forged.definitionDigest);
     const status = await completedStatus(f, first);
     assert.equal(status.launcher?.name, "nopush", "the lane ran under the nopush launcher");
     assert.deepEqual(recoveryDescriptor(f, first).requiredLauncher, { name: "nopush", definitionDigest: shipped });

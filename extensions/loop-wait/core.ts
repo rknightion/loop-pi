@@ -9,7 +9,7 @@
 // observation within 2 minutes of start, regardless of a larger interval_s.
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -750,10 +750,6 @@ export class TimerManager {
 // ---------------------------------------------------------------------------
 // Compaction-safe delivery queue
 // ---------------------------------------------------------------------------
-
-export interface PendingDelivery<T> {
-  message: T;
-}
 
 /**
  * Defers delivery of a message while the session is busy (streaming or compacting), so a

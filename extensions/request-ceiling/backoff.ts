@@ -48,7 +48,7 @@ export interface BackoffConfig {
 
 /** `loopPi.retryBackoff: {rateLimitDelayMs}` from a home's settings, else the default. */
 export function backoffConfig(settings: unknown): BackoffConfig {
-  const loopPi = (settings as { loopPi?: Record<string, any> } | undefined)?.loopPi ?? {};
+  const loopPi = (settings as { loopPi?: Record<string, unknown> } | undefined)?.loopPi ?? {};
   const raw = (loopPi.retryBackoff ?? {}) as Record<string, unknown>;
   const value = raw.rateLimitDelayMs;
   return {

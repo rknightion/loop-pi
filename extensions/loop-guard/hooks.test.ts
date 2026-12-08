@@ -3,8 +3,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, cp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { test } from "node:test";
 import { KNOWN_HOOK_SCRIPTS, hookScriptPaths, hookScriptsToRun, requiredHookScripts, runHookScript, runHookScripts } from "./hooks.ts";
 import { HOOK_TEMPLATES_DIR, SAMPLE_HOOK_SCRIPTS_DIR } from "../test-support/hook-templates.ts";

@@ -88,11 +88,19 @@ test("required native child boundary refuses policy overrides without widening c
         for (const path of files(join(home, "sessions")).filter(p => p.endsWith(".jsonl"))) {
           const calls = new Set<string>();
           for (const line of readFileSync(path, "utf8").split("\n")) {
-            let record; try { record = JSON.parse(line); } catch { continue; }
+            let record: {
+              message?: {
+                role?: string;
+                isError?: boolean;
+                toolCallId?: string;
+                content?: Array<{ type?: string; name?: string; id?: string; arguments?: { task?: string; workflow?: string } }>;
+              };
+            };
+            try { record = JSON.parse(line); } catch { continue; }
             if (record.message?.role === "assistant") for (const c of record.message.content ?? []) {
-              if (c.type === "toolCall" && c.name === "subagent" && (c.arguments?.task === "LEAF_POLICY" || c.arguments?.workflow === workflow)) calls.add(c.id);
+              if (c.type === "toolCall" && c.name === "subagent" && (c.arguments?.task === "LEAF_POLICY" || c.arguments?.workflow === workflow) && c.id) calls.add(c.id);
             }
-            if (record.message?.role === "toolResult" && calls.has(record.message.toolCallId)) return { path, message: record.message };
+            if (record.message?.role === "toolResult" && record.message.toolCallId && calls.has(record.message.toolCallId)) return { path, message: record.message };
           }
         }
         return undefined;

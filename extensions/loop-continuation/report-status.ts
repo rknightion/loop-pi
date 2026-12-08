@@ -389,7 +389,7 @@ export interface ReportStatus {
 export function reportStatus(launch: LaunchInfo | null, cwd: string | null): ReportStatus {
   if (!launch || !launch.report) return { counts: false, whyNot: "is not known" };
   const path = resolveReportPath(launch.report, cwd);
-  let lst;
+  let lst: ReturnType<typeof lstatSync>;
   try {
     lst = lstatSync(path);
   } catch {
@@ -399,7 +399,7 @@ export function reportStatus(launch: LaunchInfo | null, cwd: string | null): Rep
   if (!lst.isFile()) {
     return { counts: false, whyNot: lst.isDirectory() ? "is not a regular file" : "does not exist yet" };
   }
-  let st;
+  let st: ReturnType<typeof statSync>;
   try {
     st = statSync(path);
   } catch {
