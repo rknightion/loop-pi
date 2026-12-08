@@ -1629,8 +1629,10 @@ Only the latest request in the file matters. There is no free-text input.
 
 The root checks the control file and native state in-session (two-second poll). Once the root
 has received a prompt, it can send an idle `loop-lane-refill` turn below the minimum, at most
-once per five minutes. A fresh kick uses the same delivery path, bypasses the automatic cooldown
-once, and is acknowledged in the session only when sent. The prompt honours the root's queue and
+once per fifteen minutes. After three automatic refills in a row with no lane started, it sends no
+more until a lane starts or the owner prompts; the third says so. A fresh kick uses the same
+delivery path, bypasses the automatic cooldown and that limit once, does not count towards the
+limit, and is acknowledged in the session only when sent. The prompt honours the root's queue and
 authority rules; it never asks for additional lanes at or above the minimum. Busy roots defer
 delivery and recheck the conditions when idle. Either path requires a clean final assistant stop
 on the active branch, not a failed, truncated, or `PAUSED:` reply. A closed run or a pending

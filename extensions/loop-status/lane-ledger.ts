@@ -9,9 +9,9 @@ import { lastAssistantText } from "../loop-continuation/stop-controls.ts";
 import { subagentFields } from "../loop-guard/subagent-view.ts";
 import { parseBrief } from "../loop-state/core.ts";
 import { activeOwnRunRecords, asyncRunsDir, ownRunRecord, type OwnRunRecord } from "./descendants.ts";
+import { REFILL_IDLE_LIMIT, refillAllowed } from "./refill-policy.ts";
 
 const POLL_MS = 2_000;
-const COOLDOWN_MS = 5 * 60_000;
 const HISTORY_LIMIT = 200;
 const LIVE_STATE = "loop-lane-ledger-live";
 const REFILL_STATE = "loop-lane-refill-state";
@@ -135,6 +135,7 @@ export function installLaneLedger(pi: ExtensionAPI): void {
   let snapshot = "";
   let lastKick = 0;
   let lastRefill = 0;
+  let idleNudges = 0;
   let ready = false;
   let clean = false;
   let aborted = false;
@@ -187,6 +188,7 @@ export function installLaneLedger(pi: ExtensionAPI): void {
       started: known?.started ?? iso(native?.startedAt) ?? new Date().toISOString(),
     });
     liveDirty = true;
+    if (!known) rearmRefill();
   }
 
   function reconcile(): void {
@@ -217,15 +219,30 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     const now = Date.now();
     const manual = kick > lastKick;
     const deficit = target ? Math.max(0, target.min - live.size) : 0;
-    if ((!manual && (deficit === 0 || now - lastRefill < COOLDOWN_MS)) || continuationBlocksRefill()) return;
+    if (!refillAllowed({ manual, deficit, now, lastRefill, idleNudges }) || continuationBlocksRefill()) return;
+    if (!manual) idleNudges += 1;
     const summary = `Live ${live.size}${target ? `, target ${target.min} to ${target.max}` : ""}.`;
     const action = deficit > 0
       ? `Check your queue and start up to ${deficit} eligible lanes to reach the minimum. Follow your queue and authority rules; do not invent or unblock work to meet the target.`
       : "Check your queue and report its state. No refill is requested.";
-    pi.sendMessage({ customType: "loop-lane-refill", content: `${manual ? "Coordinator requested a queue check. " : ""}${summary} ${action}`, display: true }, { triggerTurn: true });
+    const last = !manual && idleNudges >= REFILL_IDLE_LIMIT
+      ? ` This is the last automatic refill until a lane starts or the owner prompts.`
+      : "";
+    pi.sendMessage({ customType: "loop-lane-refill", content: `${manual ? "Coordinator requested a queue check. " : ""}${summary} ${action}${last}`, display: true }, { triggerTurn: true });
     lastRefill = now;
     if (manual) lastKick = kick;
-    persist(REFILL_STATE, { at: lastRefill, kick: lastKick });
+    persistRefill();
+  }
+
+  function persistRefill(): void {
+    persist(REFILL_STATE, { at: lastRefill, kick: lastKick, idle: idleNudges });
+  }
+
+  // A started lane, or an owner prompt, shows the queue moved: re-arm automatic refills.
+  function rearmRefill(): void {
+    if (idleNudges === 0) return;
+    idleNudges = 0;
+    persistRefill();
   }
 
   function refresh(): void {
@@ -256,6 +273,7 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     const state = object(refill?.type === "custom" ? refill.data : null);
     lastRefill = counter(state.at) ? state.at : 0;
     lastKick = counter(state.kick) ? state.kick : 0;
+    idleNudges = counter(state.idle) ? state.idle : 0;
     restoreReply(c);
     aborted = false;
     waitingForUI = false;
@@ -284,6 +302,7 @@ export function installLaneLedger(pi: ExtensionAPI): void {
       ready = true;
       clean = false;
       aborted = false;
+      rearmRefill();
     }
   });
   pi.on("before_agent_start", () => { clean = false; });
