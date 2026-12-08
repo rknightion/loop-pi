@@ -28,6 +28,17 @@ export function protoActive(runDir: string | undefined): boolean {
   return runDir !== undefined && existsSync(join(runDir, PROTO_MARKER));
 }
 
+/** Nearest ancestor of `dir` holding a `.git` entry (directory or worktree file), else undefined. */
+export function repoRootOf(dir: string): string | undefined {
+  let current = resolve(dir);
+  while (true) {
+    if (existsSync(join(current, ".git"))) return current;
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
 /** The standing-authority registry (SEAMS S11), written only by the planner. */
 export function authorityDir(): string {
   return join(homedir(), "repos", "agent-docs", "authority");

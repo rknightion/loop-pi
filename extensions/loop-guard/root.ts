@@ -21,7 +21,7 @@ import { C3_AGENTS, SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateBgWait, e
 import { bindRequiredLauncher, pinLaneDefinitions, readManagedLabel, unpinnedLaneReason, type LanePin } from "./launcher-pin.ts";
 import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { isSubagentWakeRun } from "../loop-continuation/state.ts";
-import { bashProtectedPath, protoActive, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
+import { bashProtectedPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { capturePushExecutions, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush, type PushExecutionEvidence } from "./push-log.ts";
 
 const ASYNC_COMPLETE_EVENT = "subagent:async-complete";
@@ -224,6 +224,7 @@ export default function (pi: ExtensionAPI) {
       gates,
       cwd: ctx.cwd,
       inWorktree: worktreeContains(ctx.cwd),
+      repoRoot: repoRootOf,
       proto: p2,
       protectedPath: p2 ? bashProtectedPath("root", ctx.cwd, runDir) : undefined,
     });

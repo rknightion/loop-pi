@@ -242,50 +242,86 @@ function lex(command: string): Token[] | null {
   return tokens;
 }
 
+type ScopeEvent =
+  | { kind: "push"; opBefore: string }
+  | { kind: "pop" }
+  | { kind: "seg"; index: number; opBefore: string; opAfter: string };
+
+const SUBST_PLACEHOLDER_RE = /\u0000subst_(\d+)\u0000/g;
+
+function extractSubstIndices(text: string): number[] {
+  const indices: number[] = [];
+  for (const m of text.matchAll(SUBST_PLACEHOLDER_RE)) {
+    indices.push(Number(m[1]));
+  }
+  return indices;
+}
+
 /** Split lexed tokens into segments at `;`, `&&`, `||`, `|`, newline, `&`,
  *  `(` and `)`.
  *  Returns the segments, whether each one pipes its stdout into the next
  *  (`pipesToNext[i]`), whether each one reads stdin from an input redirection
- *  (`stdinRedirected[i]`), whether a bare background `&` operator occurred, and
- *  every file a redirection writes to. */
+ *  (`stdinRedirected[i]`), whether a bare background `&` operator occurred,
+ *  every file a redirection writes to, shell-scope events for directory tracking,
+ *  and substitution placeholder indices referenced in each segment (words or redirect targets). */
 function splitSegments(tokens: Token[]): {
   segments: string[][];
   pipesToNext: boolean[];
   stdinRedirected: boolean[];
   hasBackground: boolean;
   writeTargets: string[];
+  scopeEvents: ScopeEvent[];
+  segmentSubsts: number[][];
 } {
   const segments: string[][] = [];
   const pipesToNext: boolean[] = [];
   const stdinRedirected: boolean[] = [];
   const writeTargets: string[] = [];
+  const scopeEvents: ScopeEvent[] = [];
+  const segmentSubsts: number[][] = [];
   let current: string[] = [];
+  let currentSubsts: number[] = [];
   let currentInput = false;
   let hasBackground = false;
+  let prevOp = "";
   const SEPARATORS = new Set([";", "&&", "||", "|", "\n", "&", "(", ")"]);
   for (const tok of tokens) {
     if (isOp(tok) && tok.op === "redir") {
-      if (tok.target !== undefined) writeTargets.push(tok.target);
+      if (tok.target !== undefined) {
+        writeTargets.push(tok.target);
+        currentSubsts.push(...extractSubstIndices(tok.target));
+      }
       if (tok.input) currentInput = true;
     } else if (isOp(tok) && SEPARATORS.has(tok.op)) {
       if (tok.op === "&") hasBackground = true;
       if (current.length) {
+        const index = segments.length;
         segments.push(current);
         pipesToNext.push(tok.op === "|");
         stdinRedirected.push(currentInput);
+        scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: tok.op });
+        segmentSubsts.push(currentSubsts);
       }
+      if (tok.op === "(") scopeEvents.push({ kind: "push", opBefore: prevOp });
+      else if (tok.op === ")") scopeEvents.push({ kind: "pop" });
+      prevOp = tok.op === "(" || tok.op === ")" ? "" : tok.op;
       current = [];
+      currentSubsts = [];
       currentInput = false;
     } else if (!isOp(tok)) {
       current.push(tok);
+      currentSubsts.push(...extractSubstIndices(tok));
     }
   }
   if (current.length) {
+    const index = segments.length;
     segments.push(current);
     pipesToNext.push(false);
     stdinRedirected.push(currentInput);
+    scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: "" });
+    segmentSubsts.push(currentSubsts);
   }
-  return { segments, pipesToNext, stdinRedirected, hasBackground, writeTargets };
+  return { segments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts };
 }
 
 // ---------------------------------------------------------------------------
@@ -905,6 +941,56 @@ export function stripReservedWords(tokens: string[]): string[] {
 // Top-level parser
 // ---------------------------------------------------------------------------
 
+export interface DirState {
+  currentDir: string | undefined;
+  relSubdir: string | undefined;
+}
+
+function applyDirStep(state: DirState, target: string | undefined): DirState {
+  if (!target || target.startsWith("-") || target.startsWith("~") || /[$`*?\\{]/.test(target)) {
+    return { currentDir: undefined, relSubdir: undefined };
+  }
+  if (target.startsWith("/")) {
+    return { currentDir: posix.normalize(target), relSubdir: "" };
+  }
+  return {
+    currentDir: state.currentDir !== undefined ? posix.resolve(state.currentDir, target) : undefined,
+    relSubdir: normalisePosix(target, state.relSubdir ?? ""),
+  };
+}
+
+function dedupeDirs(states: DirState[]): DirState[] {
+  const seen = new Set<string>();
+  const out: DirState[] = [];
+  for (const s of states) {
+    const key = `${s.currentDir ?? "<undef>"}\0${s.relSubdir ?? "<undef>"}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(s);
+    }
+  }
+  return out.length > 16 ? [{ currentDir: undefined, relSubdir: undefined }] : out;
+}
+
+function hasExternalWrapperBeforeCommand(rawSegment: string[]): boolean {
+  let current = rawSegment;
+  for (let guard = 0; guard < 16 && current.length > 0; guard++) {
+    if (ASSIGNMENT.test(current[0])) {
+      current = current.slice(1);
+      continue;
+    }
+    const head = basename(current[0]);
+    if (WRAPPER_COMMANDS.has(head)) return true;
+    if (head === "command") {
+      const rest = current.slice(1);
+      current = rest[0] === "-p" ? rest.slice(1) : rest;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
 export interface ParsedCommand {
   /** Every segment that needs rule-checking: original segments plus the
    *  recursively unwrapped contents of `bash -c`/substitutions and of any
@@ -920,6 +1006,11 @@ export interface ParsedCommand {
   /** The entries of `segments` (the same array objects) whose stdin is an input redirection
    *  (`< file`, `N< file`, `<&N`), nested parses included. */
   stdinRedirectedSegments: string[][];
+  /** Literal arguments from `echo`/`printf` piped directly into an interpreter reading stdin. */
+  pipedInterpreterInputs: string[];
+  /** Scoped directory states each recorded segment may run in (subshells, pipelines and `bash -c`
+   *  inherit parent directories without leaking their `cd` back to the parent shell). */
+  segmentDirs: Map<string[], DirState[]>;
 }
 
 const MAX_DEPTH = 8;
@@ -948,6 +1039,7 @@ export function parseCommand(
   role?: Role,
   depth = 0,
   ctx: ParseContext = { heredocs: [] },
+  initialDir: DirState = { currentDir: undefined, relSubdir: undefined },
 ): ParsedCommand | null {
   if (depth > MAX_DEPTH) return null;
   const withoutHeredocs = stripHeredocs(command, ctx);
@@ -961,12 +1053,15 @@ export function parseCommand(
   if (role === "lane" && hasUnextractedSubstitution(extracted.text)) return null;
   const tokens = lex(extracted.text);
   if (!tokens) return null;
-  const { segments: rawSegments, pipesToNext, stdinRedirected, hasBackground, writeTargets } = splitSegments(tokens);
+  const { segments: rawSegments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts } = splitSegments(tokens);
 
   const segments: string[][] = [];
   const stdinRedirectedSegments: string[][] = [];
   let hasBackgroundOperator = hasBackground;
   const interpreterScripts: string[] = [];
+  const pipedInterpreterInputs: string[] = [];
+  const segmentDirs = new Map<string[], DirState[]>();
+  const substDirs = new Map<number, DirState[]>();
 
   const absorb = (nested: ParsedCommand) => {
     segments.push(...nested.segments);
@@ -974,6 +1069,8 @@ export function parseCommand(
     interpreterScripts.push(...nested.interpreterScripts);
     writeTargets.push(...nested.writeTargets);
     stdinRedirectedSegments.push(...nested.stdinRedirectedSegments);
+    pipedInterpreterInputs.push(...nested.pipedInterpreterInputs);
+    for (const [seg, dirs] of nested.segmentDirs) segmentDirs.set(seg, dirs);
   };
 
   // Pull heredoc placeholders and here-string markers out of every segment,
@@ -1005,24 +1102,106 @@ export function parseCommand(
     stdinInputs.push(inputs);
   }
 
-  for (let s = 0; s < cleaned.length; s++) {
-    // Subshells and brace groups: `(` and `)`
-    // are segment separators in the lexer and `{`/`}` are reserved words
-    // stripped above, so the commands inside are ordinary segments here.
+  // Track directory states with shell-scope isolation: `(...)`, pipelines and `bash -c`
+  // inherit their parent's directories without leaking `cd` back out.
+  interface ScopeFrame {
+    dirs: DirState[];
+    ok: DirState[];
+    fail: DirState[];
+    cdFail: DirState[];
+  }
+  const makeFrame = (dirs: DirState[]): ScopeFrame => ({ dirs, ok: [], fail: [], cdFail: [] });
+  const scopeStack: ScopeFrame[] = [makeFrame([initialDir])];
+
+  for (const ev of scopeEvents) {
+    if (ev.kind === "push") {
+      const parent = scopeStack[scopeStack.length - 1];
+      let seed = parent.dirs;
+      if (ev.opBefore === "&&" && parent.ok.length) seed = parent.ok;
+      else if (ev.opBefore === "||") {
+        const failed = dedupeDirs([...parent.fail, ...parent.cdFail]);
+        if (failed.length) seed = failed;
+      }
+      scopeStack.push(makeFrame([...seed]));
+      continue;
+    }
+    if (ev.kind === "pop") {
+      if (scopeStack.length > 1) scopeStack.pop();
+      continue;
+    }
+    const s = ev.index;
+    const frame = scopeStack[scopeStack.length - 1];
+    let entering: DirState[];
+    if (ev.opBefore === "&&") {
+      entering = frame.ok.length ? frame.ok : frame.dirs;
+    } else if (ev.opBefore === "||") {
+      const failed = dedupeDirs([...frame.fail, ...frame.cdFail]);
+      entering = failed.length ? failed : frame.dirs;
+    } else if (ev.opBefore === "|") {
+      entering = frame.dirs;
+    } else {
+      entering = frame.dirs;
+      frame.ok = [];
+      frame.fail = [];
+      frame.cdFail = [];
+    }
+
     const segment = cleaned[s];
-    if (segment.length) segments.push(segment);
+    if (segment.length) {
+      segments.push(segment);
+      segmentDirs.set(segment, entering);
+    }
+    for (const substIdx of segmentSubsts[s] ?? []) {
+      substDirs.set(substIdx, dedupeDirs([...(substDirs.get(substIdx) ?? []), ...entering]));
+    }
     if (segment.length && stdinRedirected[s]) stdinRedirectedSegments.push(segment);
     const stripped = stripWrappers(segment);
+    const inPipeline = ev.opBefore === "|" || ev.opAfter === "|";
+
+    let segOk = entering;
+    let segFail = entering;
+    let segCdFail: DirState[] = [];
+    if (!inPipeline && !hasExternalWrapperBeforeCommand(segment) && stripped.length > 0 && basename(stripped[0]) === "cd") {
+      const cdArgs = stripped[1] === "--" ? stripped.slice(2) : stripped.slice(1);
+      const target = cdArgs.length === 1 ? cdArgs[0] : undefined;
+      segOk = dedupeDirs(entering.map((d) => applyDirStep(d, target)));
+      segFail = [];
+      segCdFail = entering;
+    }
+
+    if (ev.opBefore === "&&") {
+      frame.ok = segOk;
+      frame.fail = dedupeDirs([...frame.fail, ...segFail]);
+      frame.cdFail = dedupeDirs([...frame.cdFail, ...segCdFail]);
+    } else if (ev.opBefore === "||") {
+      frame.ok = dedupeDirs([...frame.ok, ...segOk]);
+      frame.fail = segFail;
+      frame.cdFail = segCdFail;
+    } else if (!inPipeline) {
+      frame.ok = segOk;
+      frame.fail = segFail;
+      frame.cdFail = segCdFail;
+    }
+    if (ev.opAfter !== "&&" && ev.opAfter !== "||" && ev.opAfter !== "|") {
+      const combined = dedupeDirs([...frame.ok, ...frame.fail]);
+      if (combined.length) frame.dirs = combined;
+      frame.ok = [];
+      frame.fail = [];
+      frame.cdFail = [];
+    }
+
     const inner = unwrapShellC(stripped);
     if (inner !== null) {
-      const nested = parseCommand(inner, role, depth + 1, ctx);
+      let childDir = entering[0] ?? initialDir;
+      for (const chdir of wrapperChdirs(segment)) childDir = applyDirStep(childDir, chdir);
+      const nested = parseCommand(inner, role, depth + 1, ctx, childDir);
       if (!nested) return null;
       absorb(nested);
     }
     if (stripped.length > 1 && basename(stripped[0]) === "eval") {
       // `eval` joins its arguments with spaces and runs the result as a
       // script: evaluate it with the same rules.
-      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx);
+      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx, entering[0] ?? initialDir);
       if (!nested) return null;
       absorb(nested);
     }
@@ -1034,7 +1213,7 @@ export function parseCommand(
         const subs = extractBodySubstitutions(input.text);
         if (!subs) return null;
         for (const sub of subs) {
-          const nested = parseCommand(sub, role, depth + 1, ctx);
+          const nested = parseCommand(sub, role, depth + 1, ctx, entering[0] ?? initialDir);
           if (!nested) return null;
           absorb(nested);
         }
@@ -1053,20 +1232,34 @@ export function parseCommand(
         if (!pipesToNext[r]) break;
       }
       if (runAsScript) {
-        const nested = parseCommand(script, role, depth + 1, ctx);
+        const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
         if (!nested) return null;
         absorb(nested);
       }
     }
+
+    if (pipesToNext[s] && stripped.length > 1) {
+      const producer = basename(stripped[0]);
+      if (producer === "echo" || producer === "printf") {
+        const nextReceiver = stripWrappers(cleaned[s + 1] ?? []);
+        if (readsScriptFromStdin(nextReceiver, true)) {
+          pipedInterpreterInputs.push(stripped.slice(1).join(" "));
+        }
+      }
+    }
   }
 
-  for (const innerCommand of extracted.inner) {
-    const nested = parseCommand(innerCommand, role, depth + 1, ctx);
-    if (!nested) return null;
-    absorb(nested);
+  for (let idx = 0; idx < extracted.inner.length; idx++) {
+    const innerCommand = extracted.inner[idx];
+    const dirsForSubst = substDirs.get(idx) ?? [initialDir];
+    for (const substDir of dirsForSubst) {
+      const nested = parseCommand(innerCommand, role, depth + 1, ctx, substDir);
+      if (!nested) return null;
+      absorb(nested);
+    }
   }
 
-  return { segments, hasBackgroundOperator, interpreterScripts, writeTargets, stdinRedirectedSegments };
+  return { segments, hasBackgroundOperator, interpreterScripts, writeTargets, stdinRedirectedSegments, pipedInterpreterInputs, segmentDirs };
 }
 
 // ---------------------------------------------------------------------------
@@ -1501,6 +1694,9 @@ export interface LaneContext {
    *  `.git`, never a nested or other checkout), else undefined. Built by the extension entries
    *  (gates.ts); without it a gate's `cd` steps are refused. */
   inWorktree?: (path: string) => string | undefined;
+  /** Nearest ancestor directory holding a `.git` entry for `dir`, else undefined. Built by the
+   *  extension entries (guard-paths.ts); keeps this module free of filesystem I/O. */
+  repoRoot?: (dir: string) => string | undefined;
 }
 
 /** The context every role's bash check takes. Root calls pass `cwd`, `proto` and `protectedPath`. */
@@ -1830,6 +2026,432 @@ export function textRunsPush(text: string, depth = 0): boolean {
 
 const FALLBACK_REDIRECT = />{1,2}\|?[ \t]*([^\s;&|()<>]+)/g;
 
+// ---------------------------------------------------------------------------
+// Promoted every-role command guards: revoked-secret, codex-staging,
+// native-config-dir, repl-unicode-escape.
+// ---------------------------------------------------------------------------
+
+const REVOKED_SECRETS = new Set(["RELEASE_PLEASE_TOKEN", "DOCS_SYNC_PAT"]);
+const REVOKED_SECRET_ENDPOINT = /(?:^|\/)secrets\/(RELEASE_PLEASE_TOKEN|DOCS_SYNC_PAT)(?:[/?]|$)/;
+const GH_WRITE_METHODS = new Set(["PUT", "POST", "PATCH"]);
+const GH_GLOBAL_VALUE_OPTIONS = new Set(["-R", "--repo", "--hostname"]);
+const GH_API_FIELD_OPTIONS = new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
+
+function skipGhOptions(words: string[], start: number): number {
+  let i = start;
+  while (i < words.length && words[i].startsWith("-") && words[i] !== "--") {
+    i += GH_GLOBAL_VALUE_OPTIONS.has(words[i]) ? 2 : 1;
+  }
+  return i;
+}
+
+/** Revoked GitHub secret name written by `gh secret set` or a mutating `gh api` secrets call. */
+function revokedSecretWrite(stripped: string[]): string | undefined {
+  if (stripped.length === 0 || basename(stripped[0]) !== "gh") return undefined;
+  let i = skipGhOptions(stripped, 1);
+  if (i >= stripped.length) return undefined;
+  if (stripped[i] === "secret") {
+    i = skipGhOptions(stripped, i + 1);
+    if (i < stripped.length && stripped[i] === "set") {
+      return stripped.slice(i + 1).find((w) => REVOKED_SECRETS.has(w));
+    }
+    return undefined;
+  }
+  if (stripped[i] !== "api") return undefined;
+  let method: string | undefined;
+  let hasFields = false;
+  let endpoint: string | undefined;
+  for (i = i + 1; i < stripped.length; i++) {
+    const word = stripped[i];
+    if ((word === "-X" || word === "--method") && i + 1 < stripped.length) {
+      method = stripped[++i];
+      continue;
+    }
+    if (word.startsWith("--method=")) method = word.slice("--method=".length);
+    else if (word.startsWith("-X") && word.length > 2) method = word.slice(2);
+    else if (
+      GH_API_FIELD_OPTIONS.has(word) ||
+      word.startsWith("--field=") ||
+      word.startsWith("--raw-field=") ||
+      word.startsWith("--input=") ||
+      /^-[fF]./.test(word)
+    ) {
+      hasFields = true;
+    } else if (!word.startsWith("-")) {
+      const m = REVOKED_SECRET_ENDPOINT.exec(word);
+      if (m) endpoint = m[1];
+    }
+  }
+  if (endpoint === undefined) return undefined;
+  const writes = method !== undefined ? GH_WRITE_METHODS.has(method.toUpperCase()) : hasFields;
+  return writes ? endpoint : undefined;
+}
+
+const GIT_COMMIT_VALUE_OPTIONS = new Set([
+  "--message", "--file", "--author", "--date", "--reuse-message", "--reedit-message",
+  "--fixup", "--squash", "--cleanup", "--template", "--trailer", "--pathspec-from-file",
+]);
+const GIT_COMMIT_VALUE_LETTERS = "mFCct";
+const GIT_ADD_VALUE_OPTIONS = new Set(["--chmod", "--pathspec-from-file", "--unified", "--inter-hunk-context"]);
+const GIT_ADD_VALUE_LETTERS = "U";
+
+function shortOptionConsumesNext(word: string, valueLetters: string): boolean {
+  // Walk short flags left-to-right: the first value-taking letter consumes either
+  // the rest of this token (attached value, e.g. `-mtest`) or the next argv token
+  // only when it is the final character of the cluster (e.g. `-m`, `-am`).
+  for (let k = 1; k < word.length; k++) {
+    if (valueLetters.includes(word[k])) {
+      return k === word.length - 1;
+    }
+  }
+  return false;
+}
+
+function gitPathspecs(subcommand: "add" | "commit", args: string[]): string[] {
+  const paths: string[] = [];
+  let onlyPaths = false;
+  for (let i = 0; i < args.length; ) {
+    const word = args[i++];
+    if (onlyPaths || !word.startsWith("-") || word === "-") {
+      paths.push(word);
+    } else if (word === "--") {
+      onlyPaths = true;
+    } else if (subcommand === "commit") {
+      if (word.startsWith("--")) {
+        if (GIT_COMMIT_VALUE_OPTIONS.has(word)) i++;
+      } else if (shortOptionConsumesNext(word, GIT_COMMIT_VALUE_LETTERS)) {
+        i++;
+      }
+    } else if (word.startsWith("--")) {
+      if (GIT_ADD_VALUE_OPTIONS.has(word)) i++;
+    } else if (shortOptionConsumesNext(word, GIT_ADD_VALUE_LETTERS)) {
+      i++;
+    }
+  }
+  return paths;
+}
+
+function gitCDirs(tokens: string[]): string[] {
+  const dirs: string[] = [];
+  let rest = tokens.slice(1);
+  while (rest.length && rest[0].startsWith("-") && rest[0] !== "--") {
+    const opt = rest[0];
+    const eq = opt.indexOf("=");
+    const bareOpt = eq >= 0 ? opt.slice(0, eq) : opt;
+    const inlineVal = eq >= 0 ? opt.slice(eq + 1) : undefined;
+    rest = rest.slice(1);
+    if (bareOpt === "-C") {
+      const val = inlineVal ?? rest[0];
+      if (inlineVal === undefined) rest = rest.slice(1);
+      if (val) dirs.push(val);
+      continue;
+    }
+    if (GIT_GLOBAL_VALUE_OPTIONS.has(bareOpt) && inlineVal === undefined) {
+      rest = rest.slice(1);
+    }
+  }
+  return dirs;
+}
+
+/** Leading `env -C/--chdir` and `sudo -D/--chdir` directories from a raw segment before its command. */
+function wrapperChdirs(rawSegment: string[]): string[] {
+  const dirs: string[] = [];
+  let current = rawSegment;
+  for (let guard = 0; guard < 16 && current.length > 0; guard++) {
+    if (ASSIGNMENT.test(current[0])) {
+      current = current.slice(1);
+      continue;
+    }
+    const head = basename(current[0]);
+    if (head === "env" || head === "sudo") {
+      const valueFlags = VALUE_FLAGS[head];
+      const chdirShort = head === "env" ? "-C" : "-D";
+      let idx = 1;
+      while (idx < current.length && current[idx].startsWith("-") && current[idx] !== "--") {
+        const tok = current[idx];
+        const flag = tok.split("=")[0];
+        if (flag === chdirShort || flag === "--chdir") {
+          const val = tok.includes("=") ? tok.slice(tok.indexOf("=") + 1) : current[++idx];
+          if (val) dirs.push(val);
+        } else if (head === "env" && tok.startsWith("-C") && tok.length > 2) {
+          dirs.push(tok.slice(2));
+        } else if (head === "sudo" && tok.startsWith("-D") && tok.length > 2) {
+          dirs.push(tok.slice(2));
+        } else if (valueFlags.has(flag) && !tok.includes("=")) {
+          idx++;
+        }
+        idx++;
+      }
+      if (current[idx] === "--") idx++;
+      current = current.slice(idx);
+      continue;
+    }
+    const next = stripOneWrapper(current);
+    if (next === null) break;
+    current = next;
+  }
+  return dirs;
+}
+
+function isTopLevelCodexRel(rel: string, icase = false): boolean {
+  const norm = icase ? rel.toLowerCase() : rel;
+  return norm === "codex" || norm.startsWith("codex/");
+}
+
+/** Parse Git pathspec magic (`:(...)` long form and `:/`, `:!`, `:^`, `::` short forms). */
+function parseGitPathspec(spec: string): { pattern: string; exclude: boolean; top: boolean; icase: boolean } | null {
+  if (!spec.startsWith(":")) return { pattern: spec, exclude: false, top: false, icase: false };
+  if (spec.startsWith(":(")) {
+    const end = spec.indexOf(")");
+    if (end < 0) return null;
+    const words = spec
+      .slice(2, end)
+      .split(",")
+      .map((w) => w.trim());
+    return {
+      pattern: spec.slice(end + 1),
+      exclude: words.some((w) => w === "exclude" || w === "!" || w === "^"),
+      top: words.some((w) => w === "top" || w === "/"),
+      icase: words.includes("icase"),
+    };
+  }
+  let idx = 1;
+  let exclude = false;
+  let top = false;
+  while (idx < spec.length && "/!^".includes(spec[idx])) {
+    if (spec[idx] === "!" || spec[idx] === "^") exclude = true;
+    if (spec[idx] === "/") top = true;
+    idx++;
+  }
+  if (idx < spec.length && spec[idx] === ":") idx++;
+  if (idx === 1) return null;
+  return { pattern: spec.slice(idx), exclude, top, icase: false };
+}
+
+function codexStagedPath(
+  gitArgs: string[],
+  cDirs: string[],
+  currentDir: string | undefined,
+  relSubdir: string | undefined,
+  repoRoot?: (dir: string) => string | undefined,
+): string | undefined {
+  const sub = gitArgs[0];
+  if (sub !== "add" && sub !== "stage" && sub !== "commit") return undefined;
+  let effectiveDir = currentDir;
+  let effectiveRel = relSubdir;
+  for (const d of cDirs) {
+    if (d.startsWith("/")) {
+      effectiveDir = posix.normalize(d);
+      effectiveRel = "";
+    } else if (d.startsWith("~") || /[$`*?\\{]/.test(d)) {
+      effectiveDir = undefined;
+      effectiveRel = undefined;
+    } else {
+      effectiveDir = effectiveDir !== undefined ? posix.resolve(effectiveDir, d) : undefined;
+      effectiveRel = normalisePosix(d, effectiveRel ?? "");
+    }
+  }
+  const pathspecs = gitPathspecs(sub === "commit" ? "commit" : "add", gitArgs.slice(1));
+  for (const spec of pathspecs) {
+    const parsed = parseGitPathspec(spec);
+    if (!parsed || parsed.exclude) continue;
+    const { pattern, top, icase } = parsed;
+
+    if (top) {
+      if (effectiveDir !== undefined && repoRoot !== undefined) {
+        const root = repoRoot(effectiveDir);
+        if (root === undefined) continue;
+        const rel = posix.relative(root, posix.resolve(root, pattern));
+        if (isTopLevelCodexRel(rel, icase)) return spec;
+      } else {
+        const rel = normalisePosix(pattern);
+        if (isTopLevelCodexRel(rel, icase)) return spec;
+      }
+      continue;
+    }
+
+    if (effectiveDir !== undefined && repoRoot !== undefined) {
+      const root = repoRoot(effectiveDir);
+      if (root === undefined) continue;
+      const abs = posix.resolve(effectiveDir, pattern);
+      const rel = posix.relative(root, abs);
+      if (isTopLevelCodexRel(rel, icase)) return spec;
+      continue;
+    }
+
+    if (pattern.startsWith("/")) {
+      if (effectiveDir !== undefined) {
+        const rel = posix.relative(effectiveDir, posix.normalize(pattern));
+        if (isTopLevelCodexRel(rel, icase)) return spec;
+      }
+      continue;
+    }
+
+    const joined = normalisePosix(pattern, effectiveRel ?? "");
+    if (isTopLevelCodexRel(joined, icase)) return spec;
+  }
+  return undefined;
+}
+
+const ASSIGNMENT_VALUE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+const CONFIG_PREFIX_WORDS = new Set([
+  "export", "env", "command", "exec", "sudo", "nohup", "setsid", "caffeinate",
+  "time", "timeout", "gtimeout", "declare", "typeset", "local",
+  "if", "then", "do", "else", "elif", "!", "{",
+]);
+const CONFIG_PREFIX_VALUE_OPTIONS = new Set([
+  "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U",
+  "--user", "--group", "--host", "--prompt", "--unset", "--chdir",
+  "-s", "-k", "--signal", "--kill-after",
+]);
+const DURATION_WORD = /^\d+(?:\.\d+)?[smhd]?$/;
+const NATIVE_CLAUDE_HOME = /^(?:~[^/]*|\$HOME|\$\{HOME\}|\/(?:Users|home)\/[^/]+)\/\.claude$/;
+
+/** Value when a segment assigns `CLAUDE_CONFIG_DIR` to the native Claude home. */
+function nativeConfigDirValue(rawSegment: string[]): string | undefined {
+  for (let i = 0; i < rawSegment.length; i++) {
+    const word = rawSegment[i];
+    const m = ASSIGNMENT_VALUE.exec(word);
+    if (m) {
+      if (m[1] === "CLAUDE_CONFIG_DIR" && NATIVE_CLAUDE_HOME.test(m[2].replace(/\/+$/, ""))) {
+        return m[2];
+      }
+      continue;
+    }
+    if (CONFIG_PREFIX_VALUE_OPTIONS.has(word)) {
+      i++;
+      continue;
+    }
+    if (CONFIG_PREFIX_WORDS.has(basename(word)) || word.startsWith("-") || DURATION_WORD.test(word)) {
+      continue;
+    }
+    break;
+  }
+  return undefined;
+}
+
+const FOUR_DIGIT_ESC = /\\u001b/i;
+const UV_RUN_VALUE_FLAGS = new Set([
+  "--with", "--with-editable", "--with-requirements", "--python", "-p",
+  "--directory", "--project", "--index", "--default-index", "--index-url",
+  "--extra-index-url", "--group", "--only-group", "--extra", "--env-file",
+]);
+
+function unwrapUvRun(stripped: string[]): string[] {
+  if (stripped.length < 3 || basename(stripped[0]) !== "uv" || stripped[1] !== "run") return stripped;
+  let i = 2;
+  while (i < stripped.length) {
+    const tok = stripped[i];
+    if (tok === "--") {
+      i++;
+      break;
+    }
+    if (tok.startsWith("-")) {
+      i += UV_RUN_VALUE_FLAGS.has(tok) ? 2 : 1;
+      continue;
+    }
+    break;
+  }
+  return i < stripped.length ? stripped.slice(i) : stripped;
+}
+
+/** Inline script bodies passed directly to a REPL/interpreter invocation (`node -e`, `python3 -c`, etc.). */
+function inlineInterpreterCode(stripped: string[]): string[] {
+  const effective = unwrapUvRun(stripped);
+  if (effective.length === 0) return [];
+  const head = basename(effective[0]);
+  const args = effective.slice(1);
+  const code: string[] = [];
+
+  if (head === "node" || head === "nodejs" || head === "bun") {
+    const valueFlags = INTERPRETER_VALUE_FLAGS[head === "bun" ? "bun" : "node"];
+    for (let i = 0; i < args.length; i++) {
+      const tok = args[i];
+      if (tok === "--") break;
+      if (tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print") {
+        if (args[i + 1] !== undefined) code.push(args[++i]);
+        continue;
+      }
+      if (tok.startsWith("--eval=")) {
+        code.push(tok.slice("--eval=".length));
+        continue;
+      }
+      if (tok.startsWith("--print=")) {
+        code.push(tok.slice("--print=".length));
+        continue;
+      }
+      if (!tok.startsWith("-")) break; // script file
+      if (valueFlags.has(tok)) i++;
+    }
+    return code;
+  }
+
+  if (head === "deno") {
+    if (args[0] !== "eval") return [];
+    let i = 1;
+    while (i < args.length && args[i].startsWith("-") && args[i] !== "--") {
+      if (INTERPRETER_VALUE_FLAGS.deno.has(args[i])) i++;
+      i++;
+    }
+    if (args[i] === "--") i++;
+    if (args[i] !== undefined) code.push(args[i]);
+    return code;
+  }
+
+  if (PYTHON_INTERPRETER.test(head)) {
+    for (let i = 0; i < args.length; i++) {
+      const tok = args[i];
+      if (tok === "-" || tok === "--") break;
+      if (!tok.startsWith("-")) break;
+      if (tok.startsWith("--")) continue;
+      const letters = tok.slice(1);
+      if (letters[0] === "W" || letters[0] === "X" || letters[0] === "Q") {
+        if (letters.length === 1) i++;
+        continue;
+      }
+      const cIdx = letters.indexOf("c");
+      if (cIdx >= 0) {
+        if (cIdx + 1 < letters.length) code.push(letters.slice(cIdx + 1));
+        else if (args[i + 1] !== undefined) code.push(args[i + 1]);
+        break;
+      }
+      if (letters.includes("m")) break;
+      if (["W", "X", "Q"].includes(letters[letters.length - 1])) i++;
+    }
+    return code;
+  }
+
+  if (head === "ruby" || head === "perl") {
+    const valueFlags = INTERPRETER_VALUE_FLAGS[head];
+    for (let i = 0; i < args.length; i++) {
+      const tok = args[i];
+      if (tok === "--") break;
+      if (tok === "-e" || (head === "perl" && tok === "-E")) {
+        if (args[i + 1] !== undefined) code.push(args[++i]);
+        continue;
+      }
+      if ((tok.startsWith("-e") || (head === "perl" && tok.startsWith("-E"))) && tok.length > 2) {
+        code.push(tok.slice(2));
+        continue;
+      }
+      if (!tok.startsWith("-")) break;
+      if (valueFlags.has(tok)) i++;
+    }
+    return code;
+  }
+
+  return [];
+}
+
+const REVOKED_SECRET_REASON = (name: string) =>
+  `loop-guard: setting revoked GitHub secret '${name}' is blocked; use short-lived OIDC or GitHub App tokens instead.`;
+const CODEX_STAGING_REASON = (path: string) =>
+  `loop-guard: \`codex/\` is machine-local and is never committed or staged (${path}). Leave it out of the commit.`;
+const NATIVE_CONFIG_DIR_REASON = (value: string) =>
+  `loop-guard: never set CLAUDE_CONFIG_DIR to the native Claude home (${value}); the native home runs without CLAUDE_CONFIG_DIR.`;
+const REPL_UNICODE_ESCAPE_REASON =
+  "loop-guard: in a REPL script write `\\u{1b}` or `\\x1b`, never a four-digit unicode escape (`\\u001b`).";
+
 export function fallbackScan(text: string, role: Role, depth = 0, lane: LaneContext = {}): Decision {
   const clean = text.replace(/[\\'"]/g, "");
   if (FALLBACK_BACKGROUND.test(clean)) {
@@ -1839,17 +2461,27 @@ export function fallbackScan(text: string, role: Role, depth = 0, lane: LaneCont
       ),
     );
   }
+  const hasRawFourDigitEsc = FOUR_DIGIT_ESC.test(text);
   for (const segment of looseSegments(clean)) {
+    const nativeDir = nativeConfigDirValue(segment);
+    if (nativeDir) return block(fallbackReason(NATIVE_CONFIG_DIR_REASON(nativeDir)));
+
     for (let i = 0; i < segment.length; i++) {
       const word = segment[i];
       const bare = basename(word.replace(/^.*[=!]/, ""));
       if (DETACH_WORDS.has(basename(word))) {
         return block(fallbackReason(`'${basename(word)}' detaches a process outside loop-wait; use watch_start instead.`));
       }
+      if (bare === "gh") {
+        const revoked = revokedSecretWrite(["gh", ...segment.slice(i + 1)]);
+        if (revoked) return block(fallbackReason(REVOKED_SECRET_REASON(revoked)));
+      }
       if (bare !== "git") continue;
       const tokens = ["git", ...segment.slice(i + 1)];
       const literal = checkGitPushAddCommit(gitArguments(tokens), role);
       if (literal) return block(fallbackReason(literal.reason ?? ""));
+      const literalCodex = codexStagedPath(gitArguments(tokens), gitCDirs(tokens), lane.cwd, undefined, lane.repoRoot);
+      if (literalCodex) return block(fallbackReason(CODEX_STAGING_REASON(literalCodex)));
       const resolved = resolveGitArguments(tokens);
       if (resolved.shellCommand !== undefined && depth < MAX_FALLBACK_DEPTH) {
         const nested = fallbackScan(resolved.shellCommand, role, depth + 1, lane);
@@ -1860,9 +2492,14 @@ export function fallbackScan(text: string, role: Role, depth = 0, lane: LaneCont
       } else {
         const expanded = checkGitPushAddCommit(resolved.args, role);
         if (expanded) return block(fallbackReason(expanded.reason ?? ""));
+        const expandedCodex = codexStagedPath(resolved.args, gitCDirs(tokens), lane.cwd, undefined, lane.repoRoot);
+        if (expandedCodex) return block(fallbackReason(CODEX_STAGING_REASON(expandedCodex)));
       }
     }
     const words = stripWrappers(stripReservedWords(segment));
+    if (hasRawFourDigitEsc && inlineInterpreterCode(words).length > 0) {
+      return block(fallbackReason(REPL_UNICODE_ESCAPE_REASON));
+    }
     if (role === "lane") {
       const forbidden = fallbackLaneCheck(segment, lane.proto);
       if (forbidden) return block(fallbackReason(`'${forbidden}' ${LANE_FORBIDDEN_REASON}.`));
@@ -2086,7 +2723,7 @@ export function evaluateBashCommand(
   if (command.includes(NUL)) {
     return block("loop-guard: a NUL character cannot appear in a command");
   }
-  const parsed = parseCommand(command, role);
+  const parsed = parseCommand(command, role, 0, { heredocs: [] }, { currentDir: lane.cwd, relSubdir: undefined });
   if (lane.gates?.error) return block(`loop-guard: ${lane.gates.error}`);
   if (lane.gates?.gates.length) {
     const segments = parsed ? gateSegments(parsed) : [];
@@ -2127,10 +2764,23 @@ export function evaluateBashCommand(
   }
 
   const stdinRedirected = new Set(parsed.stdinRedirectedSegments);
+  const fallbackDirs: DirState[] = [{ currentDir: lane.cwd, relSubdir: undefined }];
   for (const rawSegment of parsed.segments) {
+    const nativeDir = nativeConfigDirValue(rawSegment);
+    if (nativeDir) return block(NATIVE_CONFIG_DIR_REASON(nativeDir));
+
     const stripped = stripWrappers(rawSegment);
     if (stripped.length === 0) continue;
     const head = basename(stripped[0]);
+
+    if (head === "gh") {
+      const revoked = revokedSecretWrite(stripped);
+      if (revoked) return block(REVOKED_SECRET_REASON(revoked));
+    }
+
+    if (inlineInterpreterCode(stripped).some((snippet) => FOUR_DIGIT_ESC.test(snippet))) {
+      return block(REPL_UNICODE_ESCAPE_REASON);
+    }
 
     if (head === "loop-gate-lock" && typeof gateForm === "string") {
       if (stripped.length !== 2 || !lane.gates?.gates.some((g) => g.name === stripped[1])) {
@@ -2151,8 +2801,15 @@ export function evaluateBashCommand(
       // alias-expanded reading alone would miss it. Rather than hardcode a
       // built-in-name list (which drifts against git's own set), always check
       // the literal subcommand token too and block if either reading blocks.
-      const literalDecision = checkGitPushAddCommit(gitArguments(stripped), role);
+      const literalGitArgs = gitArguments(stripped);
+      const cDirs = [...wrapperChdirs(rawSegment), ...gitCDirs(stripped)];
+      const segDirs = parsed.segmentDirs.get(rawSegment) ?? fallbackDirs;
+      const literalDecision = checkGitPushAddCommit(literalGitArgs, role);
       if (literalDecision) return literalDecision;
+      for (const dir of segDirs) {
+        const literalCodex = codexStagedPath(literalGitArgs, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);
+        if (literalCodex) return block(CODEX_STAGING_REASON(literalCodex));
+      }
 
       const resolved = resolveGitArguments(stripped);
       if (resolved.shellCommand !== undefined) {
@@ -2173,6 +2830,10 @@ export function evaluateBashCommand(
       } else {
         const aliasExpandedDecision = checkGitPushAddCommit(resolved.args, role);
         if (aliasExpandedDecision) return aliasExpandedDecision;
+        for (const dir of segDirs) {
+          const expandedCodex = codexStagedPath(resolved.args, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);
+          if (expandedCodex) return block(CODEX_STAGING_REASON(expandedCodex));
+        }
       }
     }
 
@@ -2217,8 +2878,12 @@ export function evaluateBashCommand(
   if (redirected) return block(redirected);
 
   for (const script of parsed.interpreterScripts) {
+    if (FOUR_DIGIT_ESC.test(script)) return block(REPL_UNICODE_ESCAPE_REASON);
     const decision = fallbackScan(script, role, 0, lane);
     if (decision.block) return decision;
+  }
+  for (const piped of parsed.pipedInterpreterInputs) {
+    if (FOUR_DIGIT_ESC.test(piped)) return block(REPL_UNICODE_ESCAPE_REASON);
   }
 
   return allow();

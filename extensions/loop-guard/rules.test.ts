@@ -1351,3 +1351,440 @@ test("v3 run files are loop control files: lanes may not write charter, launch o
   assert.equal(isLoopControlPath("codex/loop1/LANE.md"), false);
   assert.equal(isLoopControlPath("codex/loop1/L1/return.md"), false);
 });
+
+// ---------------------------------------------------------------------------
+// Promoted every-role command guards: revoked-secret, codex-staging,
+// native-config-dir, repl-unicode-escape.
+// ---------------------------------------------------------------------------
+
+const REVOKED_SECRET_DENY = [
+  "gh secret set RELEASE_PLEASE_TOKEN --repo owner/repo",
+  'gh secret set DOCS_SYNC_PAT -b "$VALUE" -R owner/repo',
+  "gh secret set -R owner/repo RELEASE_PLEASE_TOKEN",
+  'printf %s "$T" | gh secret set RELEASE_PLEASE_TOKEN --org myorg',
+  "bash -c 'gh secret set DOCS_SYNC_PAT < token.txt'",
+  "gh secret set DOCS_SYNC_PAT --env prod",
+  "gh api -X PUT repos/o/r/actions/secrets/RELEASE_PLEASE_TOKEN -f encrypted_value=x",
+  "gh api --method PUT /orgs/o/actions/secrets/DOCS_SYNC_PAT --input body.json",
+  "gh api -XPUT repos/o/r/environments/e/secrets/DOCS_SYNC_PAT",
+  "gh api repos/o/r/actions/secrets/RELEASE_PLEASE_TOKEN -f encrypted_value=x",
+  "gh -R owner/repo secret set RELEASE_PLEASE_TOKEN",
+  "gh --repo owner/repo secret set DOCS_SYNC_PAT",
+  "gh --repo=owner/repo api -X PUT repos/o/r/actions/secrets/DOCS_SYNC_PAT -f encrypted_value=x",
+  "gh -R owner/repo api --method PUT repos/o/r/actions/secrets/RELEASE_PLEASE_TOKEN",
+  "gh --hostname github.com secret set DOCS_SYNC_PAT",
+  "gh secret -R owner/repo set RELEASE_PLEASE_TOKEN",
+  "gh secret set RELEASE_PLEASE_TOKEN 'unterminated",
+];
+
+const REVOKED_SECRET_ALLOW_ROOT = [
+  "gh secret set GITHUB_APP_KEY --repo owner/repo",
+  "gh secret set RELEASE_PLEASE_TOKEN_OLD",
+  "gh api -X DELETE repos/o/r/actions/secrets/DOCS_SYNC_PAT",
+  "gh api -X PUT repos/o/r/actions/secrets/SOME_OTHER_SECRET -f encrypted_value=x",
+  "gh api -X PUT repos/o/r/actions/variables/DOCS_SYNC_PAT -f value=x",
+  "gh -R owner/repo secret set OTHER_SECRET",
+  "gh --repo=owner/repo api -X PUT repos/o/r/actions/secrets/OTHER_SECRET -f encrypted_value=x",
+  "gh secret set OTHER_SECRET < DOCS_SYNC_PAT",
+  "gh secret set OTHER_SECRET > RELEASE_PLEASE_TOKEN.log",
+];
+
+const REVOKED_SECRET_ALLOW_BOTH = [
+  "gh secret list --repo owner/repo",
+  "gh secret delete RELEASE_PLEASE_TOKEN",
+  "gh api repos/o/r/actions/secrets/RELEASE_PLEASE_TOKEN",
+  "gh api -X GET repos/o/r/actions/secrets/DOCS_SYNC_PAT",
+  "echo 'gh secret set RELEASE_PLEASE_TOKEN'",
+  "git commit -m 'never run gh secret set DOCS_SYNC_PAT' -- notes.md",
+  "grep -rn RELEASE_PLEASE_TOKEN .github/",
+  "gh -R owner/repo secret delete RELEASE_PLEASE_TOKEN",
+  "gh -R owner/repo secret list",
+  "gh --repo=owner/repo api repos/o/r/actions/secrets/DOCS_SYNC_PAT",
+  "gh -R DOCS_SYNC_PAT pr list",
+];
+
+test("revoked-secret: setting revoked GitHub secrets is blocked for root and lane", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of REVOKED_SECRET_DENY) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role}: ${command}`);
+    }
+  }
+});
+
+test("revoked-secret: safe lookalikes stay allowed", () => {
+  for (const command of [...REVOKED_SECRET_ALLOW_ROOT, ...REVOKED_SECRET_ALLOW_BOTH]) {
+    const decision = evaluateBashCommand(command, "root");
+    assert.equal(decision.block, false, `root: ${command} -> ${decision.reason ?? ""}`);
+  }
+  for (const command of REVOKED_SECRET_ALLOW_BOTH) {
+    const decision = evaluateBashCommand(command, "lane");
+    assert.equal(decision.block, false, `lane: ${command} -> ${decision.reason ?? ""}`);
+  }
+});
+
+const CODEX_STAGING_DENY = [
+  "git add codex/loopv5/notes.md",
+  "git add -f codex/",
+  "git add -- codex",
+  "git add ./codex/x.md docs/a.md",
+  "git add docs/a.md codex/*.md",
+  'git commit -m "notes" -- codex/x.md',
+  "git commit --only codex/x.md -m wip",
+  "git stage codex/x.md",
+  "git add :/codex/x.md",
+  "git add ':(top)codex/x.md'",
+  "cd docs && git add ../codex/x.md",
+  "cd codex && git add notes.md",
+  "git -C codex add notes.md",
+  "git -C codex/loopv5 commit -m wip notes.md",
+  "git -C ./codex stage notes.md",
+  "bash -c 'git add -f codex/x.md'",
+  "git add codex/x.md > out.log",
+  "git add --chmod +x docs/a.md codex/x.md",
+  "git add --pathspec-from-file=docs/list.txt codex/x.md",
+  "git add codex/x.md 'unterminated",
+];
+
+const CODEX_STAGING_ALLOW = [
+  "git add src/codex/x.go",
+  "git add codex-tools/x.py",
+  "git add docs/codex/x.md",
+  "git add codex.md",
+  "git add docs/a.md",
+  'git commit -m "ignore codex/ here" -- docs/a.md',
+  'git commit -m "codex/x.md"',
+  "git status codex/",
+  "git diff codex/x.md",
+  "git check-ignore codex/x.md",
+  "git restore --staged codex/x.md",
+  "echo 'git add codex/x.md'",
+  "ls codex/",
+  "cd docs && git add codex/x.md",
+  "git -C docs add codex/x.md",
+  "git add README.md > codex/staging.log",
+  "git add README.md 2> codex/err.log",
+  "git add README.md < codex/list.txt",
+  "git commit -m wip -- README.md > codex/commit.log",
+  "git add --pathspec-from-file codex/paths.txt",
+  "git stage --pathspec-from-file codex/paths.txt",
+];
+
+test("codex-staging: staging or committing top-level codex/ is blocked for root and lane", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of CODEX_STAGING_DENY) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role}: ${command}`);
+    }
+  }
+});
+
+test("codex-staging: safe lookalikes stay allowed for root and lane", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of CODEX_STAGING_ALLOW) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, false, `${role}: ${command} -> ${decision.reason ?? ""}`);
+    }
+  }
+});
+
+test("codex-staging: repoRoot resolution catches staging inside codex/ and allows cd to another repo or nested worktree", () => {
+  const repoRoot = (dir: string): string | undefined => {
+    if (dir === "/other/repo" || dir.startsWith("/other/repo/")) return "/other/repo";
+    if (dir === "/repo/codex/worktrees/wt1" || dir.startsWith("/repo/codex/worktrees/wt1/")) {
+      return "/repo/codex/worktrees/wt1";
+    }
+    if (dir === "/repo" || dir.startsWith("/repo/")) return "/repo";
+    return undefined;
+  };
+  for (const role of ["root", "lane"] as const) {
+    // Inside top-level codex/ of /repo
+    assert.equal(evaluateBashCommand("git add notes.md", role, 0, { cwd: "/repo/codex", repoRoot }).block, true);
+    assert.equal(evaluateBashCommand("git commit -m wip -- notes.md", role, 0, { cwd: "/repo/codex/sub", repoRoot }).block, true);
+    assert.equal(evaluateBashCommand("git add /repo/codex/x.md", role, 0, { cwd: "/repo", repoRoot }).block, true);
+    assert.equal(evaluateBashCommand("git add ../docs/a.md", role, 0, { cwd: "/repo/codex", repoRoot }).block, false);
+    // cd from /repo/codex/automations to another checkout or nested worktree must NOT false-positive
+    assert.equal(
+      evaluateBashCommand("cd /other/repo && git commit -m fix -- pyproject.toml", role, 0, {
+        cwd: "/repo/codex/automations",
+        repoRoot,
+      }).block,
+      false,
+    );
+    assert.equal(
+      evaluateBashCommand("cd /repo/codex/worktrees/wt1 && git add -- pyproject.toml", role, 0, {
+        cwd: "/repo/codex/automations",
+        repoRoot,
+      }).block,
+      false,
+    );
+    assert.equal(
+      evaluateBashCommand('cd "$WT" && git add -- pyproject.toml', role, 0, {
+        cwd: "/repo/codex/automations",
+        repoRoot,
+      }).block,
+      false,
+    );
+    assert.equal(
+      evaluateBashCommand("git add src/app.ts", role, 0, {
+        cwd: "/repo/codex/worktrees/wt1",
+        repoRoot,
+      }).block,
+      false,
+    );
+    assert.equal(
+      evaluateBashCommand("git add codex/x.md", role, 0, {
+        cwd: "/repo/codex/worktrees/wt1",
+        repoRoot,
+      }).block,
+      true,
+    );
+    assert.equal(
+      evaluateBashCommand("env -C /other/repo git add pyproject.toml", role, 0, {
+        cwd: "/repo/codex/automations",
+        repoRoot,
+      }).block,
+      false,
+    );
+    assert.equal(
+      evaluateBashCommand("env -C codex git add notes.md", role, 0, {
+        cwd: "/repo",
+        repoRoot,
+      }).block,
+      true,
+    );
+  }
+});
+
+test("codex-staging: subshell, bash -c, pipeline and substitution cd changes never leak into parent shell", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDeny = [
+    "(cd docs); git add codex/x.md",
+    "bash -c 'cd docs'; git add -f codex/x.md",
+    "cd docs && (git add ../codex/x.md)",
+    "cd docs | true; git add codex/x.md",
+    "cd docs || git add codex/x.md",
+    'echo "$(cd docs)" && git add codex/x.md',
+  ];
+  const mustAllow = [
+    "(cd codex); git add README.md",
+    "bash -c 'cd codex'; git add README.md",
+    "cd codex | true; git add README.md",
+    'echo "$(cd codex)" && git add README.md',
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDeny) {
+        const decision = evaluateBashCommand(command, role, 0, ctx);
+        assert.equal(decision.block, true, `${role} ${JSON.stringify(ctx)}: ${command}`);
+      }
+      for (const command of mustAllow) {
+        const decision = evaluateBashCommand(command, role, 0, ctx);
+        assert.equal(decision.block, false, `${role} ${JSON.stringify(ctx)}: ${command} -> ${decision.reason ?? ""}`);
+      }
+    }
+  }
+});
+
+test("codex-staging: pathspec magic handles positive literal/icase/glob/top and ignores exclude pathspecs", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDenyRoot = [
+    "git add ':(literal)codex/x.md'",
+    "git add ':(glob)codex/*.md'",
+    "git add ':(icase)CODEX/x.md'",
+    "git add ':(top,literal)codex/x.md'",
+    "git add '::codex/x.md'",
+  ];
+  const mustAllowRoot = [
+    "git add ':(top,exclude)codex/' docs/x.md",
+    "git add ':(exclude)codex/' docs/x.md",
+    "git add ':!codex/' docs/x.md",
+    "git add ':^codex/' docs/x.md",
+    "git add ':/!codex/' docs/x.md",
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDenyRoot) {
+        assert.equal(evaluateBashCommand(command, role, 0, ctx).block, true, `${role}: ${command}`);
+      }
+      for (const command of mustAllowRoot) {
+        const decision = evaluateBashCommand(command, role, 0, ctx);
+        assert.equal(decision.block, false, `${role}: ${command} -> ${decision.reason ?? ""}`);
+      }
+    }
+    // From docs/: :(top,literal) resolves at repo root (deny), while :(literal) resolves under docs/ (allow).
+    assert.equal(
+      evaluateBashCommand("git add ':(top,literal)codex/x.md'", role, 0, { cwd: "/repo/docs", repoRoot }).block,
+      true,
+    );
+    assert.equal(
+      evaluateBashCommand("git add ':(literal)codex/x.md'", role, 0, { cwd: "/repo/docs", repoRoot }).block,
+      false,
+    );
+  }
+});
+
+test("codex-staging: attached short option values do not swallow following pathspecs", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDeny = [
+    "git commit -mtest codex/notes.md",
+    "git commit -amtest codex/notes.md",
+    "git commit -Fmsg.txt codex/notes.md",
+    "git add -U3 codex/x.md",
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDeny) {
+        assert.equal(evaluateBashCommand(command, role, 0, ctx).block, true, `${role}: ${command}`);
+      }
+    }
+  }
+});
+
+test("codex-staging: command substitutions inherit the containing segment's effective directory", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDeny = [
+    'cd codex && echo "$(git add notes.md)"',
+    'cd codex && echo "`git add notes.md`"',
+    "cd codex && x=$(git commit -m wip -- notes.md)",
+    'cd codex && echo hi > "$(git add notes.md)"',
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDeny) {
+        assert.equal(evaluateBashCommand(command, role, 0, ctx).block, true, `${role} ${JSON.stringify(ctx)}: ${command}`);
+      }
+    }
+    // Substitution after cd to docs/ must resolve relative to docs/, not repo root.
+    assert.equal(
+      evaluateBashCommand('cd docs && echo "$(git add codex/notes.md)"', role, 0, { cwd: "/repo", repoRoot }).block,
+      false,
+    );
+  }
+});
+
+// Build macOS home path at runtime so the public repo stays free of home-path literals.
+const MAC_NATIVE_HOME = `/${"U"}sers/alice/.claude`;
+
+const NATIVE_CONFIG_DIR_DENY = [
+  "export CLAUDE_CONFIG_DIR=~/.claude",
+  "export CLAUDE_CONFIG_DIR=/home/alice/.claude",
+  `export CLAUDE_CONFIG_DIR=${MAC_NATIVE_HOME}`,
+  'export CLAUDE_CONFIG_DIR="$HOME/.claude"',
+  "export CLAUDE_CONFIG_DIR=${HOME}/.claude/",
+  "CLAUDE_CONFIG_DIR=~/.claude claude -p hi",
+  "FOO=1 CLAUDE_CONFIG_DIR=/home/alice/.claude claude",
+  "env CLAUDE_CONFIG_DIR=~/.claude claude",
+  "env -u FOO CLAUDE_CONFIG_DIR=/home/alice/.claude claude",
+  "timeout 60 env CLAUDE_CONFIG_DIR=~/.claude claude -p hi",
+  "export FOO=1 CLAUDE_CONFIG_DIR=~/.claude",
+  "declare -x CLAUDE_CONFIG_DIR=~/.claude",
+  "bash -c 'CLAUDE_CONFIG_DIR=~/.claude claude'",
+  "cd /tmp && CLAUDE_CONFIG_DIR=/home/alice/.claude claude",
+  "env CLAUDE_CONFIG_DIR=/home/alice/.claude bash -c 'claude -p hi'",
+  "CLAUDE_CONFIG_DIR=~/.claude bash -c 'claude -p hi'",
+  "export CLAUDE_CONFIG_DIR=~/.claude; bash -lc 'claude'",
+  "timeout 60 env CLAUDE_CONFIG_DIR=~/.claude bash -c 'claude -p hi'",
+  "sudo -u alice env CLAUDE_CONFIG_DIR=/home/alice/.claude sh -c 'claude'",
+  "CLAUDE_CONFIG_DIR=~/.claude 'unterminated",
+];
+
+const NATIVE_CONFIG_DIR_ALLOW = [
+  "export CLAUDE_CONFIG_DIR=~/.claude-scratch",
+  "export CLAUDE_CONFIG_DIR=/tmp/scratch-claude",
+  "CLAUDE_CONFIG_DIR=/home/alice/.claude/projects claude",
+  "CLAUDE_CONFIG_DIR=~/.claudex claude",
+  "export CLAUDE_CONFIG_DIR=",
+  "unset CLAUDE_CONFIG_DIR",
+  "env -u CLAUDE_CONFIG_DIR claude",
+  "echo CLAUDE_CONFIG_DIR=~/.claude",
+  'echo "export CLAUDE_CONFIG_DIR=~/.claude"',
+  "grep -rn 'CLAUDE_CONFIG_DIR=~/.claude' docs/",
+  "echo $CLAUDE_CONFIG_DIR",
+  "export OTHER_DIR=~/.claude",
+  "ssh host 'export CLAUDE_CONFIG_DIR=~/.claude'",
+  "cat <<'EOF'\nexport CLAUDE_CONFIG_DIR=~/.claude\nEOF",
+  "env CLAUDE_CONFIG_DIR=/tmp/scratch-claude bash -c 'claude -p hi'",
+  "CLAUDE_CONFIG_DIR=~/.claude-scratch bash -c 'claude -p hi'",
+  "env FOO=1 bash -c 'echo CLAUDE_CONFIG_DIR=~/.claude'",
+  "bash -c 'echo hi' CLAUDE_CONFIG_DIR=~/.claude",
+];
+
+test("native-config-dir: setting CLAUDE_CONFIG_DIR to native Claude home is blocked for root and lane", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of NATIVE_CONFIG_DIR_DENY) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role}: ${command}`);
+      assert.match(decision.reason ?? "", /CLAUDE_CONFIG_DIR/);
+    }
+  }
+});
+
+test("native-config-dir: safe lookalikes stay allowed for root and lane", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of NATIVE_CONFIG_DIR_ALLOW) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, false, `${role}: ${command} -> ${decision.reason ?? ""}`);
+    }
+  }
+});
+
+const REPL_UNICODE_ESCAPE_DENY = [
+  `node -e 'console.log("\\u001b[31mhi\\u001b[0m")'`,
+  `node --eval="s.replace(/\\\\u001b\\[/g, '')"`,
+  `node -p '"\\u001B[0m"'`,
+  `bun -e 'console.log("\\u001b[0m")'`,
+  `deno eval 'console.log("\\u001b[0m")'`,
+  `python3 -c 'print("\\u001b[0m")'`,
+  `python3 -uc 'print("\\u001b[0m")'`,
+  `uv run python3 -c 'print("\\u001b[0m")'`,
+  `ruby -e 'puts "\\u001b[0m"'`,
+  `perl -e 'print "\\u001b[0m"'`,
+  `node <<'EOF'\nconsole.log("\\u001b[0m")\nEOF`,
+  `python3 - <<'EOF'\nprint("\\u001b[0m")\nEOF`,
+  `cat <<'EOF' | node\nconsole.log("\\u001b[0m")\nEOF`,
+  `printf '%s' 'console.log("\\u001b[0m")' | node`,
+  `node <<< 'console.log("\\u001b[0m")'`,
+  `bash -c 'node -e "console.log(\\"\\\\u001b[0m\\")"'`,
+  `timeout 30 python3 -c 'print("\\u001b[0m")'`,
+  `node -e 'console.log("\\u001b[0m") 'unterminated`,
+];
+
+const REPL_UNICODE_ESCAPE_ALLOW = [
+  `node -e 'console.log("\\u{1b}[0m")'`,
+  `node -e 'console.log("\\x1b[0m")'`,
+  `python3 -c 'print("\\x1b[0m")'`,
+  `node -e 'console.log("\\u2014")'`,
+  `python3 -c 'print("\\u2014")'`,
+  `echo '\\u001b[0m'`,
+  `rg '\\\\u001b' src/`,
+  `git commit -m 'reject \\u001b in REPL scripts' -- a.py`,
+  `cat > script.js <<'EOF'\nconsole.log("\\u001b[0m")\nEOF`,
+  `cat <<'EOF' > script.js\nconsole.log("\\u001b[0m")\nEOF\npython3 - <<'PY'\nprint('ok')\nPY`,
+  `node script.js '\\u001b'`,
+  `python3 script.py '\\u001b'`,
+  `python3 -m pytest -k u001b`,
+];
+
+test("repl-unicode-escape: four-digit unicode escape for ESC in REPL scripts is blocked for root and lane", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of REPL_UNICODE_ESCAPE_DENY) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role}: ${command}`);
+      assert.match(decision.reason ?? "", /\\u\{1b\}/);
+    }
+  }
+});
+
+test("repl-unicode-escape: brace/hex escapes, non-ESC unicode and non-REPL commands stay allowed", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of REPL_UNICODE_ESCAPE_ALLOW) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, false, `${role}: ${command} -> ${decision.reason ?? ""}`);
+    }
+  }
+});
