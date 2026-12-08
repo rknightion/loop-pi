@@ -1,0 +1,107 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": [
+      "extensions/**/*.ts",
+      "extensions/**/*.mjs"
+    ]
+  },
+  "formatter": {
+    "enabled": false
+  },
+  "assist": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "noNonNullAssertion": "off"
+      },
+      "suspicious": {
+        "noExplicitAny": "error",
+        "noAssignInExpressions": "off",
+        "noControlCharactersInRegex": "off",
+        "useIterableCallbackReturn": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "extensions/agento11y.e2e.test.ts",
+        "extensions/call-timing/dropped-reasoning.test.ts",
+        "extensions/call-timing/progress.test.ts",
+        "extensions/call-timing/state.test.ts",
+        "extensions/call-timing/test-support/provider.ts",
+        "extensions/call-timing/test-support/spawn.ts",
+        "extensions/call-timing/timing.test.ts",
+        "extensions/call-timing/writer.test.ts",
+        "extensions/lane-worktrees/index.test.ts",
+        "extensions/lane-worktrees/retention.integration.test.ts",
+        "extensions/lane-worktrees/teardown.test.ts",
+        "extensions/loop-continuation/cli.test.ts",
+        "extensions/loop-continuation/clock-wake.test.ts",
+        "extensions/loop-continuation/freeze.test.ts",
+        "extensions/loop-continuation/plan-reset.test.ts",
+        "extensions/loop-continuation/root-recovery-e2e.test.ts",
+        "extensions/loop-continuation/settle-order.test.ts",
+        "extensions/loop-continuation/test-fixture.ts",
+        "extensions/loop-continuation/wake.test.ts",
+        "extensions/loop-guard/gate-forms.test.ts",
+        "extensions/loop-guard/gates-hooks.test.ts",
+        "extensions/loop-guard/gates-security.test.ts",
+        "extensions/loop-guard/home-package-skills.test.ts",
+        "extensions/loop-guard/interrupt-upgrade.test.ts",
+        "extensions/loop-guard/lane.test.ts",
+        "extensions/loop-guard/launcher-pin.e2e.test.ts",
+        "extensions/loop-guard/proto.test.ts",
+        "extensions/loop-guard/push-log.test.ts",
+        "extensions/loop-guard/root.test.ts",
+        "extensions/loop-guard/rpc-test-helpers.ts",
+        "extensions/loop-guard/unobserved-exit.e2e.test.ts",
+        "extensions/loop-state/activity-e2e.test.ts",
+        "extensions/loop-state/context-budget-e2e.test.ts",
+        "extensions/loop-state/context-budget.test.ts",
+        "extensions/loop-state/context-budget.ts",
+        "extensions/loop-state/core.test.ts",
+        "extensions/loop-state/harness-hold.test.ts",
+        "extensions/loop-state/index.test.ts",
+        "extensions/loop-state/notice-marker.test.ts",
+        "extensions/loop-state/recovery-usage.test.ts",
+        "extensions/loop-state/reopen-delivery-e2e.test.ts",
+        "extensions/loop-state/repair-e2e.test.ts",
+        "extensions/loop-state/return-cap.test.ts",
+        "extensions/loop-state/return-validation.test.ts",
+        "extensions/loop-state/system-delta-e2e.test.ts",
+        "extensions/loop-status/descendants.test.ts",
+        "extensions/loop-status/lane-usage.test.ts",
+        "extensions/loop-status/observability-e2e.test.ts",
+        "extensions/loop-status/observability.test.ts",
+        "extensions/loop-status/observability.ts",
+        "extensions/loop-status/wake-notice.test.ts",
+        "extensions/loop-wait/child-delivery.e2e.test.ts",
+        "extensions/loop-wait/lane-children.test.ts",
+        "extensions/loop-wait/lane-children.ts",
+        "extensions/loop-wait/lane-timers.test.ts",
+        "extensions/plan-usage/index.test.ts",
+        "extensions/request-ceiling/activity-stream.test.ts",
+        "extensions/request-ceiling/effort-wire.test.ts",
+        "extensions/request-ceiling/native-retry.e2e.test.ts",
+        "extensions/speed/index.test.ts",
+        "extensions/speed/lane.test.ts",
+        "extensions/steer-recovery.e2e.test.ts",
+        "extensions/subagent-tools.test.ts",
+        "extensions/test-support/faux-extension.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noExplicitAny": "off"
+          }
+        }
+      }
+    }
+  ]
+}

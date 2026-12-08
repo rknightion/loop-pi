@@ -461,7 +461,7 @@ async function dirOutcome(entry: LedgerEntry, ctx: Context, blocking: Set<string
       return kept(`${reason}; left at ${tomb} because it could not be moved back: ${(error as Error).message}`);
     }
   };
-  let s;
+  let s: ReturnType<typeof lstatSync>;
   try {
     s = lstatSync(tomb);
   } catch (error) {

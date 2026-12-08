@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "extensions/loop-guard/root.ts",
+    "extensions/loop-guard/lane.ts",
+    "extensions/loop-wait/root.ts",
+    "extensions/loop-wait/lane.ts",
+    "extensions/*/index.ts",
+    "extensions/**/*.test.ts",
+    "extensions/call-timing/test-support/*.ts",
+    "extensions/lane-worktrees/fixtures/*.ts",
+    "extensions/test-support/*-extension.ts"
+  ],
+  "project": [
+    "extensions/**/*.ts"
+  ],
+  "ignoreDependencies": [
+    "@grafana/agento11y-pi"
+  ],
+  "ignoreBinaries": [
+    "scutil"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "ignoreIssues": {
+    "extensions/request-ceiling/core.ts": [
+      "duplicates"
+    ],
+    "extensions/test-support/hook-templates.ts": [
+      "duplicates"
+    ]
+  }
+}

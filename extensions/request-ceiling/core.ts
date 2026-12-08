@@ -41,7 +41,7 @@ export interface CeilingConfig {
 
 /** Explicit legacy wallClockMs is an absolute alias; malformed new settings cannot disable limits. */
 export function ceilingConfig(settings: unknown): CeilingConfig & {inactivityMs: number; absoluteMs: number; wallClockMs: number} {
-  const loopPi = (settings as { loopPi?: Record<string, any> } | undefined)?.loopPi ?? {};
+  const loopPi = (settings as { loopPi?: Record<string, unknown> } | undefined)?.loopPi ?? {};
   const raw = (loopPi.requestCeiling ?? {}) as Record<string, unknown>;
   const limit = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value)
     && value > 0 && value <= MAX_TIMER_MS ? value : fallback;

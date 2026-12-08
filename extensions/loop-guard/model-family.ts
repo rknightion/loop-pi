@@ -37,9 +37,9 @@ const DEFAULT_ROOT_ROUTE = { provider: "openai", model: "gpt-6.2-sol" };
 const text = (value: unknown, fallback: string): string => (typeof value === "string" && value ? value : fallback);
 
 export function modelFamilyConfig(settings: unknown): ModelFamilyConfig {
-  const loopPi = (settings as { loopPi?: Record<string, any> } | undefined)?.loopPi ?? {};
-  const family = loopPi.modelFamily ?? {};
-  const route = loopPi.rootRoute ?? {};
+  const loopPi = (settings as { loopPi?: Record<string, unknown> } | undefined)?.loopPi ?? {};
+  const family = (loopPi.modelFamily ?? {}) as Record<string, unknown>;
+  const route = (loopPi.rootRoute ?? {}) as Record<string, unknown>;
   let pattern: RegExp;
   try {
     pattern = new RegExp(text(family.pattern, DEFAULT_FAMILY.pattern));
@@ -47,7 +47,7 @@ export function modelFamilyConfig(settings: unknown): ModelFamilyConfig {
     return modelFamilyConfig({});
   }
   // A pattern-only overlay reports the default members it actually admits.
-  const members = Array.isArray(family.members) && family.members.every((m: unknown) => typeof m === "string")
+  const members = Array.isArray(family.members) && family.members.every((m: unknown): m is string => typeof m === "string")
     ? family.members
     : DEFAULT_FAMILY.members.filter((m) => pattern.test(m));
   return {

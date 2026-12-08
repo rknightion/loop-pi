@@ -6,8 +6,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, cp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import rootExtension from "./root.ts";
 import { HOOK_TEMPLATES_DIR } from "../test-support/hook-templates.ts";

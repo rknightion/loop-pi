@@ -1699,9 +1699,6 @@ export interface LaneContext {
   repoRoot?: (dir: string) => string | undefined;
 }
 
-/** The context every role's bash check takes. Root calls pass `cwd`, `proto` and `protectedPath`. */
-export type GuardContext = LaneContext;
-
 // ---------------------------------------------------------------------------
 // Loop control files. Every lane is refused writes into the run files `codex/state-*`,
 // `codex/charter-*`, `codex/launch-*` and `codex/closeout-*` (and the `codex` directory itself

@@ -136,6 +136,7 @@ function consumeRetainedPin(input: Record<string, unknown>, ref: unknown, tree: 
   }
   if (pin !== tree.base) return "the requested commit does not match this allocation's recorded base; use a new lane for a different base.";
   deleteSubagentField(input, "baseRef");
+  return undefined;
 }
 
 /** Resolve a retained allocation base without moving a local branch or relying on FETCH_HEAD. */
