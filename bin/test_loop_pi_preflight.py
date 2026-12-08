@@ -356,6 +356,131 @@ class EnabledModelsTests(unittest.TestCase):
                 self.assertEqual(self.calls(), [])
 
 
+class BwrapSandboxTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="loop-pi-preflight-bwrap-")
+        self.repo = os.path.join(self.tmp, "repo")
+        self.agent_dir = os.path.join(self.tmp, "agentdir")
+        self.fake_bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.fake_bin)
+        real_git = shutil.which("git")
+        assert real_git, "git must be on PATH"
+        os.symlink(real_git, os.path.join(self.fake_bin, "git"))
+        init_repo(self.repo)
+        write(os.path.join(self.repo, ".gitignore"), ".pi/\n")
+        commit_all(self.repo)
+        write_c3_agent_dir(self.agent_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_bwrap_stub(self, exit_code=0, stderr_text=""):
+        bwrap_path = os.path.join(self.fake_bin, "bwrap")
+        args_log = os.path.join(self.tmp, "bwrap-args.json")
+        write(
+            bwrap_path,
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({args_log!r}, 'w') as fh:\n"
+            "    json.dump(sys.argv[1:], fh)\n"
+            f"if {stderr_text!r}:\n"
+            f"    sys.stderr.write({stderr_text!r})\n"
+            f"sys.exit({exit_code})\n",
+        )
+        os.chmod(bwrap_path, 0o755)
+        return bwrap_path, args_log
+
+    def test_json_reports_bwrap_active_when_probe_succeeds(self):
+        bwrap_path, args_log = self.write_bwrap_stub(exit_code=0)
+        result = run_preflight(
+            self.repo,
+            self.agent_dir,
+            extra_args=("--json",),
+            extra_env={"PATH": self.fake_bin},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(
+            payload["sandbox"]["bwrap"],
+            {"status": "active", "path": bwrap_path},
+        )
+        with open(args_log, encoding="utf-8") as fh:
+            argv = json.load(fh)
+        self.assertIn("--unshare-pid", argv)
+        self.assertEqual(argv[-2:], ["--", "true"])
+
+    def test_json_reports_bwrap_unavailable_when_userns_denied(self):
+        bwrap_path, _ = self.write_bwrap_stub(
+            exit_code=1,
+            stderr_text=(
+                "bwrap: No permissions to create new namespace, "
+                "likely because the kernel does not allow non-privileged user namespaces.\n"
+            ),
+        )
+        result = run_preflight(
+            self.repo,
+            self.agent_dir,
+            extra_args=("--json",),
+            extra_env={"PATH": self.fake_bin},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["ok"])
+        bwrap = payload["sandbox"]["bwrap"]
+        self.assertEqual(bwrap["status"], "unavailable")
+        self.assertEqual(bwrap["path"], bwrap_path)
+        self.assertIn("unprivileged user namespaces denied", bwrap["reason"])
+        self.assertIn("No permissions to create new namespace", bwrap["reason"])
+
+    def test_json_reports_bwrap_unavailable_when_binary_missing(self):
+        result = run_preflight(
+            self.repo,
+            self.agent_dir,
+            extra_args=("--json",),
+            extra_env={"PATH": self.fake_bin},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["ok"])
+        bwrap = payload["sandbox"]["bwrap"]
+        self.assertEqual(bwrap["status"], "unavailable")
+        self.assertTrue(bwrap["reason"])
+        self.assertNotIn("path", bwrap)
+
+    def test_json_still_emits_structured_output_when_preflight_fails(self):
+        bwrap_path, _ = self.write_bwrap_stub(exit_code=0)
+        write(os.path.join(self.repo, "untracked.txt"), "dirty\n")
+        result = run_preflight(
+            self.repo,
+            self.agent_dir,
+            extra_args=("--json",),
+            extra_env={"PATH": self.fake_bin},
+        )
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertTrue(any("not a clean checkout" in item for item in payload["failures"]))
+        self.assertEqual(
+            payload["sandbox"]["bwrap"],
+            {"status": "active", "path": bwrap_path},
+        )
+
+    def test_non_json_surfaces_userns_denial_on_stderr_instead_of_silent_skip(self):
+        self.write_bwrap_stub(
+            exit_code=1,
+            stderr_text="bwrap: setting up uid map: Permission denied\n",
+        )
+        result = run_preflight(
+            self.repo,
+            self.agent_dir,
+            extra_env={"PATH": self.fake_bin},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("bwrap sandbox unavailable", result.stderr)
+        self.assertIn("setting up uid map: Permission denied", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 
