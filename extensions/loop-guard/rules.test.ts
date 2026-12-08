@@ -1556,6 +1556,76 @@ test("codex-staging: repoRoot resolution catches staging inside codex/ and allow
   }
 });
 
+test("codex-staging: subshell, bash -c, pipeline and substitution cd changes never leak into parent shell", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDeny = [
+    "(cd docs); git add codex/x.md",
+    "bash -c 'cd docs'; git add -f codex/x.md",
+    "cd docs && (git add ../codex/x.md)",
+    "cd docs | true; git add codex/x.md",
+    "cd docs || git add codex/x.md",
+    'echo "$(cd docs)" && git add codex/x.md',
+  ];
+  const mustAllow = [
+    "(cd codex); git add README.md",
+    "bash -c 'cd codex'; git add README.md",
+    "cd codex | true; git add README.md",
+    'echo "$(cd codex)" && git add README.md',
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDeny) {
+        const decision = evaluateBashCommand(command, role, 0, ctx);
+        assert.equal(decision.block, true, `${role} ${JSON.stringify(ctx)}: ${command}`);
+      }
+      for (const command of mustAllow) {
+        const decision = evaluateBashCommand(command, role, 0, ctx);
+        assert.equal(decision.block, false, `${role} ${JSON.stringify(ctx)}: ${command} -> ${decision.reason ?? ""}`);
+      }
+    }
+  }
+});
+
+test("codex-staging: pathspec magic handles positive literal/icase/glob/top and ignores exclude pathspecs", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDenyRoot = [
+    "git add ':(literal)codex/x.md'",
+    "git add ':(glob)codex/*.md'",
+    "git add ':(icase)CODEX/x.md'",
+    "git add ':(top,literal)codex/x.md'",
+    "git add '::codex/x.md'",
+  ];
+  const mustAllowRoot = [
+    "git add ':(top,exclude)codex/' docs/x.md",
+    "git add ':(exclude)codex/' docs/x.md",
+    "git add ':!codex/' docs/x.md",
+    "git add ':^codex/' docs/x.md",
+    "git add ':/!codex/' docs/x.md",
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDenyRoot) {
+        assert.equal(evaluateBashCommand(command, role, 0, ctx).block, true, `${role}: ${command}`);
+      }
+      for (const command of mustAllowRoot) {
+        const decision = evaluateBashCommand(command, role, 0, ctx);
+        assert.equal(decision.block, false, `${role}: ${command} -> ${decision.reason ?? ""}`);
+      }
+    }
+    // From docs/: :(top,literal) resolves at repo root (deny), while :(literal) resolves under docs/ (allow).
+    assert.equal(
+      evaluateBashCommand("git add ':(top,literal)codex/x.md'", role, 0, { cwd: "/repo/docs", repoRoot }).block,
+      true,
+    );
+    assert.equal(
+      evaluateBashCommand("git add ':(literal)codex/x.md'", role, 0, { cwd: "/repo/docs", repoRoot }).block,
+      false,
+    );
+  }
+});
+
 // Build macOS home path at runtime so the public repo stays free of home-path literals.
 const MAC_NATIVE_HOME = `/${"U"}sers/alice/.claude`;
 
@@ -1653,6 +1723,7 @@ const REPL_UNICODE_ESCAPE_ALLOW = [
   `rg '\\\\u001b' src/`,
   `git commit -m 'reject \\u001b in REPL scripts' -- a.py`,
   `cat > script.js <<'EOF'\nconsole.log("\\u001b[0m")\nEOF`,
+  `cat <<'EOF' > script.js\nconsole.log("\\u001b[0m")\nEOF\npython3 - <<'PY'\nprint('ok')\nPY`,
   `node script.js '\\u001b'`,
   `python3 script.py '\\u001b'`,
   `python3 -m pytest -k u001b`,

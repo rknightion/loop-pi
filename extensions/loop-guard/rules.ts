@@ -242,26 +242,34 @@ function lex(command: string): Token[] | null {
   return tokens;
 }
 
+type ScopeEvent =
+  | { kind: "push"; opBefore: string }
+  | { kind: "pop" }
+  | { kind: "seg"; index: number; opBefore: string; opAfter: string };
+
 /** Split lexed tokens into segments at `;`, `&&`, `||`, `|`, newline, `&`,
  *  `(` and `)`.
  *  Returns the segments, whether each one pipes its stdout into the next
  *  (`pipesToNext[i]`), whether each one reads stdin from an input redirection
- *  (`stdinRedirected[i]`), whether a bare background `&` operator occurred, and
- *  every file a redirection writes to. */
+ *  (`stdinRedirected[i]`), whether a bare background `&` operator occurred,
+ *  every file a redirection writes to, and shell-scope events for directory tracking. */
 function splitSegments(tokens: Token[]): {
   segments: string[][];
   pipesToNext: boolean[];
   stdinRedirected: boolean[];
   hasBackground: boolean;
   writeTargets: string[];
+  scopeEvents: ScopeEvent[];
 } {
   const segments: string[][] = [];
   const pipesToNext: boolean[] = [];
   const stdinRedirected: boolean[] = [];
   const writeTargets: string[] = [];
+  const scopeEvents: ScopeEvent[] = [];
   let current: string[] = [];
   let currentInput = false;
   let hasBackground = false;
+  let prevOp = "";
   const SEPARATORS = new Set([";", "&&", "||", "|", "\n", "&", "(", ")"]);
   for (const tok of tokens) {
     if (isOp(tok) && tok.op === "redir") {
@@ -270,10 +278,15 @@ function splitSegments(tokens: Token[]): {
     } else if (isOp(tok) && SEPARATORS.has(tok.op)) {
       if (tok.op === "&") hasBackground = true;
       if (current.length) {
+        const index = segments.length;
         segments.push(current);
         pipesToNext.push(tok.op === "|");
         stdinRedirected.push(currentInput);
+        scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: tok.op });
       }
+      if (tok.op === "(") scopeEvents.push({ kind: "push", opBefore: prevOp });
+      else if (tok.op === ")") scopeEvents.push({ kind: "pop" });
+      prevOp = tok.op === "(" || tok.op === ")" ? "" : tok.op;
       current = [];
       currentInput = false;
     } else if (!isOp(tok)) {
@@ -281,11 +294,13 @@ function splitSegments(tokens: Token[]): {
     }
   }
   if (current.length) {
+    const index = segments.length;
     segments.push(current);
     pipesToNext.push(false);
     stdinRedirected.push(currentInput);
+    scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: "" });
   }
-  return { segments, pipesToNext, stdinRedirected, hasBackground, writeTargets };
+  return { segments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents };
 }
 
 // ---------------------------------------------------------------------------
@@ -905,6 +920,56 @@ export function stripReservedWords(tokens: string[]): string[] {
 // Top-level parser
 // ---------------------------------------------------------------------------
 
+export interface DirState {
+  currentDir: string | undefined;
+  relSubdir: string | undefined;
+}
+
+function applyDirStep(state: DirState, target: string | undefined): DirState {
+  if (!target || target.startsWith("-") || target.startsWith("~") || /[$`*?\\{]/.test(target)) {
+    return { currentDir: undefined, relSubdir: undefined };
+  }
+  if (target.startsWith("/")) {
+    return { currentDir: posix.normalize(target), relSubdir: "" };
+  }
+  return {
+    currentDir: state.currentDir !== undefined ? posix.resolve(state.currentDir, target) : undefined,
+    relSubdir: normalisePosix(target, state.relSubdir ?? ""),
+  };
+}
+
+function dedupeDirs(states: DirState[]): DirState[] {
+  const seen = new Set<string>();
+  const out: DirState[] = [];
+  for (const s of states) {
+    const key = `${s.currentDir ?? "<undef>"}\0${s.relSubdir ?? "<undef>"}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(s);
+    }
+  }
+  return out.length > 16 ? [{ currentDir: undefined, relSubdir: undefined }] : out;
+}
+
+function hasExternalWrapperBeforeCommand(rawSegment: string[]): boolean {
+  let current = rawSegment;
+  for (let guard = 0; guard < 16 && current.length > 0; guard++) {
+    if (ASSIGNMENT.test(current[0])) {
+      current = current.slice(1);
+      continue;
+    }
+    const head = basename(current[0]);
+    if (WRAPPER_COMMANDS.has(head)) return true;
+    if (head === "command") {
+      const rest = current.slice(1);
+      current = rest[0] === "-p" ? rest.slice(1) : rest;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
 export interface ParsedCommand {
   /** Every segment that needs rule-checking: original segments plus the
    *  recursively unwrapped contents of `bash -c`/substitutions and of any
@@ -922,6 +987,9 @@ export interface ParsedCommand {
   stdinRedirectedSegments: string[][];
   /** Literal arguments from `echo`/`printf` piped directly into an interpreter reading stdin. */
   pipedInterpreterInputs: string[];
+  /** Scoped directory states each recorded segment may run in (subshells, pipelines and `bash -c`
+   *  inherit parent directories without leaking their `cd` back to the parent shell). */
+  segmentDirs: Map<string[], DirState[]>;
 }
 
 const MAX_DEPTH = 8;
@@ -950,6 +1018,7 @@ export function parseCommand(
   role?: Role,
   depth = 0,
   ctx: ParseContext = { heredocs: [] },
+  initialDir: DirState = { currentDir: undefined, relSubdir: undefined },
 ): ParsedCommand | null {
   if (depth > MAX_DEPTH) return null;
   const withoutHeredocs = stripHeredocs(command, ctx);
@@ -963,13 +1032,14 @@ export function parseCommand(
   if (role === "lane" && hasUnextractedSubstitution(extracted.text)) return null;
   const tokens = lex(extracted.text);
   if (!tokens) return null;
-  const { segments: rawSegments, pipesToNext, stdinRedirected, hasBackground, writeTargets } = splitSegments(tokens);
+  const { segments: rawSegments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents } = splitSegments(tokens);
 
   const segments: string[][] = [];
   const stdinRedirectedSegments: string[][] = [];
   let hasBackgroundOperator = hasBackground;
   const interpreterScripts: string[] = [];
   const pipedInterpreterInputs: string[] = [];
+  const segmentDirs = new Map<string[], DirState[]>();
 
   const absorb = (nested: ParsedCommand) => {
     segments.push(...nested.segments);
@@ -978,6 +1048,7 @@ export function parseCommand(
     writeTargets.push(...nested.writeTargets);
     stdinRedirectedSegments.push(...nested.stdinRedirectedSegments);
     pipedInterpreterInputs.push(...nested.pipedInterpreterInputs);
+    for (const [seg, dirs] of nested.segmentDirs) segmentDirs.set(seg, dirs);
   };
 
   // Pull heredoc placeholders and here-string markers out of every segment,
@@ -1009,24 +1080,103 @@ export function parseCommand(
     stdinInputs.push(inputs);
   }
 
-  for (let s = 0; s < cleaned.length; s++) {
-    // Subshells and brace groups: `(` and `)`
-    // are segment separators in the lexer and `{`/`}` are reserved words
-    // stripped above, so the commands inside are ordinary segments here.
+  // Track directory states with shell-scope isolation: `(...)`, pipelines and `bash -c`
+  // inherit their parent's directories without leaking `cd` back out.
+  interface ScopeFrame {
+    dirs: DirState[];
+    ok: DirState[];
+    fail: DirState[];
+    cdFail: DirState[];
+  }
+  const makeFrame = (dirs: DirState[]): ScopeFrame => ({ dirs, ok: [], fail: [], cdFail: [] });
+  const scopeStack: ScopeFrame[] = [makeFrame([initialDir])];
+
+  for (const ev of scopeEvents) {
+    if (ev.kind === "push") {
+      const parent = scopeStack[scopeStack.length - 1];
+      let seed = parent.dirs;
+      if (ev.opBefore === "&&" && parent.ok.length) seed = parent.ok;
+      else if (ev.opBefore === "||") {
+        const failed = dedupeDirs([...parent.fail, ...parent.cdFail]);
+        if (failed.length) seed = failed;
+      }
+      scopeStack.push(makeFrame([...seed]));
+      continue;
+    }
+    if (ev.kind === "pop") {
+      if (scopeStack.length > 1) scopeStack.pop();
+      continue;
+    }
+    const s = ev.index;
+    const frame = scopeStack[scopeStack.length - 1];
+    let entering: DirState[];
+    if (ev.opBefore === "&&") {
+      entering = frame.ok.length ? frame.ok : frame.dirs;
+    } else if (ev.opBefore === "||") {
+      const failed = dedupeDirs([...frame.fail, ...frame.cdFail]);
+      entering = failed.length ? failed : frame.dirs;
+    } else if (ev.opBefore === "|") {
+      entering = frame.dirs;
+    } else {
+      entering = frame.dirs;
+      frame.ok = [];
+      frame.fail = [];
+      frame.cdFail = [];
+    }
+
     const segment = cleaned[s];
-    if (segment.length) segments.push(segment);
+    if (segment.length) {
+      segments.push(segment);
+      segmentDirs.set(segment, entering);
+    }
     if (segment.length && stdinRedirected[s]) stdinRedirectedSegments.push(segment);
     const stripped = stripWrappers(segment);
+    const inPipeline = ev.opBefore === "|" || ev.opAfter === "|";
+
+    let segOk = entering;
+    let segFail = entering;
+    let segCdFail: DirState[] = [];
+    if (!inPipeline && !hasExternalWrapperBeforeCommand(segment) && stripped.length > 0 && basename(stripped[0]) === "cd") {
+      const cdArgs = stripped[1] === "--" ? stripped.slice(2) : stripped.slice(1);
+      const target = cdArgs.length === 1 ? cdArgs[0] : undefined;
+      segOk = dedupeDirs(entering.map((d) => applyDirStep(d, target)));
+      segFail = [];
+      segCdFail = entering;
+    }
+
+    if (ev.opBefore === "&&") {
+      frame.ok = segOk;
+      frame.fail = dedupeDirs([...frame.fail, ...segFail]);
+      frame.cdFail = dedupeDirs([...frame.cdFail, ...segCdFail]);
+    } else if (ev.opBefore === "||") {
+      frame.ok = dedupeDirs([...frame.ok, ...segOk]);
+      frame.fail = segFail;
+      frame.cdFail = segCdFail;
+    } else if (!inPipeline) {
+      frame.ok = segOk;
+      frame.fail = segFail;
+      frame.cdFail = segCdFail;
+    }
+    if (ev.opAfter !== "&&" && ev.opAfter !== "||" && ev.opAfter !== "|") {
+      const combined = dedupeDirs([...frame.ok, ...frame.fail]);
+      if (combined.length) frame.dirs = combined;
+      frame.ok = [];
+      frame.fail = [];
+      frame.cdFail = [];
+    }
+
     const inner = unwrapShellC(stripped);
     if (inner !== null) {
-      const nested = parseCommand(inner, role, depth + 1, ctx);
+      let childDir = entering[0] ?? initialDir;
+      for (const chdir of wrapperChdirs(segment)) childDir = applyDirStep(childDir, chdir);
+      const nested = parseCommand(inner, role, depth + 1, ctx, childDir);
       if (!nested) return null;
       absorb(nested);
     }
     if (stripped.length > 1 && basename(stripped[0]) === "eval") {
       // `eval` joins its arguments with spaces and runs the result as a
       // script: evaluate it with the same rules.
-      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx);
+      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx, entering[0] ?? initialDir);
       if (!nested) return null;
       absorb(nested);
     }
@@ -1038,7 +1188,7 @@ export function parseCommand(
         const subs = extractBodySubstitutions(input.text);
         if (!subs) return null;
         for (const sub of subs) {
-          const nested = parseCommand(sub, role, depth + 1, ctx);
+          const nested = parseCommand(sub, role, depth + 1, ctx, entering[0] ?? initialDir);
           if (!nested) return null;
           absorb(nested);
         }
@@ -1057,7 +1207,7 @@ export function parseCommand(
         if (!pipesToNext[r]) break;
       }
       if (runAsScript) {
-        const nested = parseCommand(script, role, depth + 1, ctx);
+        const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
         if (!nested) return null;
         absorb(nested);
       }
@@ -1075,12 +1225,12 @@ export function parseCommand(
   }
 
   for (const innerCommand of extracted.inner) {
-    const nested = parseCommand(innerCommand, role, depth + 1, ctx);
+    const nested = parseCommand(innerCommand, role, depth + 1, ctx, initialDir);
     if (!nested) return null;
     absorb(nested);
   }
 
-  return { segments, hasBackgroundOperator, interpreterScripts, writeTargets, stdinRedirectedSegments, pipedInterpreterInputs };
+  return { segments, hasBackgroundOperator, interpreterScripts, writeTargets, stdinRedirectedSegments, pipedInterpreterInputs, segmentDirs };
 }
 
 // ---------------------------------------------------------------------------
@@ -2002,8 +2152,39 @@ function wrapperChdirs(rawSegment: string[]): string[] {
   return dirs;
 }
 
-function isTopLevelCodexRel(rel: string): boolean {
-  return rel === "codex" || rel.startsWith("codex/");
+function isTopLevelCodexRel(rel: string, icase = false): boolean {
+  const norm = icase ? rel.toLowerCase() : rel;
+  return norm === "codex" || norm.startsWith("codex/");
+}
+
+/** Parse Git pathspec magic (`:(...)` long form and `:/`, `:!`, `:^`, `::` short forms). */
+function parseGitPathspec(spec: string): { pattern: string; exclude: boolean; top: boolean; icase: boolean } | null {
+  if (!spec.startsWith(":")) return { pattern: spec, exclude: false, top: false, icase: false };
+  if (spec.startsWith(":(")) {
+    const end = spec.indexOf(")");
+    if (end < 0) return null;
+    const words = spec
+      .slice(2, end)
+      .split(",")
+      .map((w) => w.trim());
+    return {
+      pattern: spec.slice(end + 1),
+      exclude: words.some((w) => w === "exclude" || w === "!" || w === "^"),
+      top: words.some((w) => w === "top" || w === "/"),
+      icase: words.includes("icase"),
+    };
+  }
+  let idx = 1;
+  let exclude = false;
+  let top = false;
+  while (idx < spec.length && "/!^".includes(spec[idx])) {
+    if (spec[idx] === "!" || spec[idx] === "^") exclude = true;
+    if (spec[idx] === "/") top = true;
+    idx++;
+  }
+  if (idx < spec.length && spec[idx] === ":") idx++;
+  if (idx === 1) return null;
+  return { pattern: spec.slice(idx), exclude, top, icase: false };
 }
 
 function codexStagedPath(
@@ -2031,42 +2212,42 @@ function codexStagedPath(
   }
   const pathspecs = gitPathspecs(sub === "commit" ? "commit" : "add", gitArgs.slice(1));
   for (const spec of pathspecs) {
-    if (spec.startsWith(":/")) {
-      const rel = normalisePosix(spec.slice(2));
-      if (isTopLevelCodexRel(rel)) return spec;
-      continue;
-    }
-    if (spec.startsWith(":(")) {
-      const end = spec.indexOf(")");
-      if (end < 0) continue;
-      const magic = spec.slice(2, end).split(",").map((w) => w.trim());
-      if (magic.includes("top")) {
-        const rel = normalisePosix(spec.slice(end + 1));
-        if (isTopLevelCodexRel(rel)) return spec;
+    const parsed = parseGitPathspec(spec);
+    if (!parsed || parsed.exclude) continue;
+    const { pattern, top, icase } = parsed;
+
+    if (top) {
+      if (effectiveDir !== undefined && repoRoot !== undefined) {
+        const root = repoRoot(effectiveDir);
+        if (root === undefined) continue;
+        const rel = posix.relative(root, posix.resolve(root, pattern));
+        if (isTopLevelCodexRel(rel, icase)) return spec;
+      } else {
+        const rel = normalisePosix(pattern);
+        if (isTopLevelCodexRel(rel, icase)) return spec;
       }
       continue;
     }
-    if (spec.startsWith(":")) continue;
 
     if (effectiveDir !== undefined && repoRoot !== undefined) {
       const root = repoRoot(effectiveDir);
       if (root === undefined) continue;
-      const abs = posix.resolve(effectiveDir, spec);
+      const abs = posix.resolve(effectiveDir, pattern);
       const rel = posix.relative(root, abs);
-      if (isTopLevelCodexRel(rel)) return spec;
+      if (isTopLevelCodexRel(rel, icase)) return spec;
       continue;
     }
 
-    if (spec.startsWith("/")) {
+    if (pattern.startsWith("/")) {
       if (effectiveDir !== undefined) {
-        const rel = posix.relative(effectiveDir, posix.normalize(spec));
-        if (isTopLevelCodexRel(rel)) return spec;
+        const rel = posix.relative(effectiveDir, posix.normalize(pattern));
+        if (isTopLevelCodexRel(rel, icase)) return spec;
       }
       continue;
     }
 
-    const joined = normalisePosix(spec, effectiveRel ?? "");
-    if (isTopLevelCodexRel(joined)) return spec;
+    const joined = normalisePosix(pattern, effectiveRel ?? "");
+    if (isTopLevelCodexRel(joined, icase)) return spec;
   }
   return undefined;
 }
@@ -2501,7 +2682,7 @@ export function evaluateBashCommand(
   if (command.includes(NUL)) {
     return block("loop-guard: a NUL character cannot appear in a command");
   }
-  const parsed = parseCommand(command, role);
+  const parsed = parseCommand(command, role, 0, { heredocs: [] }, { currentDir: lane.cwd, relSubdir: undefined });
   if (lane.gates?.error) return block(`loop-guard: ${lane.gates.error}`);
   if (lane.gates?.gates.length) {
     const segments = parsed ? gateSegments(parsed) : [];
@@ -2542,8 +2723,7 @@ export function evaluateBashCommand(
   }
 
   const stdinRedirected = new Set(parsed.stdinRedirectedSegments);
-  let currentDir = lane.cwd;
-  let relSubdir: string | undefined;
+  const fallbackDirs: DirState[] = [{ currentDir: lane.cwd, relSubdir: undefined }];
   for (const rawSegment of parsed.segments) {
     const nativeDir = nativeConfigDirValue(rawSegment);
     if (nativeDir) return block(NATIVE_CONFIG_DIR_REASON(nativeDir));
@@ -2551,21 +2731,6 @@ export function evaluateBashCommand(
     const stripped = stripWrappers(rawSegment);
     if (stripped.length === 0) continue;
     const head = basename(stripped[0]);
-
-    if (head === "cd") {
-      const cdArgs = stripped[1] === "--" ? stripped.slice(2) : stripped.slice(1);
-      const target = cdArgs.length === 1 ? cdArgs[0] : undefined;
-      if (!target || target.startsWith("-") || target.startsWith("~") || /[$`*?\\{]/.test(target)) {
-        currentDir = undefined;
-        relSubdir = undefined;
-      } else if (target.startsWith("/")) {
-        currentDir = posix.normalize(target);
-        relSubdir = "";
-      } else {
-        currentDir = currentDir !== undefined ? posix.resolve(currentDir, target) : undefined;
-        relSubdir = normalisePosix(target, relSubdir ?? "");
-      }
-    }
 
     if (head === "gh") {
       const revoked = revokedSecretWrite(stripped);
@@ -2597,10 +2762,13 @@ export function evaluateBashCommand(
       // the literal subcommand token too and block if either reading blocks.
       const literalGitArgs = gitArguments(stripped);
       const cDirs = [...wrapperChdirs(rawSegment), ...gitCDirs(stripped)];
+      const segDirs = parsed.segmentDirs.get(rawSegment) ?? fallbackDirs;
       const literalDecision = checkGitPushAddCommit(literalGitArgs, role);
       if (literalDecision) return literalDecision;
-      const literalCodex = codexStagedPath(literalGitArgs, cDirs, currentDir, relSubdir, lane.repoRoot);
-      if (literalCodex) return block(CODEX_STAGING_REASON(literalCodex));
+      for (const dir of segDirs) {
+        const literalCodex = codexStagedPath(literalGitArgs, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);
+        if (literalCodex) return block(CODEX_STAGING_REASON(literalCodex));
+      }
 
       const resolved = resolveGitArguments(stripped);
       if (resolved.shellCommand !== undefined) {
@@ -2621,8 +2789,10 @@ export function evaluateBashCommand(
       } else {
         const aliasExpandedDecision = checkGitPushAddCommit(resolved.args, role);
         if (aliasExpandedDecision) return aliasExpandedDecision;
-        const expandedCodex = codexStagedPath(resolved.args, cDirs, currentDir, relSubdir, lane.repoRoot);
-        if (expandedCodex) return block(CODEX_STAGING_REASON(expandedCodex));
+        for (const dir of segDirs) {
+          const expandedCodex = codexStagedPath(resolved.args, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);
+          if (expandedCodex) return block(CODEX_STAGING_REASON(expandedCodex));
+        }
       }
     }
 
