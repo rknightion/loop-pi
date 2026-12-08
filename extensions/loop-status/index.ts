@@ -19,6 +19,7 @@ import { deriveLogPath } from "../loop-state/core.ts";
 import { asyncRunsDir, findNestedRun, formatNestedRun, formatNestedRuns, listNestedRuns, listOwnRuns } from "./descendants.ts";
 import { MODEL_TIME_NOTICE_TYPE, NOTICE_GATE_START, WAKE_CUSTOM_TYPES, gateNotice, rootModelTime, wakeNotice, type ModelTime } from "./modeltime.ts";
 import { formatPanel, loopState, plainPanel, styledPanel, type LaneInfo, type LoopFacts, type PanelLine } from "./status.ts";
+import { captureTui, wrapProgramStatus, type ProgramStatusWrapper } from "./program-status.ts";
 import { planUsageParts, type PlanUsageParts, type PlanUsageReading } from "../plan-usage/usage.ts";
 import { installObservability } from "./observability.ts";
 import { installLaneLedger } from "./lane-ledger.ts";
@@ -90,6 +91,7 @@ export default function (pi: ExtensionAPI): void {
   let pending = false;
   /** Between agent_start and agent_settled: the root is in a run. */
   let running = false;
+  let programStatus: ProgramStatusWrapper | null = null;
   // The agent of each launch seen, and the runs seen to finish, so a run whose
   // status.json still says running for a moment after its completion event is not counted again.
   const runAgents = new Map<string, string | undefined>();
@@ -215,7 +217,11 @@ export default function (pi: ExtensionAPI): void {
     return live;
   }
 
-  /** The loop facts behind the panel, read fresh each time (SEAMS.md "Loop status line"). */
+  function liveLanes(): Map<string, string | undefined> {
+    return new Map([...liveLaneInfo()].map(([id, lane]) => [id, lane.agent ?? undefined]));
+  }
+
+  /** The loop facts behind the panel and program status, read fresh each time (SEAMS.md "Loop status line"). */
   function loopFacts(): LoopFacts {
     let reportPath: unknown;
     let closed: unknown;
@@ -241,7 +247,25 @@ export default function (pi: ExtensionAPI): void {
     };
   }
 
+  /** Wrap pi's program status reporter once a TUI exists (interactive mode only). */
+  function attachProgramStatus(next: Ctx | undefined): void {
+    if (!next?.hasUI) return;
+    try {
+      programStatus = wrapProgramStatus(captureTui(next.ui as never), loopFacts);
+    } catch {
+      programStatus = null;
+    }
+  }
+
   function render(): void {
+    if (programStatus) {
+      try {
+        programStatus.syncLanes(liveLanes());
+      } catch {
+        // An unreadable run index leaves the child records as they are.
+      }
+      programStatus.refresh();
+    }
     if (!ctx?.hasUI) return;
     const now = Date.now();
     const heartbeatMs = heartbeatAt();
@@ -299,12 +323,14 @@ export default function (pi: ExtensionAPI): void {
     lastText = undefined;
     runAgents.clear();
     endedRuns.clear();
+    attachProgramStatus(c);
     readNudges();
     refresh();
   });
   pi.on("agent_start", (_event, c) => {
     remember(c);
     running = true;
+    if (!programStatus) attachProgramStatus(c);
     readNudges();
     refresh();
   });
@@ -385,6 +411,8 @@ export default function (pi: ExtensionAPI): void {
     } catch {
       // Already gone.
     }
+    programStatus?.clearLanes();
+    programStatus = null;
     ctx = null;
   });
 
@@ -395,6 +423,7 @@ export default function (pi: ExtensionAPI): void {
       liveRuns.add(d.id);
       runAgents.set(d.id, agent);
       runStarts.set(d.id, Date.now());
+      programStatus?.laneStarted(d.id, agent);
     }
     refresh();
   });
@@ -415,6 +444,7 @@ export default function (pi: ExtensionAPI): void {
       runAgents.delete(id);
       runStarts.delete(id);
       endedRuns.add(id);
+      programStatus?.laneEnded(id);
     }
     refresh();
   });

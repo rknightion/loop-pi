@@ -124,16 +124,17 @@ TELEMETRY_PACKAGE = "@grafana/agento11y-pi"
 PI_CLI = f"node_modules/{PI_PACKAGE}/dist/bundle/cli.js"
 BUILD_MANIFEST = ".loop-pi-build.json"
 HOME_MANIFEST = ".loop-pi-managed.json"
-# Root extensions, loaded by launcher flags. Call-timing observes the payload after speed sets the tier.
+# Root extensions, loaded by launcher flags. Loop-status wraps terminal program status before speed
+# opens its startup selector; call-timing observes the payload after speed sets the tier.
 ROOT_EXTENSIONS = (
     "loop-guard/root.ts",
     "loop-wait/root.ts",
     "loop-continuation/index.ts",
     "loop-state/index.ts",
     "lane-worktrees/index.ts",
+    "loop-status/index.ts",
     "speed/index.ts",
     "call-timing/index.ts",
-    "loop-status/index.ts",
     "plan-usage/index.ts",
 )
 # Lane entries, registered by the root guard as required child extensions.
@@ -658,9 +659,6 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
         f"export PI_SUBAGENTS_TEMP_ROOT='{home}/tmp'",
         "export PI_SKIP_VERSION_CHECK=1",
         "export PI_SUBAGENT_WAIT_TOOL_ENABLED=false",
-        # No OSC 7501 program status to the terminal: Orca raises a notice for every report, and a loop
-        # root reports on every wake. 0 also skips pi's support query and overrides an inherited 1.
-        "export PI_PROGRAM_STATUS=0",
         'case "${1-}" in',
         f"  --version|-v) exec '{node}' '{pi}' --version ;;",
         "esac",

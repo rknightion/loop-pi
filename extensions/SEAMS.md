@@ -1730,13 +1730,31 @@ pi joins every extension status on one footer line and cuts it at the terminal w
   warnings, another row's error text, or a forged row with another state do not count. A run the package could not project, for
   example when it could not resolve a lane's nested route, is still added. A nested run is still not a top-level row of the
   root's listing.
-- **No program status (OSC 7501).** pi's interactive mode reports its own state (`working`, `done`,
-  `blocked`) to a terminal that supports the Program Status Protocol, and Orca raises a notice for each.
-  A loop root settles on every wake, so loop-pi sends none of it: the installed launcher exports
-  `PI_PROGRAM_STATUS=0` (`bin/loop-pi-install` `launcher_preamble`), which pi-tui reads as "never query
-  for support, never report", and `bin/test_loop_pi_install.py` pins that line. loop-status wraps nothing
-  on pi's terminal and writes no child records for lanes. Do not add a terminal notification or status
-  report to a loop-pi extension.
+- **Program status (OSC 7501).** pi's interactive mode reports its own state to a terminal that
+  supports the Program Status Protocol (Orca among them): `working` during a run, `blocked` while a
+  dialog waits, and `done`, `error` or `idle` at `agent_settled`. A loop root settles on every wake
+  cycle, and terminals raise notifications on `done`, `error` and `blocked`. `loop-status/program-status.ts`
+  therefore wraps `setProgramStatus` on pi's terminal (`ui.terminal` of the TUI, obtained from a
+  widget factory; RPC and print modes ignore factories, so nothing is wrapped there) and keeps the
+  root quiet while preserving live sidebar status and child lane rows:
+  - Only `working`, `idle` and `clear` are ever sent for the root (`done`, `error` and `blocked` are
+    never emitted, so Orca raises no completion, error or needs-input notifications).
+  - `working` and `clear` pass through. Any other report (`done`, `error`, `blocked`, `idle`) becomes
+    `working` while the loop has live work (any live lanes, nested runs, timers, watchers or a due
+    automatic resume, unless closed) - regardless of protocol version (v3 charter or v5 run folder) -
+    and `idle` otherwise (including when reading facts throws).
+  - Any status pi buffered on the terminal before attach is re-decided immediately so a pre-wrap
+    `blocked`, `done` or `error` cannot leak when OSC 7501 support is confirmed, and the installer
+    loads `loop-status/index.ts` before `speed/index.ts` so the startup tier dialog is already wrapped.
+  - A status-line rebuild re-decides pi's last report. A `working` decision is sent at once; leaving
+    `working` waits `REBUILD_HOLD_MS` (3 s) so pi-subagents' lane-completion wake reaches the root
+    without flickering to `idle`. A retry decision is re-checked `RESUME_RECHECK_GRACE_MS` (5 s)
+    after `resumeDueAt`.
+  - Each live lane is reported as a child record (`id=<run id, bounded to one 32-character segment>`,
+    `title=` the agent): `working` while it runs, `clear` once it has ended (never `done`),
+    reconciled on every rebuild and all cleared at `session_shutdown`. Records are written only while
+    pi's terminal reports OSC 7501 supported, and `writeProgramStatus` is wrapped so running lanes are
+    re-sent right after pi re-sends its root report.
 - A pi child's parent link is already recorded by pi-subagents: the child session header's
   `parentSession` is the launching session's file path. For a lane that file is always named
   `session.jsonl`, so a reader that wants the parent's id must resolve the path, not its basename.
