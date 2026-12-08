@@ -24,7 +24,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isContextOverflow } from "@earendil-works/pi-ai";
-import { QUOTA_RETRY_ENTRY, QUOTA_RETRY_LIMIT, quotaRetriesFromBranch, boundedQuotaRecovery } from "./root-recovery.ts";
+import { QUOTA_RETRY_ENTRY, quotaRetriesFromBranch, boundedQuotaRecovery } from "./root-recovery.ts";
 import { type ParsedLaunch, parseLaunch } from "./launch-detect.ts";
 import {
   ARM_REFUSED_CLASS,
@@ -53,8 +53,16 @@ import {
   PUSH_CUSTOM_TYPES,
   STATE_CUSTOM_TYPE,
   type CloseOutDigest,
-  evaluateSettle,
+  transitionContinuation,
 } from "./state.ts";
+import {
+  INITIAL_RECOVERY_STATE,
+  pendingResumeDueAtIso,
+  type RecoveryEffect,
+  type RecoveryEvent,
+  type RecoveryMachineState,
+  reduceRecovery,
+} from "./recovery-machine.ts";
 import { nudgeTextFor } from "./nudge-text.ts";
 import { createTranscriptSync } from "./transcript-sync.ts";
 import { CONTEXT_OVERFLOW_CLASS, incidentStamp, runOnIncident, writeIncident, writeRootIncident } from "./incident.ts";
@@ -69,20 +77,17 @@ import {
   MAX_TIMER_MS,
   planWindowState,
   type PlanWindowState,
-  QUOTA_STOP_HINT,
   RECOVERY_LOG,
   RECOVERY_STOPPED_CLASS,
   RESET_MARGIN_MS,
-  RESET_WAIT_DETAIL,
   RESUME_CUSTOM_TYPE,
-  resumeDelayMs,
-  resumesInWindow,
   resumeText,
   resumeTimesFromBranch,
   type RootRecoveryConfig,
   type RootRecoveryDecision,
   rootRecoveryConfig,
   type SettleEvidence,
+  type StopCause,
 } from "./root-recovery.ts";
 
 /** How often an open session re-checks the checkpoint throttle (lanes run without extensions). */
@@ -125,26 +130,13 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
   let closeoutRunning = false;
   // The relaunch warning is for a session's first input only (S3).
   let sawInput = false;
-  // Automatic root recovery (root-recovery.ts). `harnessAbort` attributes this run's abort to the
-  // request ceiling (its synchronous pre-abort event), never the operator.
+  // Automatic root recovery (root-recovery.ts + recovery-machine.ts). `harnessAbort` attributes
+  // this run's abort to the request ceiling (its synchronous pre-abort event), never the operator.
   let harnessAbort: SettleEvidence["harnessAbort"] = null;
   let ceilingLimit: SettleEvidence["ceilingLimit"] = null;
-  /** Resumes sent since the root last completed a healthy model request. */
-  let resumeAttempt = 0;
-  let quotaResumeAttempts = 0;
-  /** When the pending resume is due (epoch ms); kept across runs that start before it fires. */
-  let resumeDueAt: number | null = null;
+  let recovery: RecoveryMachineState = INITIAL_RECOVERY_STATE;
   let resumeTimer: ReturnType<typeof setTimeout> | null = null;
-  let resumeCause: { cause: string; detail: string } | null = null;
-  /** When the pending resume became a proved plan window reset wait (epoch ms); null for an ordinary backoff. */
-  let resetWaitSince: number | null = null;
-  /** Bumped by every cancel and every new run, so a judgement append or usage read that raced one does nothing. */
-  let resumeEpoch = 0;
   let usageRead: AbortController | null = null;
-  /** The failed message a stop incident was written for, so one failure writes one incident. */
-  let stoppedFor: string | null = null;
-  /** When each automatic resume was sent (epoch ms), for the rolling-window cap. */
-  let resumeTimes: number[] = [];
   /** A pi-subagents child (a lane) never auto-resumes; its root repairs it. Captured at load. */
   const isLane = process.env.PI_SUBAGENT_CHILD === "1";
 
@@ -242,11 +234,9 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
   async function arm(parsed: ParsedLaunch, check: { runDir: string; charterText: string; charterSha256: string; log: string }, ctx: ExtensionContext) {
     const { standingLine, charter, ...launch } = parsed;
     const standing = freezeStanding(standingLine, check.runDir);
-    state = {
-      armed: true,
+    state = transitionContinuation(state, {
+      type: "arm",
       launch,
-      nudgeCount: 0,
-      chainIncidentWritten: false,
       standingPath: standing.path,
       standingSha256: standing.sha256,
       concurrency: runConcurrency(check.charterText),
@@ -255,7 +245,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
         cwd: ctx.cwd, runDir: check.runDir, sessionId: ctx.sessionManager.getSessionId(),
         sessionFile: ctx.sessionManager.getSessionFile() ?? null,
       },
-    };
+    }).state;
     persist();
     if (standing.rejected !== null) {
       recordIncident(ctx.cwd, STANDING_REJECTED_CLASS, { reason: standing.rejected, standing_path: standing.sourcePath });
@@ -297,32 +287,69 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     resumeTimer = null;
   }
 
-  /** Forget a pending resume entirely: healthy progress, the owner's own input, or a hard stop. */
-  function cancelResume() {
-    supersedePending();
-    clearResumeTimer();
-    resumeDueAt = null;
-    resumeCause = null;
-    resetWaitSince = null;
-  }
-
-  /** Make any judgement append or usage read still in flight do nothing. */
-  function supersedePending() {
-    resumeEpoch++;
+  function abortUsageRead() {
     usageRead?.abort();
     usageRead = null;
   }
 
-  /** Forget a reset wait's due time, keeping nothing pending; an ordinary pending backoff is untouched. */
-  function dropResetWait() {
-    if (resetWaitSince === null) return;
-    resetWaitSince = null;
-    resumeDueAt = null;
+  /** Apply one typed recovery-machine transition and execute its returned side effects. */
+  function dispatchRecovery(
+    ctx: ExtensionContext | null,
+    event: RecoveryEvent,
+    config?: RootRecoveryConfig,
+  ): readonly RecoveryEffect[] {
+    const next = reduceRecovery(recovery, event);
+    recovery = next.state;
+    for (const effect of next.effects) {
+      switch (effect.type) {
+        case "abort-usage-read":
+          abortUsageRead();
+          break;
+        case "clear-timer":
+          clearResumeTimer();
+          break;
+        case "arm-timer":
+          if (ctx && config) armResumeTimer(ctx, effect.dueAt, config);
+          break;
+        case "emit-resume-changed":
+          pi.events.emit("loop-continuation:resume-changed", {});
+          break;
+        case "notify":
+          notify(ctx, effect.message, effect.level);
+          break;
+        case "persist-quota-attempts":
+          pi.appendEntry(QUOTA_RETRY_ENTRY, { v: 1, attempts: effect.attempts });
+          break;
+        case "record-stop":
+          if (ctx) writeRecoveryStopIncident(ctx, effect.cause, effect.detail, effect.attempt, effect.hint);
+          break;
+        case "prepare-send-resume":
+          break;
+        case "send-resume":
+          pi.sendMessage(
+            {
+              customType: RESUME_CUSTOM_TYPE,
+              content: resumeText(effect.attempt, effect.cause, effect.detail, effect.delayMs),
+              display: true,
+              details: {
+                attempt: effect.attempt,
+                cause: effect.cause,
+                detail: effect.detail,
+                delayMs: effect.delayMs,
+                at: effect.at,
+              },
+            },
+            { triggerTurn: true },
+          );
+          break;
+      }
+    }
+    return next.effects;
   }
 
   /** What the plan usage proves now; null when a cancel or a new run took over during the read. */
   async function readPlanWindows(): Promise<PlanWindowState | null> {
-    const epoch = resumeEpoch;
+    const epoch = recovery.epoch;
     const controller = new AbortController();
     usageRead = controller;
     const reading = await readPlanUsage({
@@ -331,7 +358,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       now: Date.now,
       signal: controller.signal,
     });
-    if (epoch !== resumeEpoch) return null;
+    if (epoch !== recovery.epoch) return null;
     usageRead = null;
     return planWindowState(reading, Date.now());
   }
@@ -371,12 +398,14 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     }
   }
 
-  /** A stop-class failure: one root incident and one judgement per failed message, then wait for the owner. */
-  function recordRecoveryStop(ctx: ExtensionContext, failed: { timestamp?: unknown; errorMessage?: unknown } | null, cause: string, detail: string, hint?: string) {
-    cancelResume();
-    const key = JSON.stringify([failed?.timestamp ?? null, failed?.errorMessage ?? null, cause]);
-    if (stoppedFor === key) return;
-    stoppedFor = key;
+  /** Write a stop-class root incident and judgement, then wait for the owner. */
+  function writeRecoveryStopIncident(
+    ctx: ExtensionContext,
+    cause: StopCause,
+    detail: string,
+    attempt: number,
+    hint?: string,
+  ) {
     const at = new Date().toISOString();
     try {
       const agentDir = getAgentDir();
@@ -393,43 +422,23 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       // Incident bookkeeping must never trap the session.
     }
     notify(ctx, `loop-continuation: not resuming automatically after ${cause} (${detail}); the owner must act${hint ? `; ${hint}` : ""}`, "error");
-    void recordJudgement(ctx, judgementText("stop", resumeAttempt, cause, detail));
+    void recordJudgement(ctx, judgementText("stop", attempt, cause, detail));
   }
 
-  /** Arm (or re-arm, keeping its due time) the resume timer for the next attempt. `resetDue`: a proved reset wait until then. */
-  function scheduleResume(ctx: ExtensionContext, cause: string, detail: string, config: RootRecoveryConfig, resetDue?: number) {
-    const delay = resumeDelayMs(resumeAttempt + 1, config);
-    if (resetDue !== undefined) {
-      if (resumeDueAt !== resetDue || resetWaitSince === null) {
-        notify(ctx, `loop-continuation: automatic resume ${resumeAttempt + 1} in ${Math.round((resetDue - Date.now()) / 1000)} s, at ${new Date(resetDue).toISOString()} (${cause}: ${detail}); any input of yours cancels it`, "info");
-      }
-      resumeDueAt = resetDue;
-      resetWaitSince ??= Date.now();
-    } else if (resumeDueAt === null) {
-      notify(ctx, `loop-continuation: automatic resume ${resumeAttempt + 1} in ${Math.round(delay / 1000)} s (${cause}: ${detail}); any input of yours cancels it`, "info");
-    }
-    resumeDueAt ??= Date.now() + delay;
-    resumeCause = { cause, detail };
-    armResumeTimer(ctx, delay, config);
-    pi.events.emit("loop-continuation:resume-changed", {});
-  }
-
-  /** Fire at `resumeDueAt`, in chunks no longer than a timer holds. */
-  function armResumeTimer(ctx: ExtensionContext, delay: number, config: RootRecoveryConfig) {
+  /** Fire at `dueAt`, in chunks no longer than a timer holds. */
+  function armResumeTimer(ctx: ExtensionContext, dueAt: number, config: RootRecoveryConfig) {
     clearResumeTimer();
-    const left = Math.max(0, (resumeDueAt ?? 0) - Date.now());
+    const left = Math.max(0, dueAt - Date.now());
     resumeTimer = setTimeout(() => {
       resumeTimer = null;
-      if (left > MAX_TIMER_MS) armResumeTimer(ctx, delay, config);
-      else void fireResume(ctx, delay, config);
+      if (left > MAX_TIMER_MS) armResumeTimer(ctx, dueAt, config);
+      else void fireResume(ctx, config);
     }, Math.min(left, MAX_TIMER_MS));
     resumeTimer.unref?.();
   }
 
   /** The backoff elapsed: resume only an armed, idle root that is still stopped on a failed request or harness abort. */
-  async function fireResume(ctx: ExtensionContext, backoff: number, config: RootRecoveryConfig) {
-    const cause = resumeCause;
-    const waitSince = resetWaitSince;
+  async function fireResume(ctx: ExtensionContext, config: RootRecoveryConfig) {
     const stillStopped = (): boolean => {
       try {
         if (!resumeArmed() || !ctx.isIdle()) return false; // A running turn decides again when it settles.
@@ -441,39 +450,45 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       }
     };
     // A reset wait reads the gauge again, keeping its due time meanwhile so a run that starts holds it.
-    if (cause && waitSince !== null && stillStopped() && planUsageConfig(recoverySettings()).enabled) {
+    if (recovery.pending.kind === "reset-wait" && stillStopped() && planUsageConfig(recoverySettings()).enabled) {
+      const pendingCause = recovery.pending.cause;
+      const pendingDetail = recovery.pending.detail;
       const plan = await readPlanWindows();
       if (plan === null) return;
-      if (plan.state === "exhausted" && stillStopped()) return scheduleResume(ctx, cause.cause, cause.detail, config, plan.resetAt + RESET_MARGIN_MS);
+      if (plan.state === "exhausted" && stillStopped()) {
+        dispatchRecovery(
+          ctx,
+          {
+            type: "apply-decision",
+            decision: { action: "resume", cause: pendingCause, detail: pendingDetail },
+            failed: null,
+            config,
+            now: Date.now(),
+            resetDue: plan.resetAt + RESET_MARGIN_MS,
+          },
+          config,
+        );
+        return;
+      }
     }
-    resumeDueAt = null;
-    resumeCause = null;
-    resetWaitSince = null;
-    if (!cause || !stillStopped()) return;
-    const delay = waitSince === null ? backoff : Math.round((Date.now() - waitSince) / 1000) * 1000;
-    const epoch = resumeEpoch;
-    const attempt = resumeAttempt + 1;
+    const effects = dispatchRecovery(ctx, { type: "timer-prepare-fire", now: Date.now() }, config);
+    const prep = effects.find((effect) => effect.type === "prepare-send-resume");
+    if (!prep || !stillStopped()) return;
     // Recorded before it is sent, so every resume the root receives is in the state log.
-    await recordJudgement(ctx, judgementText("resume", attempt, cause.cause, cause.detail, delay));
-    if (epoch !== resumeEpoch || !stillStopped()) return; // The owner or a run took over meanwhile.
-    // A reset wait is proof-based: it neither spends nor renews the quota attempts.
-    if (cause.cause === "quota" && waitSince === null) {
-      if (quotaResumeAttempts >= QUOTA_RETRY_LIMIT) return;
-      // Persist before sending: reload and incidental extension wakes cannot renew the budget.
-      quotaResumeAttempts++;
-      pi.appendEntry(QUOTA_RETRY_ENTRY, { v: 1, attempts: quotaResumeAttempts });
-    }
-    resumeAttempt = attempt;
-    const at = Date.now();
-    resumeTimes.push(at);
-    pi.sendMessage(
+    await recordJudgement(ctx, judgementText("resume", prep.attempt, prep.cause, prep.detail, prep.delayMs));
+    if (!stillStopped()) return; // The owner or a run took over meanwhile.
+    dispatchRecovery(
+      ctx,
       {
-        customType: RESUME_CUSTOM_TYPE,
-        content: resumeText(attempt, cause.cause as never, cause.detail, delay),
-        display: true,
-        details: { attempt, cause: cause.cause, detail: cause.detail, delayMs: delay, at },
+        type: "timer-commit-fire",
+        expectedEpoch: prep.epoch,
+        cause: prep.cause,
+        detail: prep.detail,
+        delayMs: prep.delayMs,
+        wasResetWait: prep.wasResetWait,
+        now: Date.now(),
       },
-      { triggerTurn: true },
+      config,
     );
   }
 
@@ -485,52 +500,65 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     if (!resumeArmed()) return;
     let last: ReturnType<typeof lastAssistantMessage>;
     try {
-      if (state.armed && state.launch && reportCounts(state.launch, ctx.cwd)) return cancelResume();
+      if (state.armed && state.launch && reportCounts(state.launch, ctx.cwd)) {
+        dispatchRecovery(ctx, { type: "cancel" });
+        return;
+      }
       last = lastAssistantMessage(ctx.sessionManager.getBranch());
     } catch {
       return;
     }
     const stopped = classifyRootStop(last, evidence);
     if (stopped.action === "none") {
-      if (stopped.why === "operator-cancelled") cancelResume();
+      if (stopped.why === "operator-cancelled") dispatchRecovery(ctx, { type: "cancel" });
       return;
     }
     const settings = recoverySettings();
-    if (stopped.action === "stop" && stopped.cause === "quota" && rootRecoveryConfig(settings).enabled && planUsageConfig(settings).enabled) {
+    const config = rootRecoveryConfig(settings);
+    if (stopped.action === "stop" && stopped.cause === "quota" && config.enabled && planUsageConfig(settings).enabled) {
       void decideQuota(ctx, last, stopped).catch(() => {}); // Recovery bookkeeping must never trap the session.
       return;
     }
-    dropResetWait();
-    applyRecovery(ctx, last, boundedQuotaRecovery(stopped, quotaResumeAttempts));
+    dispatchRecovery(ctx, { type: "drop-reset-wait" });
+    dispatchRecovery(
+      ctx,
+      {
+        type: "apply-decision",
+        decision: boundedQuotaRecovery(stopped, recovery.quotaAttempts),
+        failed: last,
+        config,
+        now: Date.now(),
+      },
+      config,
+    );
   }
 
   /** A quota failure with plan usage enabled: wait for a proved window reset, else the bounded attempts as ever. */
-  async function decideQuota(ctx: ExtensionContext, last: ReturnType<typeof lastAssistantMessage>, stopped: RootRecoveryDecision & { action: "stop" }) {
-    supersedePending();
-    clearResumeTimer();
+  async function decideQuota(
+    ctx: ExtensionContext,
+    last: ReturnType<typeof lastAssistantMessage>,
+    stopped: Extract<RootRecoveryDecision, { action: "stop" }>,
+  ) {
+    dispatchRecovery(ctx, { type: "supersede-pending" });
     const plan = await readPlanWindows();
     if (plan === null) return;
-    if (state.armed && state.launch && reportCounts(state.launch, ctx.cwd)) return cancelResume();
-    const wait = { action: "resume", cause: "quota", detail: `${stopped.detail} ${RESET_WAIT_DETAIL}` } as const;
-    if (plan.state === "exhausted") return applyRecovery(ctx, last, wait, plan.resetAt + RESET_MARGIN_MS);
-    if (plan.state === "headroom") dropResetWait();
-    // No reading: a wait an earlier reading proved still stands.
-    if (resetWaitSince !== null) return applyRecovery(ctx, last, wait);
-    applyRecovery(ctx, last, boundedQuotaRecovery(stopped, quotaResumeAttempts), undefined, QUOTA_STOP_HINT);
-  }
-
-  function applyRecovery(ctx: ExtensionContext, last: ReturnType<typeof lastAssistantMessage>, decision: RootRecoveryDecision, resetDue?: number, stopHint?: string) {
-    if (decision.action === "none") return;
-    if (decision.action === "stop") return recordRecoveryStop(ctx, last, decision.cause, decision.detail, stopHint);
-    const config = rootRecoveryConfig(recoverySettings());
-    if (!config.enabled) return;
-    // Only sent resumes fill the window; re-arming a pending one is not a new resume.
-    const recent = resumesInWindow(resumeTimes, Date.now(), config.windowMs);
-    if (resumeDueAt === null && recent >= config.maxResumes) {
-      return recordRecoveryStop(ctx, last, "resume-cap",
-        `${recent} automatic resumes in ${Math.round(config.windowMs / 60_000)} min; last ${decision.cause} ${decision.detail}`);
+    if (state.armed && state.launch && reportCounts(state.launch, ctx.cwd)) {
+      dispatchRecovery(ctx, { type: "cancel" });
+      return;
     }
-    scheduleResume(ctx, decision.cause, decision.detail, config, resetDue);
+    const config = rootRecoveryConfig(recoverySettings());
+    dispatchRecovery(
+      ctx,
+      {
+        type: "quota-plan-resolved",
+        plan,
+        stopped,
+        failed: last,
+        config,
+        now: Date.now(),
+      },
+      config,
+    );
   }
 
   async function runCloseout(lines: string[], pending: unknown[]) {
@@ -598,7 +626,10 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       // Additive and optional: whether the closeout report counts, only when asked for and armed.
       ...(closed === undefined ? {} : { closed }),
       // Additive and optional: when a scheduled automatic resume is due (ISO), absent when none is.
-      ...(resumeDueAt === null ? {} : { resumeDueAt: new Date(resumeDueAt).toISOString() }),
+      ...(() => {
+        const resumeDueAt = pendingResumeDueAtIso(recovery);
+        return resumeDueAt === undefined ? {} : { resumeDueAt };
+      })(),
     });
   });
 
@@ -637,18 +668,22 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       syncTicker = setInterval(() => triggerSync(false), SYNC_TICK_MS);
       syncTicker.unref();
     }
-    state = INITIAL_STATE;
+    state = transitionContinuation(state, { type: "reset" }).state;
     protocolSeen = false;
-    cancelResume();
-    resumeAttempt = 0;
-    quotaResumeAttempts = quotaRetriesFromBranch(ctx.sessionManager.getBranch());
+    const branch = ctx.sessionManager.getBranch();
+    dispatchRecovery(ctx, {
+      type: "session-start",
+      quotaAttempts: quotaRetriesFromBranch(branch),
+      resumeTimes: resumeTimesFromBranch(branch),
+    });
     harnessAbort = null;
     ceilingLimit = null;
-    stoppedFor = null;
-    resumeTimes = resumeTimesFromBranch(ctx.sessionManager.getBranch());
-    for (const entry of ctx.sessionManager.getBranch()) {
+    for (const entry of branch) {
       if (entry.type === "custom" && entry.customType === STATE_CUSTOM_TYPE) {
-        state = (entry as CustomEntry<ContinuationState>).data ?? INITIAL_STATE;
+        state = transitionContinuation(state, {
+          type: "restore",
+          persisted: (entry as CustomEntry<ContinuationState>).data,
+        }).state;
       }
     }
     protocolRequired();
@@ -671,8 +706,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     if (message.role !== "assistant") return;
     if (message.stopReason === "stop" || message.stopReason === "toolUse") {
       // Healthy progress: the next outage starts its backoff from the base delay again.
-      resumeAttempt = 0;
-      cancelResume();
+      dispatchRecovery(ctx, { type: "healthy-progress" });
     }
     if (message.stopReason !== "error") {
       overflowFactWritten = false;
@@ -723,33 +757,37 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
         closeOut = { digest, queryWatchers, liveRuns: liveRuns.size };
       }
 
-      const decision = evaluateSettle({
-        outcome: event.outcome,
-        state,
-        pushDetected: wasPushed,
-        reportCounted,
-        marker,
-        waitingDeadline: deadline,
-        now: new Date().toISOString(),
-        queryTimers,
-        armTimer,
-        closeOut,
+      const settled = transitionContinuation(state, {
+        type: "settle",
+        input: {
+          outcome: event.outcome,
+          pushDetected: wasPushed,
+          reportCounted,
+          marker,
+          waitingDeadline: deadline,
+          now: new Date().toISOString(),
+          queryTimers,
+          armTimer,
+          closeOut,
+        },
       });
+      if (settled.kind !== "settle") return {};
+      const decision = settled.decision;
 
       switch (decision.action) {
         case "skip":
           return {};
         case "release":
-          state = decision.newState;
+          state = settled.state;
           persist();
           return {};
         case "release-exhausted":
-          state = decision.newState;
+          state = settled.state;
           persist();
           if (decision.writeIncident) recordIncident(cwd);
           return {};
         case "nudge": {
-          state = decision.newState;
+          state = settled.state;
           persist();
           const draft: CustomMessageEntryDraft = {
             type: "custom_message",
@@ -769,11 +807,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     triggerSync(false);
     // The owner's own input takes over from any pending automatic resume.
     if (event.source !== "extension") {
-      cancelResume();
-      if (quotaResumeAttempts > 0) {
-        quotaResumeAttempts = 0;
-        pi.appendEntry(QUOTA_RETRY_ENTRY, { v: 1, attempts: 0 });
-      }
+      dispatchRecovery(ctx, { type: "owner-input" });
     }
     // pi-subagents before 0.80: the notice reached no message_start, so this wake input is the push.
     if (isParentWake(event)) {
@@ -811,8 +845,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
 
   pi.on("agent_start", () => {
     // A run is starting: hold the resume timer, keeping its due time, until this run settles.
-    supersedePending();
-    clearResumeTimer();
+    dispatchRecovery(null, { type: "supersede-pending" });
   });
 
   pi.on("agent_settled", (_event, ctx) => {
@@ -829,7 +862,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
   });
 
   pi.on("session_shutdown", () => {
-    cancelResume();
+    dispatchRecovery(null, { type: "cancel" });
     if (syncTicker) clearInterval(syncTicker);
     syncTicker = null;
     triggerSync(true);
