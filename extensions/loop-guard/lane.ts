@@ -15,7 +15,7 @@ import { SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateSubagentLaunchTool, 
 import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { parseLaneBinding } from "./push-grant.ts";
 import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
-import { bashProtectedPath, isLoopControlToolPath, protoActive, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
+import { bashProtectedPath, isLoopControlToolPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { laneIdFromBrief, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush } from "./push-log.ts";
 import { capLaneAssistantMessage } from "../loop-state/return-cap.ts";
 import { readSpeed, withTier } from "../speed/tier.ts";
@@ -50,6 +50,7 @@ export default function (pi: ExtensionAPI) {
       gates,
       cwd: ctx.cwd,
       inWorktree: worktreeContains(ctx.cwd),
+      repoRoot: repoRootOf,
       proto: p2,
       protectedPath: p2 ? bashProtectedPath("lane", ctx.cwd, runDir) : undefined,
     });
