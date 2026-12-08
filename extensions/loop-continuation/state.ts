@@ -102,6 +102,100 @@ export const INITIAL_STATE: ContinuationState = {
   chainIncidentWritten: false,
 };
 
+/** Discriminated-union view of continuation state: armed always carries a non-null LaunchInfo. */
+export type ContinuationLifecycle =
+  | { readonly phase: "unarmed" }
+  | {
+      readonly phase: "armed";
+      readonly launch: LaunchInfo;
+      readonly nudgeCount: number;
+      readonly chainIncidentWritten: boolean;
+      readonly standingPath?: string | null;
+      readonly standingSha256?: string | null;
+      readonly concurrency?: number | null;
+      readonly rootContext?: FrozenRootContext;
+    };
+
+export function toLifecycle(state: ContinuationState): ContinuationLifecycle {
+  if (!state.armed || !state.launch) {
+    return { phase: "unarmed" };
+  }
+  return {
+    phase: "armed",
+    launch: state.launch,
+    nudgeCount: state.nudgeCount,
+    chainIncidentWritten: state.chainIncidentWritten,
+    ...(state.standingPath !== undefined ? { standingPath: state.standingPath } : {}),
+    ...(state.standingSha256 !== undefined ? { standingSha256: state.standingSha256 } : {}),
+    ...(state.concurrency !== undefined ? { concurrency: state.concurrency } : {}),
+    ...(state.rootContext !== undefined ? { rootContext: state.rootContext } : {}),
+  };
+}
+
+export function fromLifecycle(lifecycle: ContinuationLifecycle): ContinuationState {
+  if (lifecycle.phase === "unarmed") {
+    return INITIAL_STATE;
+  }
+  return {
+    armed: true,
+    launch: lifecycle.launch,
+    nudgeCount: lifecycle.nudgeCount,
+    chainIncidentWritten: lifecycle.chainIncidentWritten,
+    ...(lifecycle.standingPath !== undefined ? { standingPath: lifecycle.standingPath } : {}),
+    ...(lifecycle.standingSha256 !== undefined ? { standingSha256: lifecycle.standingSha256 } : {}),
+    ...(lifecycle.concurrency !== undefined ? { concurrency: lifecycle.concurrency } : {}),
+    ...(lifecycle.rootContext !== undefined ? { rootContext: lifecycle.rootContext } : {}),
+  };
+}
+
+export type ContinuationEvent =
+  | { readonly type: "reset" }
+  | { readonly type: "restore"; readonly persisted: ContinuationState | null | undefined }
+  | {
+      readonly type: "arm";
+      readonly launch: LaunchInfo;
+      readonly standingPath: string | null;
+      readonly standingSha256: string | null;
+      readonly concurrency: number | null;
+      readonly rootContext: FrozenRootContext;
+    }
+  | { readonly type: "settle"; readonly input: Omit<SettleInput, "state"> };
+
+export type ContinuationTransition =
+  | { readonly kind: "state"; readonly state: ContinuationState }
+  | { readonly kind: "settle"; readonly state: ContinuationState; readonly decision: SettleDecision };
+
+export function transitionContinuation(
+  state: ContinuationState,
+  event: ContinuationEvent,
+): ContinuationTransition {
+  switch (event.type) {
+    case "reset":
+      return { kind: "state", state: INITIAL_STATE };
+    case "restore":
+      return { kind: "state", state: event.persisted ? fromLifecycle(toLifecycle(event.persisted)) : INITIAL_STATE };
+    case "arm":
+      return {
+        kind: "state",
+        state: fromLifecycle({
+          phase: "armed",
+          launch: event.launch,
+          nudgeCount: 0,
+          chainIncidentWritten: false,
+          standingPath: event.standingPath,
+          standingSha256: event.standingSha256,
+          concurrency: event.concurrency,
+          rootContext: event.rootContext,
+        }),
+      };
+    case "settle": {
+      const decision = evaluateSettle({ ...event.input, state });
+      const nextState = decision.action === "skip" ? state : decision.newState;
+      return { kind: "settle", state: nextState, decision };
+    }
+  }
+}
+
 export type AgentActivityOutcome = "completed" | "aborted" | "error";
 
 export interface ArmedTimer {
@@ -178,11 +272,13 @@ function isStaleWaitingDeadline(deadlineIso: string, nowIso: string): boolean {
  */
 export function evaluateSettle(input: SettleInput): SettleDecision {
   if (input.outcome !== "completed") return { action: "skip" };
-  if (!input.state.armed || !input.state.launch) return { action: "skip" };
+  const lifecycle = toLifecycle(input.state);
+  if (lifecycle.phase === "unarmed") return { action: "skip" };
 
+  const base = fromLifecycle(lifecycle);
   const state = input.pushDetected
-    ? { ...input.state, nudgeCount: 0, chainIncidentWritten: false }
-    : input.state;
+    ? { ...base, nudgeCount: 0, chainIncidentWritten: false }
+    : base;
 
   if (continuationClockStopped(input.outcome, input.reportCounted, input.marker)) {
     return { action: "release", newState: released(state) };
