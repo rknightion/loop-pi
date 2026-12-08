@@ -1,0 +1,1302 @@
+{
+  "schema_version": 1,
+  "description": "Shared command-guard test vectors for symmetric enforcement across all six shell-guard parsers.",
+  "harnesses": [
+    "claude",
+    "codex",
+    "opencode",
+    "antigravity"
+  ],
+  "parsers": [
+    "bash-command-validator",
+    "staging-guard",
+    "backlog-guard",
+    "agy-lane-guard",
+    "loop-guard",
+    "tracker-guard"
+  ],
+  "pending_harnesses": [],
+  "vectors": [
+    {
+      "id": "revoked-secret-gh-secret-set-release-please",
+      "rule": "revoked-secret",
+      "command": "gh secret set RELEASE_PLEASE_TOKEN --repo owner/repo",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-gh-secret-set-docs-sync",
+      "rule": "revoked-secret",
+      "command": "gh secret set DOCS_SYNC_PAT -b \"$VALUE\" -R owner/other",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-gh-leading-repo-flag",
+      "rule": "revoked-secret",
+      "command": "gh -R owner/repo secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-gh-api-put",
+      "rule": "revoked-secret",
+      "command": "gh api -X PUT repos/o/r/actions/secrets/RELEASE_PLEASE_TOKEN -f encrypted_value=x",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-gh-api-implicit-post",
+      "rule": "revoked-secret",
+      "command": "gh api repos/o/r/actions/secrets/DOCS_SYNC_PAT -f encrypted_value=x",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-bash-c-wrapped",
+      "rule": "revoked-secret",
+      "command": "bash -c 'gh secret set DOCS_SYNC_PAT < token.txt'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-subshell-unquoted",
+      "rule": "revoked-secret",
+      "command": "echo $(gh secret set RELEASE_PLEASE_TOKEN)",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-subshell-double-quoted",
+      "rule": "revoked-secret",
+      "command": "echo \"$(gh secret set RELEASE_PLEASE_TOKEN)\"",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-backticks-double-quoted",
+      "rule": "revoked-secret",
+      "command": "echo \"`gh secret set DOCS_SYNC_PAT`\"",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-heredoc-unquoted-subshell",
+      "rule": "revoked-secret",
+      "command": "cat <<EOF\n$(gh secret set RELEASE_PLEASE_TOKEN)\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-quoted-name",
+      "rule": "revoked-secret",
+      "command": "gh secret set 'RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-double-quoted-endpoint",
+      "rule": "revoked-secret",
+      "command": "gh api -X PUT \"repos/o/r/actions/secrets/DOCS_SYNC_PAT\" -f encrypted_value=x",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-env-prefix",
+      "rule": "revoked-secret",
+      "command": "FOO=1 BAR=2 gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-pipe-rhs",
+      "rule": "revoked-secret",
+      "command": "printf tok | gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-and-chain",
+      "rule": "revoked-secret",
+      "command": "true && gh secret set DOCS_SYNC_PAT",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-env-u",
+      "rule": "revoked-secret",
+      "command": "env -u GITHUB_TOKEN gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-env-split",
+      "rule": "revoked-secret",
+      "command": "env -S 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-command",
+      "rule": "revoked-secret",
+      "command": "command gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-command-p",
+      "rule": "revoked-secret",
+      "command": "command -p gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-command-double-dash",
+      "rule": "revoked-secret",
+      "command": "command -- gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-eval",
+      "rule": "revoked-secret",
+      "command": "eval 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-xargs",
+      "rule": "revoked-secret",
+      "command": "echo x | xargs -n 1 gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-wrapper-xargs-long",
+      "rule": "revoked-secret",
+      "command": "echo x | xargs --max-args 1 gh secret set DOCS_SYNC_PAT",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-sh-c",
+      "rule": "revoked-secret",
+      "command": "sh -c 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-bash-lc",
+      "rule": "revoked-secret",
+      "command": "bash -lc 'gh secret set DOCS_SYNC_PAT'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-bash-o-pipefail-c",
+      "rule": "revoked-secret",
+      "command": "bash -o pipefail -c 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-bash-euo-pipefail-c",
+      "rule": "revoked-secret",
+      "command": "bash -euo pipefail -c 'gh secret set DOCS_SYNC_PAT'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-bash-plus-e-c",
+      "rule": "revoked-secret",
+      "command": "bash +e -c 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-bash-c-double-dash",
+      "rule": "revoked-secret",
+      "command": "bash -c -- 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-bash-rcfile-c",
+      "rule": "revoked-secret",
+      "command": "bash --rcfile /dev/null -c 'gh secret set DOCS_SYNC_PAT'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-allow-other-secret",
+      "rule": "revoked-secret",
+      "command": "gh secret set GITHUB_APP_KEY --repo owner/repo",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-delete",
+      "rule": "revoked-secret",
+      "command": "gh secret delete RELEASE_PLEASE_TOKEN",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-api-get",
+      "rule": "revoked-secret",
+      "command": "gh api repos/o/r/actions/secrets/RELEASE_PLEASE_TOKEN",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-variables-endpoint",
+      "rule": "revoked-secret",
+      "command": "gh api -X PUT repos/o/r/actions/variables/DOCS_SYNC_PAT -f value=x",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-echo-prose",
+      "rule": "revoked-secret",
+      "command": "echo 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-subshell-single-quoted",
+      "rule": "revoked-secret",
+      "command": "echo '$(gh secret set RELEASE_PLEASE_TOKEN)'",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-heredoc-quoted",
+      "rule": "revoked-secret",
+      "command": "cat <<'EOF'\ngh secret set RELEASE_PLEASE_TOKEN\n$(gh secret set DOCS_SYNC_PAT)\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-command-v",
+      "rule": "revoked-secret",
+      "command": "command -v gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-redirect-target",
+      "rule": "revoked-secret",
+      "command": "gh secret set OTHER_SECRET < DOCS_SYNC_PAT",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-direct-add",
+      "rule": "codex-staging",
+      "command": "git add codex/notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-commit-pathspec",
+      "rule": "codex-staging",
+      "command": "git commit -m \"notes\" -- codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-stage",
+      "rule": "codex-staging",
+      "command": "git stage codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-top-magic",
+      "rule": "codex-staging",
+      "command": "git add :/codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-cd-docs-parent",
+      "rule": "codex-staging",
+      "command": "cd docs && git add ../codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-inside-codex-cwd",
+      "rule": "codex-staging",
+      "command": "git add notes.md",
+      "cwd": "{repo}/codex",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-dash-C-codex",
+      "rule": "codex-staging",
+      "command": "git -C codex add notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-dash-C-attached",
+      "rule": "codex-staging",
+      "command": "git -Ccodex add notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-dash-C-docs-parent",
+      "rule": "codex-staging",
+      "command": "git -C docs add ../codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-dir-equals",
+      "rule": "codex-staging",
+      "command": "git --git-dir=.git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-dir-space",
+      "rule": "codex-staging",
+      "command": "git --git-dir .git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-dir-and-work-tree",
+      "rule": "codex-staging",
+      "command": "git --git-dir={repo}/.git --work-tree={repo} add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-config-env",
+      "rule": "codex-staging",
+      "command": "git --config-env FOO=bar add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-git-dash-c-option",
+      "rule": "codex-staging",
+      "command": "git -c core.autocrlf=false add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-subshell-double-quoted",
+      "rule": "codex-staging",
+      "command": "echo \"$(git add codex/x.md)\"",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-subshell-inherits-cd-codex",
+      "rule": "codex-staging",
+      "command": "cd codex && echo \"$(git add notes.md)\"",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-heredoc-unquoted-subshell",
+      "rule": "codex-staging",
+      "command": "cat <<EOF\n$(git add codex/x.md)\nEOF",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-quoted-path",
+      "rule": "codex-staging",
+      "command": "git add \"codex/notes.md\"",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-env-prefix",
+      "rule": "codex-staging",
+      "command": "GIT_TRACE=1 git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-semicolon-chain",
+      "rule": "codex-staging",
+      "command": "git status; git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-or-chain",
+      "rule": "codex-staging",
+      "command": "false || git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-wrapper-env-C-codex",
+      "rule": "codex-staging",
+      "command": "env -C codex git add notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-wrapper-env-chdir-equals",
+      "rule": "codex-staging",
+      "command": "env --chdir=codex git add notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-wrapper-builtin-cd",
+      "rule": "codex-staging",
+      "command": "builtin cd codex && git add notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-wrapper-sudo-D-codex",
+      "rule": "codex-staging",
+      "command": "sudo -D codex git add notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-wrapper-xargs",
+      "rule": "codex-staging",
+      "command": "printf '' | xargs -r git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-sh-lc",
+      "rule": "codex-staging",
+      "command": "sh -lc 'git add codex/x.md'",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-allow-nested-subdir",
+      "rule": "codex-staging",
+      "command": "git add docs/codex/x.md",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-sibling-prefix",
+      "rule": "codex-staging",
+      "command": "git add codex-tools/x.py",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-redirect-to-codex",
+      "rule": "codex-staging",
+      "command": "git add README.md > codex/staging.log",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-pathspec-from-file-operand",
+      "rule": "codex-staging",
+      "command": "git add --pathspec-from-file codex/paths.txt",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-cd-out-of-codex-automations-to-other-repo",
+      "rule": "codex-staging",
+      "command": "cd '{other_repo}' && git commit -q -m 'fix: update' -- pyproject.toml",
+      "cwd": "{repo}/codex/automations",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-cd-into-nested-worktree-under-codex",
+      "rule": "codex-staging",
+      "command": "cd '{nested_wt}' && git add -- pyproject.toml",
+      "cwd": "{repo}/codex/automations",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-dynamic-cd-from-codex-automations",
+      "rule": "codex-staging",
+      "command": "cd \"$WT\" && git add -- pyproject.toml",
+      "cwd": "{repo}/codex/automations",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-env-C-out-of-codex-automations",
+      "rule": "codex-staging",
+      "command": "env -C '{other_repo}' git add -- pyproject.toml",
+      "cwd": "{repo}/codex/automations",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-subshell-inherits-cd-docs",
+      "rule": "codex-staging",
+      "command": "cd docs && echo \"$(git add codex/notes.md)\"",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-subshell-single-quoted",
+      "rule": "codex-staging",
+      "command": "echo '$(git add codex/x.md)'",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-heredoc-quoted",
+      "rule": "codex-staging",
+      "command": "cat <<'EOF'\ngit add codex/x.md\nEOF",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-deny-bash-c-cd-does-not-leak",
+      "rule": "codex-staging",
+      "command": "bash -c 'cd docs'; git add -f codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-deny-subshell-cd-does-not-leak",
+      "rule": "codex-staging",
+      "command": "(cd docs); git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-deny-pipeline-cd-does-not-leak",
+      "rule": "codex-staging",
+      "command": "cd docs | true; git add codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-allow-subshell-cd-codex-does-not-leak",
+      "rule": "codex-staging",
+      "command": "(cd codex); git add README.md",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-bash-c-cd-codex-does-not-leak",
+      "rule": "codex-staging",
+      "command": "bash -c 'cd codex'; git add README.md",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-pipeline-cd-codex-does-not-leak",
+      "rule": "codex-staging",
+      "command": "cd codex | true; git add README.md",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-deny-literal-magic",
+      "rule": "codex-staging",
+      "command": "git add ':(literal)codex/x.md'",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-deny-icase-magic",
+      "rule": "codex-staging",
+      "command": "git add ':(icase)CODEX/x.md'",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-deny-top-literal-from-docs",
+      "rule": "codex-staging",
+      "command": "git add ':(top,literal)codex/x.md'",
+      "cwd": "{repo}/docs",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-allow-literal-from-docs",
+      "rule": "codex-staging",
+      "command": "git add ':(literal)codex/x.md'",
+      "cwd": "{repo}/docs",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-top-exclude-magic",
+      "rule": "codex-staging",
+      "command": "git add ':(top,exclude)codex' docs/x.md",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-short-exclude-magic",
+      "rule": "codex-staging",
+      "command": "git add ':!codex' docs/x.md",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-deny-attached-commit-message-option",
+      "rule": "codex-staging",
+      "command": "git commit -mtest codex/notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-export-tilde",
+      "rule": "native-config-dir",
+      "command": "export CLAUDE_CONFIG_DIR=~/.claude",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-export-macos",
+      "rule": "native-config-dir",
+      "command": "export CLAUDE_CONFIG_DIR={macos_home}/.claude",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-export-linux",
+      "rule": "native-config-dir",
+      "command": "export CLAUDE_CONFIG_DIR=/home/alice/.claude/",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-dollar-home",
+      "rule": "native-config-dir",
+      "command": "export CLAUDE_CONFIG_DIR=\"$HOME/.claude\"",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-prefix-env-bash-c",
+      "rule": "native-config-dir",
+      "command": "env CLAUDE_CONFIG_DIR={macos_home}/.claude bash -c 'claude -p hi'",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-declare-x",
+      "rule": "native-config-dir",
+      "command": "declare -x CLAUDE_CONFIG_DIR=~/.claude",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-subshell-double-quoted",
+      "rule": "native-config-dir",
+      "command": "echo \"$(CLAUDE_CONFIG_DIR=~/.claude claude)\"",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-single-quoted-value",
+      "rule": "native-config-dir",
+      "command": "CLAUDE_CONFIG_DIR='/home/alice/.claude' claude",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-multi-env-prefix",
+      "rule": "native-config-dir",
+      "command": "FOO=1 CLAUDE_CONFIG_DIR=~/.claude claude",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-pipe-rhs",
+      "rule": "native-config-dir",
+      "command": "echo hi | CLAUDE_CONFIG_DIR=~/.claude claude",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-wrapper-builtin-export",
+      "rule": "native-config-dir",
+      "command": "builtin export CLAUDE_CONFIG_DIR=~/.claude",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-bash-lc",
+      "rule": "native-config-dir",
+      "command": "bash -lc 'CLAUDE_CONFIG_DIR=~/.claude claude'",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-allow-scratch",
+      "rule": "native-config-dir",
+      "command": "export CLAUDE_CONFIG_DIR=~/.claude-scratch",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-allow-subdir",
+      "rule": "native-config-dir",
+      "command": "CLAUDE_CONFIG_DIR={macos_home}/.claude/projects claude",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-allow-unset",
+      "rule": "native-config-dir",
+      "command": "env -u CLAUDE_CONFIG_DIR claude",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-allow-echo",
+      "rule": "native-config-dir",
+      "command": "echo CLAUDE_CONFIG_DIR=~/.claude",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-allow-heredoc",
+      "rule": "native-config-dir",
+      "command": "cat <<'EOF'\nexport CLAUDE_CONFIG_DIR=~/.claude\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-allow-trailing-arg",
+      "rule": "native-config-dir",
+      "command": "bash -c 'echo hi' CLAUDE_CONFIG_DIR=~/.claude",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-node-e",
+      "rule": "repl-unicode-escape",
+      "command": "node -e 'console.log(\"\\u001b[31mhi\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-node-eval-equals",
+      "rule": "repl-unicode-escape",
+      "command": "node --eval=\"s.replace(/\\\\u001b\\[/g, '')\"",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-bun-e",
+      "rule": "repl-unicode-escape",
+      "command": "bun -e 'console.log(\"\\u001B[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-deno-eval",
+      "rule": "repl-unicode-escape",
+      "command": "deno eval 'console.log(\"\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-python3-c",
+      "rule": "repl-unicode-escape",
+      "command": "python3 -c 'print(\"\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-uv-run-python",
+      "rule": "repl-unicode-escape",
+      "command": "uv run python3 -c 'print(\"\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-ruby-e",
+      "rule": "repl-unicode-escape",
+      "command": "ruby -e 'puts \"\\u001b[0m\"'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-perl-e",
+      "rule": "repl-unicode-escape",
+      "command": "perl -e 'print \"\\u001b[0m\"'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-node-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "node <<'EOF'\nconsole.log(\"\\u001b[0m\")\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-python-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "python3 - <<'EOF'\nprint(\"\\u001b[0m\")\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-uv-run-python-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "uv run python3 - <<'EOF'\nprint(\"\\u001b[0m\")\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-pipe-to-node",
+      "rule": "repl-unicode-escape",
+      "command": "cat <<'EOF' | node\nconsole.log(\"\\u001b[0m\")\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-env-prefix",
+      "rule": "repl-unicode-escape",
+      "command": "NODE_ENV=test node -e 'console.log(\"\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-wrapper-xargs",
+      "rule": "repl-unicode-escape",
+      "command": "echo x | xargs -n 1 node -e 'console.log(\"\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-sh-c",
+      "rule": "repl-unicode-escape",
+      "command": "sh -c \"python3 -c 'print(\\\"\\\\u001b[0m\\\")'\"",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-allow-brace-form",
+      "rule": "repl-unicode-escape",
+      "command": "node -e 'console.log(\"\\u{1b}[0m\")'",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-hex-form",
+      "rule": "repl-unicode-escape",
+      "command": "python3 -c 'print(\"\\x1b[0m\")'",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-non-esc-unicode",
+      "rule": "repl-unicode-escape",
+      "command": "node -e 'console.log(\"\\u2014\")'",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-echo",
+      "rule": "repl-unicode-escape",
+      "command": "echo '\\u001b[0m'",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-rg",
+      "rule": "repl-unicode-escape",
+      "command": "rg '\\\\u001b' src/",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-cat-file-write",
+      "rule": "repl-unicode-escape",
+      "command": "cat > script.js <<'EOF'\nconsole.log(\"\\u001b[0m\")\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-cat-file-write-then-unrelated-python-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "cat <<'EOF' > script.js\nconsole.log(\"\\u001b[0m\")\nEOF\npython3 - <<'PY'\nprint('ok')\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-deny-cat-file-write-then-bad-python-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "cat <<'EOF' > script.js\nconsole.log(\"ok\")\nEOF\npython3 - <<'PY'\nprint(\"\\u001b[0m\")\nPY",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-deny-bash-c-inherited-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "bash -c 'python3 -' <<'PY'\nprint(\"\\u001b[0m\")\nPY",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-deny-subshell-inherited-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "(python3 -) <<'PY'\nprint(\"\\u001b[0m\")\nPY",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-deny-pipe-to-bash-c-python",
+      "rule": "repl-unicode-escape",
+      "command": "cat <<'PY' | bash -c 'python3 -'\nprint(\"\\u001b[0m\")\nPY",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-allow-bash-c-non-interpreter-heredoc",
+      "rule": "repl-unicode-escape",
+      "command": "bash -c 'cat > script.js' <<'EOF'\nconsole.log(\"\\u001b[0m\")\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-bash-c-overridden-stdin",
+      "rule": "repl-unicode-escape",
+      "command": "bash -c 'python3 - <<OK\nprint(\"ok\")\nOK' <<'PY'\n\\u001b\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-attached-python-c-with-heredoc-data",
+      "rule": "repl-unicode-escape",
+      "command": "python3 -c'import sys; print(sys.stdin.read())' <<'EOF'\n\\u001b\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-separate-python-c-with-heredoc-data",
+      "rule": "repl-unicode-escape",
+      "command": "python3 -c 'import sys; print(sys.stdin.read())' <<'EOF'\n\\u001b\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-attached-python-m-with-heredoc-data",
+      "rule": "repl-unicode-escape",
+      "command": "python3 -mjson.tool <<'EOF'\n\"\\u001b\"\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-attached-node-e-with-heredoc-data",
+      "rule": "repl-unicode-escape",
+      "command": "node -e'console.log(\"ok\")' <<'EOF'\n\\u001b\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-deny-attached-node-e",
+      "rule": "repl-unicode-escape",
+      "command": "node -e'console.log(\"\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-allow-script-file",
+      "rule": "repl-unicode-escape",
+      "command": "node script.js '\\u001b'",
+      "expect": "allow"
+    },
+    {
+      "id": "parser-fail-closed-ansi-c-quote-git-add-bulk",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "echo $'it\\'s' && git add -A",
+      "expect": "deny"
+    },
+    {
+      "id": "parser-fail-closed-unsupported-env-git-add",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "env --unknown-flag git add -- a.py",
+      "expect": "deny",
+      "inject_parser_error": "ValueError:unsupported env option"
+    },
+    {
+      "id": "parser-fail-closed-runtime-error-git-add",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "git add -- a.py",
+      "expect": "deny",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "parser-fail-closed-runtime-error-git-commit",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "git commit -m 'wip' -- a.py",
+      "expect": "deny",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "parser-fail-closed-runtime-error-gh-secret-set",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "gh secret set RELEASE_PLEASE_TOKEN",
+      "expect": "deny",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "parser-fail-closed-runtime-error-gh-pr-create",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "gh pr create --title t --body b",
+      "expect": "deny",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "parser-fail-closed-runtime-error-config-dir",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "CLAUDE_CONFIG_DIR=~/.claude claude",
+      "expect": "deny",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "parser-fail-closed-runtime-error-repl-esc",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "node -e 'console.log(\"\\u001b[0m\")'",
+      "expect": "deny",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "parser-fail-open-runtime-error-readonly-ls",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "ls -la",
+      "expect": "allow",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "parser-fail-open-runtime-error-readonly-git-status",
+      "rule": "parser-fail-closed",
+      "harnesses": [
+        "staging-guard"
+      ],
+      "command": "git status -sb",
+      "expect": "allow",
+      "inject_parser_error": "RuntimeError"
+    },
+    {
+      "id": "backlog-guard-zsh-echo-eq",
+      "rule": "zsh-trap",
+      "harnesses": [
+        "backlog-guard"
+      ],
+      "command": "echo ===",
+      "expect": "deny"
+    },
+    {
+      "id": "backlog-guard-zsh-test-double-eq",
+      "rule": "zsh-trap",
+      "harnesses": [
+        "backlog-guard"
+      ],
+      "command": "if [ \"$a\" == b ]; then :; fi",
+      "expect": "deny"
+    },
+    {
+      "id": "backlog-guard-zsh-status-assign",
+      "rule": "zsh-trap",
+      "harnesses": [
+        "backlog-guard"
+      ],
+      "command": "just check; status=$?",
+      "expect": "deny"
+    },
+    {
+      "id": "backlog-guard-zsh-url-glob",
+      "rule": "zsh-trap",
+      "harnesses": [
+        "backlog-guard"
+      ],
+      "command": "gh api repos/o/r/pulls?per_page=100",
+      "expect": "deny"
+    },
+    {
+      "id": "backlog-guard-allow-quoted-eq",
+      "rule": "zsh-trap",
+      "harnesses": [
+        "backlog-guard"
+      ],
+      "command": "echo '==='",
+      "expect": "allow"
+    },
+    {
+      "id": "backlog-guard-allow-heredoc-status",
+      "rule": "zsh-trap",
+      "harnesses": [
+        "backlog-guard"
+      ],
+      "command": "python3 - <<'PY'\nstatus=200\nPY",
+      "expect": "allow"
+    },
+    {
+      "id": "backlog-guard-allow-bash-c-path",
+      "rule": "zsh-trap",
+      "harnesses": [
+        "backlog-guard"
+      ],
+      "command": "bash -c 'for path in a b; do echo $path; done'",
+      "expect": "allow"
+    },
+    {
+      "id": "tracker-guard-project-close",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "gh project close 5",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-subshell-double-quoted",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "echo \"$(gh project close 5)\"",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-heredoc-unquoted-subshell",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "cat <<EOF\n$(gh project close 5)\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-env-prefix",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "FOO=1 gh project item-add 1 --owner o --url u",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-env-C",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "env -C /tmp gh project close 5",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-env-unset-long",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "env --unset GITHUB_TOKEN gh project close 5",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-env-split",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "env -S 'gh project close 5'",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-command-p",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "command -p gh project close 5",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-command-double-dash",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "command -- gh project close 5",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-builtin",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "builtin echo ok && command -p gh project close 5",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-xargs",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "echo 5 | xargs -n 1 gh project close",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-xargs-long",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "echo 5 | xargs --max-args 1 gh project close",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-sh-c",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "sh -c 'gh project close 5'",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-bash-lc",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "bash -lc 'gh project item-add 1 --url u'",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-bash-c-double-dash",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "bash -c -- 'gh project close 5'",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-bash-o-pipefail-c",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "bash -o pipefail -c 'gh project close 5'",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-gh-hostname",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "gh --hostname github.example.com project close 5",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-pipe-and-chain",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "ls | cat && gh project close 5; echo done",
+      "expect": "deny"
+    },
+    {
+      "id": "tracker-guard-allow-heredoc-quoted",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "cat <<'EOF'\ngh project close 5\n$(gh project close 5)\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "tracker-guard-allow-single-quoted-subshell",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "echo '$(gh project close 5)'",
+      "expect": "allow"
+    },
+    {
+      "id": "tracker-guard-allow-command-v",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "command -v gh project close 5",
+      "expect": "allow"
+    },
+    {
+      "id": "tracker-guard-allow-project-view",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "gh project view 1",
+      "expect": "allow"
+    },
+    {
+      "id": "tracker-guard-allow-issue-write",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "gh issue edit 5 --add-label ready",
+      "expect": "allow"
+    },
+    {
+      "id": "tracker-guard-allow-pr-merge",
+      "rule": "project-write",
+      "harnesses": [
+        "tracker-guard"
+      ],
+      "command": "gh pr merge 3 --squash",
+      "expect": "allow"
+    }
+  ]
+}

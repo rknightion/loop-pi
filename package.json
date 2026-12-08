@@ -26,6 +26,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@types/node": "26.6.11",
+    "fast-check": "4.11.0",
     "knip": "6.54.0",
     "typescript": "7.0.2"
   }
