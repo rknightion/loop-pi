@@ -1626,6 +1626,47 @@ test("codex-staging: pathspec magic handles positive literal/icase/glob/top and 
   }
 });
 
+test("codex-staging: attached short option values do not swallow following pathspecs", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDeny = [
+    "git commit -mtest codex/notes.md",
+    "git commit -amtest codex/notes.md",
+    "git commit -Fmsg.txt codex/notes.md",
+    "git add -U3 codex/x.md",
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDeny) {
+        assert.equal(evaluateBashCommand(command, role, 0, ctx).block, true, `${role}: ${command}`);
+      }
+    }
+  }
+});
+
+test("codex-staging: command substitutions inherit the containing segment's effective directory", () => {
+  const repoRoot = (dir: string): string | undefined =>
+    dir === "/repo" || dir.startsWith("/repo/") ? "/repo" : undefined;
+  const mustDeny = [
+    'cd codex && echo "$(git add notes.md)"',
+    'cd codex && echo "`git add notes.md`"',
+    "cd codex && x=$(git commit -m wip -- notes.md)",
+    'cd codex && echo hi > "$(git add notes.md)"',
+  ];
+  for (const role of ["root", "lane"] as const) {
+    for (const ctx of [{}, { cwd: "/repo", repoRoot }]) {
+      for (const command of mustDeny) {
+        assert.equal(evaluateBashCommand(command, role, 0, ctx).block, true, `${role} ${JSON.stringify(ctx)}: ${command}`);
+      }
+    }
+    // Substitution after cd to docs/ must resolve relative to docs/, not repo root.
+    assert.equal(
+      evaluateBashCommand('cd docs && echo "$(git add codex/notes.md)"', role, 0, { cwd: "/repo", repoRoot }).block,
+      false,
+    );
+  }
+});
+
 // Build macOS home path at runtime so the public repo stays free of home-path literals.
 const MAC_NATIVE_HOME = `/${"U"}sers/alice/.claude`;
 

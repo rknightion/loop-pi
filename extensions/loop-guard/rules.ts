@@ -247,12 +247,23 @@ type ScopeEvent =
   | { kind: "pop" }
   | { kind: "seg"; index: number; opBefore: string; opAfter: string };
 
+const SUBST_PLACEHOLDER_RE = /\u0000subst_(\d+)\u0000/g;
+
+function extractSubstIndices(text: string): number[] {
+  const indices: number[] = [];
+  for (const m of text.matchAll(SUBST_PLACEHOLDER_RE)) {
+    indices.push(Number(m[1]));
+  }
+  return indices;
+}
+
 /** Split lexed tokens into segments at `;`, `&&`, `||`, `|`, newline, `&`,
  *  `(` and `)`.
  *  Returns the segments, whether each one pipes its stdout into the next
  *  (`pipesToNext[i]`), whether each one reads stdin from an input redirection
  *  (`stdinRedirected[i]`), whether a bare background `&` operator occurred,
- *  every file a redirection writes to, and shell-scope events for directory tracking. */
+ *  every file a redirection writes to, shell-scope events for directory tracking,
+ *  and substitution placeholder indices referenced in each segment (words or redirect targets). */
 function splitSegments(tokens: Token[]): {
   segments: string[][];
   pipesToNext: boolean[];
@@ -260,20 +271,26 @@ function splitSegments(tokens: Token[]): {
   hasBackground: boolean;
   writeTargets: string[];
   scopeEvents: ScopeEvent[];
+  segmentSubsts: number[][];
 } {
   const segments: string[][] = [];
   const pipesToNext: boolean[] = [];
   const stdinRedirected: boolean[] = [];
   const writeTargets: string[] = [];
   const scopeEvents: ScopeEvent[] = [];
+  const segmentSubsts: number[][] = [];
   let current: string[] = [];
+  let currentSubsts: number[] = [];
   let currentInput = false;
   let hasBackground = false;
   let prevOp = "";
   const SEPARATORS = new Set([";", "&&", "||", "|", "\n", "&", "(", ")"]);
   for (const tok of tokens) {
     if (isOp(tok) && tok.op === "redir") {
-      if (tok.target !== undefined) writeTargets.push(tok.target);
+      if (tok.target !== undefined) {
+        writeTargets.push(tok.target);
+        currentSubsts.push(...extractSubstIndices(tok.target));
+      }
       if (tok.input) currentInput = true;
     } else if (isOp(tok) && SEPARATORS.has(tok.op)) {
       if (tok.op === "&") hasBackground = true;
@@ -283,14 +300,17 @@ function splitSegments(tokens: Token[]): {
         pipesToNext.push(tok.op === "|");
         stdinRedirected.push(currentInput);
         scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: tok.op });
+        segmentSubsts.push(currentSubsts);
       }
       if (tok.op === "(") scopeEvents.push({ kind: "push", opBefore: prevOp });
       else if (tok.op === ")") scopeEvents.push({ kind: "pop" });
       prevOp = tok.op === "(" || tok.op === ")" ? "" : tok.op;
       current = [];
+      currentSubsts = [];
       currentInput = false;
     } else if (!isOp(tok)) {
       current.push(tok);
+      currentSubsts.push(...extractSubstIndices(tok));
     }
   }
   if (current.length) {
@@ -299,8 +319,9 @@ function splitSegments(tokens: Token[]): {
     pipesToNext.push(false);
     stdinRedirected.push(currentInput);
     scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: "" });
+    segmentSubsts.push(currentSubsts);
   }
-  return { segments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents };
+  return { segments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts };
 }
 
 // ---------------------------------------------------------------------------
@@ -1032,7 +1053,7 @@ export function parseCommand(
   if (role === "lane" && hasUnextractedSubstitution(extracted.text)) return null;
   const tokens = lex(extracted.text);
   if (!tokens) return null;
-  const { segments: rawSegments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents } = splitSegments(tokens);
+  const { segments: rawSegments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts } = splitSegments(tokens);
 
   const segments: string[][] = [];
   const stdinRedirectedSegments: string[][] = [];
@@ -1040,6 +1061,7 @@ export function parseCommand(
   const interpreterScripts: string[] = [];
   const pipedInterpreterInputs: string[] = [];
   const segmentDirs = new Map<string[], DirState[]>();
+  const substDirs = new Map<number, DirState[]>();
 
   const absorb = (nested: ParsedCommand) => {
     segments.push(...nested.segments);
@@ -1128,6 +1150,9 @@ export function parseCommand(
     if (segment.length) {
       segments.push(segment);
       segmentDirs.set(segment, entering);
+    }
+    for (const substIdx of segmentSubsts[s] ?? []) {
+      substDirs.set(substIdx, dedupeDirs([...(substDirs.get(substIdx) ?? []), ...entering]));
     }
     if (segment.length && stdinRedirected[s]) stdinRedirectedSegments.push(segment);
     const stripped = stripWrappers(segment);
@@ -1224,10 +1249,14 @@ export function parseCommand(
     }
   }
 
-  for (const innerCommand of extracted.inner) {
-    const nested = parseCommand(innerCommand, role, depth + 1, ctx, initialDir);
-    if (!nested) return null;
-    absorb(nested);
+  for (let idx = 0; idx < extracted.inner.length; idx++) {
+    const innerCommand = extracted.inner[idx];
+    const dirsForSubst = substDirs.get(idx) ?? [initialDir];
+    for (const substDir of dirsForSubst) {
+      const nested = parseCommand(innerCommand, role, depth + 1, ctx, substDir);
+      if (!nested) return null;
+      absorb(nested);
+    }
   }
 
   return { segments, hasBackgroundOperator, interpreterScripts, writeTargets, stdinRedirectedSegments, pipedInterpreterInputs, segmentDirs };
@@ -2066,6 +2095,18 @@ const GIT_COMMIT_VALUE_LETTERS = "mFCct";
 const GIT_ADD_VALUE_OPTIONS = new Set(["--chmod", "--pathspec-from-file", "--unified", "--inter-hunk-context"]);
 const GIT_ADD_VALUE_LETTERS = "U";
 
+function shortOptionConsumesNext(word: string, valueLetters: string): boolean {
+  // Walk short flags left-to-right: the first value-taking letter consumes either
+  // the rest of this token (attached value, e.g. `-mtest`) or the next argv token
+  // only when it is the final character of the cluster (e.g. `-m`, `-am`).
+  for (let k = 1; k < word.length; k++) {
+    if (valueLetters.includes(word[k])) {
+      return k === word.length - 1;
+    }
+  }
+  return false;
+}
+
 function gitPathspecs(subcommand: "add" | "commit", args: string[]): string[] {
   const paths: string[] = [];
   let onlyPaths = false;
@@ -2078,12 +2119,12 @@ function gitPathspecs(subcommand: "add" | "commit", args: string[]): string[] {
     } else if (subcommand === "commit") {
       if (word.startsWith("--")) {
         if (GIT_COMMIT_VALUE_OPTIONS.has(word)) i++;
-      } else if (GIT_COMMIT_VALUE_LETTERS.includes(word[word.length - 1])) {
+      } else if (shortOptionConsumesNext(word, GIT_COMMIT_VALUE_LETTERS)) {
         i++;
       }
     } else if (word.startsWith("--")) {
       if (GIT_ADD_VALUE_OPTIONS.has(word)) i++;
-    } else if (GIT_ADD_VALUE_LETTERS.includes(word[word.length - 1])) {
+    } else if (shortOptionConsumesNext(word, GIT_ADD_VALUE_LETTERS)) {
       i++;
     }
   }
