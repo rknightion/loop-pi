@@ -134,16 +134,18 @@ export class ProgramStatusWrapper {
   }
 
   /**
-   * Re-decide pi's last report after a status-line rebuild. A `working` decision is sent at once;
-   * one that leaves `working` is sent after REBUILD_HOLD_MS unless pi reports first.
+   * Re-decide pi's last report after a status-line rebuild. A `working` decision is sent at once
+   * (arming the due-resume recheck when applicable); one that leaves `working` is sent after
+   * REBUILD_HOLD_MS unless pi reports first.
    */
   refresh(): void {
     const raw = this.raw;
     if (!raw) return;
-    const status = this.decide(raw);
+    const { status, due } = this.evaluate(raw);
     if (status.state === "working") {
-      this.clearHold();
+      this.clearRecheck();
       this.send(status);
+      if (due !== null) this.armRecheck(due);
       return;
     }
     if (JSON.stringify(status) === this.lastSent || this.holdTimer) return;
@@ -158,23 +160,18 @@ export class ProgramStatusWrapper {
   private recheck(): void {
     if (!this.raw) return;
     this.clearRecheck();
-    const needsFacts = this.raw.state !== "clear" && this.raw.state !== "working";
-    const facts = needsFacts ? this.readFacts() : null;
-    const decided = !needsFacts
-      ? this.raw
-      : facts
-        ? loopProgramStatus(this.raw, facts)
-        : idleFallback(this.raw);
-    this.send(decided);
-    // A due resume that never runs (dropped, cancelled) starts no turn: decide again once it is due.
-    const due = facts && !facts.closed ? liveResume(facts) : null;
-    if (due !== null) {
-      this.recheckTimer = setTimeout(() => {
-        this.recheckTimer = null;
-        this.recheck();
-      }, Math.min(Math.max(0, due - Date.now()) + RESUME_RECHECK_GRACE_MS, MAX_TIMER_MS));
-      this.recheckTimer.unref?.();
-    }
+    const { status, due } = this.evaluate(this.raw);
+    this.send(status);
+    if (due !== null) this.armRecheck(due);
+  }
+
+  /** Arm a one-shot recheck after a due automatic resume in case it never starts a turn. */
+  private armRecheck(due: number): void {
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = null;
+      this.recheck();
+    }, Math.min(Math.max(0, due - Date.now()) + RESUME_RECHECK_GRACE_MS, MAX_TIMER_MS));
+    this.recheckTimer.unref?.();
   }
 
   /** Report each lane as a child record; ended lanes are cleared, never left as unread `done`. */
@@ -222,10 +219,18 @@ export class ProgramStatusWrapper {
     for (const [runId, title] of this.children) this.writeChild(runId, "working", title);
   }
 
-  private decide(status: ProgramStatus): ProgramStatus {
-    if (status.state === "clear" || status.state === "working") return status;
+  private evaluate(status: ProgramStatus): { status: ProgramStatus; due: number | null } {
+    if (status.state === "clear" || status.state === "working") return { status, due: null };
     const facts = this.readFacts();
-    return facts ? loopProgramStatus(status, facts) : idleFallback(status);
+    if (!facts) return { status: idleFallback(status), due: null };
+    return {
+      status: loopProgramStatus(status, facts),
+      due: facts.closed ? null : liveResume(facts),
+    };
+  }
+
+  private decide(status: ProgramStatus): ProgramStatus {
+    return this.evaluate(status).status;
   }
 
   private readFacts(): LoopFacts | null {

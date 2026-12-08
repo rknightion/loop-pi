@@ -139,6 +139,25 @@ test("refresh sends a new working note immediately, holds leaving working for RE
   assert.equal(REBUILD_HOLD_MS, 3_000);
 });
 
+test("refresh arms the due-resume recheck when a retry is scheduled after agent_settled", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_700_000_000_000 });
+  const { terminal, reports } = fakeTerminal();
+  let facts: LoopFacts = { ...unarmed };
+  const wrapper = wrapProgramStatus({ terminal } as never, () => facts)!;
+  terminal.setProgramStatus(error);
+  assert.deepEqual(reports.at(-1), { state: "idle", app: "pi" });
+
+  // Recovery schedules a resume after agent_settled and triggers refresh() via resume-changed.
+  facts = { ...unarmed, resumeDueAt: Date.now() + 10_000 };
+  wrapper.refresh();
+  assert.equal(reports.at(-1)?.state, "working");
+  assert.match(String(reports.at(-1)?.message), /^Loop retrying at \d\d:\d\d$/);
+
+  // If the resume never starts a turn, the armed recheck transitions back to idle once stale.
+  t.mock.timers.tick(10_000 + RESUME_RECHECK_GRACE_MS);
+  assert.deepEqual(reports.at(-1), { state: "idle", app: "pi" });
+});
+
 test("child records mark running lanes as working, clear ended lanes, and resend after writeProgramStatus", () => {
   const { terminal, writes } = fakeTerminal();
   const wrapper = wrapProgramStatus({ terminal } as never, () => unarmed)!;
