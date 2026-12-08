@@ -20,7 +20,8 @@ launch is refused only if it is still missing afterwards. Without those two argu
 skipped.
 
 Stdlib only. Exit 0 on a clean repository; exit 1 with every failing reason listed on
-stderr otherwise.
+stderr otherwise. Pass `--json` to emit a structured status object on stdout including
+`sandbox.bwrap` (`active` vs `unavailable` with `reason`).
 """
 
 # python-floor: begin (identical in every bin entry point except leak-scan; bin/test_python_floor.py pins it)
@@ -90,6 +91,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -107,6 +109,16 @@ C3_AGENTS = {
 THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 LIST_TIMEOUT_SECONDS = 60
 REFRESH_TIMEOUT_SECONDS = 90
+BWRAP_PROBE_TIMEOUT_SECONDS = 15
+USERNS_DENIAL_MARKERS = (
+    "no permissions to create new namespace",
+    "can't mount proc",
+    "setting up uid map",
+    "creating new namespace failed",
+    "operation not permitted",
+    "permission denied",
+    "user namespace",
+)
 
 FRONTMATTER_NAME = re.compile(r"^name:\s*(.+?)\s*$", re.MULTILINE)
 
@@ -359,15 +371,24 @@ def refresh_pi_models(node: str, pi_cli: str, agent_dir: str) -> str:
     return ""
 
 
-def check_enabled_models(node: str | None, pi_cli: str | None, failures: list[str]) -> None:
+def check_enabled_models(
+    node: str | None,
+    pi_cli: str | None,
+    failures: list[str],
+    warnings: list[str] | None = None,
+) -> None:
     """Every `provider/id` in `enabledModels` must resolve in the pi build that will run, or pi
     silently drops that model's overrides and falls back to a custom id. Print and RPC sessions,
     and so child lanes, never refresh the catalogue cache themselves."""
+
+    def warn(message: str) -> None:
+        if warnings is not None:
+            warnings.append(message)
+        else:
+            print(f"loop-pi-preflight: {message}", file=sys.stderr)
+
     if not node or not pi_cli:
-        print(
-            "loop-pi-preflight: skipping the enabledModels check (no --node/--pi-cli from the launcher).",
-            file=sys.stderr,
-        )
+        warn("skipping the enabledModels check (no --node/--pi-cli from the launcher).")
         return
     agent_dir_env = os.environ.get("PI_CODING_AGENT_DIR")
     if not agent_dir_env:
@@ -385,10 +406,9 @@ def check_enabled_models(node: str | None, pi_cli: str | None, failures: list[st
     # nothing about the catalogue: that home cannot start a model on it either way.
     listed_providers = {provider for provider, _ in available}
     for provider in sorted({provider for provider, _ in wanted} - listed_providers):
-        print(
-            f"loop-pi-preflight: no credential for provider {provider} in {agent_dir}; "
-            "its enabledModels entries were not checked.",
-            file=sys.stderr,
+        warn(
+            f"no credential for provider {provider} in {agent_dir}; "
+            "its enabledModels entries were not checked."
         )
     wanted = [pair for pair in wanted if pair[0] in listed_providers]
     missing = [pair for pair in wanted if pair not in available]
@@ -417,11 +437,75 @@ def check_enabled_models(node: str | None, pi_cli: str | None, failures: list[st
     failures.append(message + ".")
 
 
-def preflight(repo: str, node: str | None = None, pi_cli: str | None = None) -> list[str]:
+def probe_bwrap_sandbox() -> dict[str, str]:
+    """Probe whether bubblewrap can create a minimal sandbox on this host.
+
+    Returns `{"status": "active", "path": <path>}` when usable, or
+    `{"status": "unavailable", "reason": <why>[, "path": <path>]}` otherwise.
+    """
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        if not sys.platform.startswith("linux"):
+            return {
+                "status": "unavailable",
+                "reason": f"bubblewrap is not supported on platform {sys.platform}",
+            }
+        return {
+            "status": "unavailable",
+            "reason": "bwrap binary not found on PATH",
+        }
+    try:
+        result = subprocess.run(
+            [
+                bwrap,
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--unshare-pid",
+                "--",
+                "true",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=BWRAP_PROBE_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "status": "unavailable",
+            "path": bwrap,
+            "reason": f"bwrap probe failed: {exc}",
+        }
+    if result.returncode == 0:
+        return {"status": "active", "path": bwrap}
+    detail = (result.stderr or result.stdout or "").strip()
+    first_line = detail.splitlines()[0].strip() if detail else f"exit {result.returncode}"
+    lowered = detail.lower()
+    if any(marker in lowered for marker in USERNS_DENIAL_MARKERS):
+        reason = f"unprivileged user namespaces denied: {first_line}"
+    else:
+        reason = f"bwrap probe failed (exit {result.returncode}): {first_line}"
+    return {
+        "status": "unavailable",
+        "path": bwrap,
+        "reason": reason,
+    }
+
+
+def run_checks(
+    repo: str, node: str | None = None, pi_cli: str | None = None
+) -> tuple[list[str], list[str], dict[str, str]]:
     repo = os.path.abspath(repo)
     failures: list[str] = []
+    warnings: list[str] = []
+    bwrap_status = probe_bwrap_sandbox()
     if not os.path.isdir(repo):
-        return [f"{repo} is not a directory."]
+        return [f"{repo} is not a directory."], warnings, bwrap_status
     if not is_git_checkout(repo):
         failures.append(
             f"{repo} is not a git checkout (no .git directory); worktree isolation requires one."
@@ -431,7 +515,14 @@ def preflight(repo: str, node: str | None = None, pi_cli: str | None = None) -> 
         check_clean_checkout(repo, failures)
     check_no_pi_project_files(repo, failures)
     check_c3_agent_set(failures)
-    check_enabled_models(node, pi_cli, failures)
+    check_enabled_models(node, pi_cli, failures, warnings=warnings)
+    return failures, warnings, bwrap_status
+
+
+def preflight(repo: str, node: str | None = None, pi_cli: str | None = None) -> list[str]:
+    failures, warnings, _ = run_checks(repo, node, pi_cli)
+    for warning in warnings:
+        print(f"loop-pi-preflight: {warning}", file=sys.stderr)
     return failures
 
 
@@ -444,9 +535,36 @@ def main() -> int:
         "--node", help="Node binary that runs pi; passed by the generated launcher."
     )
     parser.add_argument("--pi-cli", help="pi's CLI entry point; passed by the generated launcher.")
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON status (including sandbox.bwrap) on stdout.",
+    )
     args = parser.parse_args()
 
-    failures = preflight(args.repo, args.node, args.pi_cli)
+    failures, warnings, bwrap_status = run_checks(args.repo, args.node, args.pi_cli)
+    if args.json:
+        payload = {
+            "ok": not failures,
+            "repo": os.path.abspath(args.repo),
+            "failures": failures,
+            "warnings": warnings,
+            "sandbox": {
+                "bwrap": bwrap_status,
+            },
+        }
+        print(json.dumps(payload, indent=2))
+        return 1 if failures else 0
+
+    for warning in warnings:
+        print(f"loop-pi-preflight: {warning}", file=sys.stderr)
+    if bwrap_status["status"] == "unavailable" and (
+        sys.platform.startswith("linux") or "path" in bwrap_status
+    ):
+        print(
+            f"loop-pi-preflight: bwrap sandbox unavailable ({bwrap_status['reason']}).",
+            file=sys.stderr,
+        )
     if failures:
         print(
             f"loop-pi-preflight: refusing to proceed for {os.path.abspath(args.repo)}:",
