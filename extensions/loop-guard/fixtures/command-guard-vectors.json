@@ -252,6 +252,24 @@
       "expect": "allow"
     },
     {
+      "id": "revoked-secret-gh-api-method-flag",
+      "rule": "revoked-secret",
+      "command": "gh -R owner/repo api --method PUT repos/o/r/actions/secrets/RELEASE_PLEASE_TOKEN",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-gh-api-attached-x",
+      "rule": "revoked-secret",
+      "command": "gh api -XPUT repos/o/r/environments/e/secrets/DOCS_SYNC_PAT",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-allow-api-explicit-get",
+      "rule": "revoked-secret",
+      "command": "gh api -X GET repos/o/r/actions/secrets/DOCS_SYNC_PAT",
+      "expect": "allow"
+    },
+    {
       "id": "codex-staging-direct-add",
       "rule": "codex-staging",
       "command": "git add codex/notes.md",
@@ -609,6 +627,48 @@
       "expect": "deny"
     },
     {
+      "id": "codex-staging-deny-attached-commit-file-option",
+      "rule": "codex-staging",
+      "command": "git commit -Fmsg.txt codex/notes.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-deny-attached-add-unified-option",
+      "rule": "codex-staging",
+      "command": "git add -U3 codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-deny-absolute-repo-path",
+      "rule": "codex-staging",
+      "command": "git add {repo}/codex/x.md",
+      "cwd": "{repo}",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-allow-git-status",
+      "rule": "codex-staging",
+      "command": "git status codex/",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-commit-message-text",
+      "rule": "codex-staging",
+      "command": "git commit -m \"codex/x.md\"",
+      "cwd": "{repo}",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-parent-from-codex",
+      "rule": "codex-staging",
+      "command": "git add ../docs/a.md",
+      "cwd": "{repo}/codex",
+      "expect": "allow"
+    },
+    {
       "id": "native-config-dir-export-tilde",
       "rule": "native-config-dir",
       "command": "export CLAUDE_CONFIG_DIR=~/.claude",
@@ -714,6 +774,12 @@
       "id": "native-config-dir-allow-trailing-arg",
       "rule": "native-config-dir",
       "command": "bash -c 'echo hi' CLAUDE_CONFIG_DIR=~/.claude",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-allow-other-var",
+      "rule": "native-config-dir",
+      "command": "export OTHER_DIR=~/.claude",
       "expect": "allow"
     },
     {
@@ -919,6 +985,30 @@
       "rule": "repl-unicode-escape",
       "command": "node script.js '\\u001b'",
       "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-node-p",
+      "rule": "repl-unicode-escape",
+      "command": "node -p '\"\\u001B[0m\"'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-python3-uc",
+      "rule": "repl-unicode-escape",
+      "command": "python3 -uc 'print(\"\\u001b[0m\")'",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-pipe-printf-to-node",
+      "rule": "repl-unicode-escape",
+      "command": "printf '%s' 'console.log(\"\\u001b[0m\")' | node",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-node-herestring",
+      "rule": "repl-unicode-escape",
+      "command": "node <<< 'console.log(\"\\u001b[0m\")'",
+      "expect": "deny"
     },
     {
       "id": "parser-fail-closed-ansi-c-quote-git-add-bulk",

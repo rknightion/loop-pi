@@ -1,0 +1,33 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/api/dist/schema/stryker-core.json",
+  "testRunner": "command",
+  "coverageAnalysis": "off",
+  "commandRunner": {
+    "command": "node --import ./extensions/test-support/hermetic-preload.ts --test --test-isolation=none extensions/loop-guard/command-guard-corpus.test.ts extensions/loop-guard/rules.test.ts extensions/loop-guard/rules.properties.test.ts extensions/loop-guard/gates.test.ts extensions/loop-guard/tool-description.test.ts extensions/loop-guard/loop-land-run-dir.test.ts && node --import ./extensions/test-support/hermetic-preload.ts --test --test-isolation=none extensions/loop-guard/gate-forms.test.ts extensions/loop-guard/guard-tag.test.ts"
+  },
+  "mutate": [
+    "extensions/loop-guard/rules.ts"
+  ],
+  "ignorePatterns": [
+    "/.claude",
+    "/.agents",
+    "/codex",
+    "/.venv",
+    "/.ruff_cache"
+  ],
+  "tsconfigFile": "tsconfig.stryker-skip.json",
+  "disableTypeChecks": false,
+  "cleanTempDir": "always",
+  "incremental": true,
+  "incrementalFile": "reports/stryker-incremental.json",
+  "reporters": [
+    "clear-text",
+    "progress"
+  ],
+  "thresholds": {
+    "high": 80,
+    "low": 75,
+    "break": 75
+  },
+  "timeoutMS": 8000
+}
