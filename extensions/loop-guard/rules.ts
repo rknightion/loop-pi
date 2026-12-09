@@ -87,6 +87,8 @@ function isOp(tok: Token): tok is Op {
  * recognise it and fails the lex (return null): the caller falls back to the
  * text scan.
  */
+const STDOUT_DEVICE_PATHS = new Set(["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]);
+
 function lex(command: string): Token[] | null {
   const tokens: Token[] = [];
   let word = "";
@@ -95,6 +97,7 @@ function lex(command: string): Token[] | null {
   // Set after a redirection operator: the next word is its file, not a command word.
   let redirect: "in" | "out" | null = null;
   let redirectFd: number | null = null;
+  let redirectDup = false;
   // The current word has (or had) quoted characters: never an fd number.
   let wordQuoted = false;
   let i = 0;
@@ -103,17 +106,22 @@ function lex(command: string): Token[] | null {
   const flush = () => {
     if (started) {
       if (redirect) {
-        const isStdout = redirect === "out" && (redirectFd === null || redirectFd === 1);
+        const isStdoutFile =
+          redirect === "out" &&
+          !redirectDup &&
+          (redirectFd === null || redirectFd === 1) &&
+          !STDOUT_DEVICE_PATHS.has(word);
         tokens.push({
           op: "redir",
           ...(redirect === "out" ? { target: word } : { input: true as const }),
-          ...(isStdout ? { stdout: true as const } : {}),
+          ...(isStdoutFile ? { stdout: true as const } : {}),
         });
       } else {
         tokens.push(word);
       }
       redirect = null;
       redirectFd = null;
+      redirectDup = false;
       word = "";
       started = false;
       wordQuoted = false;
@@ -122,6 +130,7 @@ function lex(command: string): Token[] | null {
   const pushOp = (op: string) => {
     redirect = null;
     redirectFd = null;
+    redirectDup = false;
     tokens.push({ op });
   };
   /** At a redirection operator: record and drop an adjacent unquoted fd number, else end the word. */
@@ -134,6 +143,7 @@ function lex(command: string): Token[] | null {
       flush();
     }
     redirect = mode === "out" || redirect === "out" ? "out" : "in";
+    redirectDup = false;
   };
 
   while (i < n) {
@@ -220,6 +230,7 @@ function lex(command: string): Token[] | null {
       const next = command[i + 1] ?? "";
       if (prev === ">" || prev === "<" || next === ">") {
         // Part of a redirect (`>&`, `<&`, `&>`, `N>&M`), never a background operator.
+        if (prev === ">") redirectDup = true;
         if (next === ">") flush();
         i += 1;
         continue;
@@ -253,11 +264,11 @@ function lex(command: string): Token[] | null {
   if (quote) return null; // unterminated quote
   flush();
   if (redirect) {
-    const isStdout = redirect === "out" && (redirectFd === null || redirectFd === 1);
+    const isStdoutFile = redirect === "out" && !redirectDup && (redirectFd === null || redirectFd === 1);
     tokens.push({
       op: "redir",
       ...(redirect === "in" ? { input: true as const } : {}),
-      ...(isStdout ? { stdout: true as const } : {}),
+      ...(isStdoutFile ? { stdout: true as const } : {}),
     });
   } // operator with no file word: keep it out of every segment
   return tokens;
@@ -1214,14 +1225,24 @@ export function parseCommand(
 
   // Track directory states with shell-scope isolation: `(...)`, pipelines and `bash -c`
   // inherit their parent's directories without leaking `cd` back out.
+  // Also preserve inherited/piped stdin across subshell boundaries (`cat <<'EOF' | (bash -c sh)`).
   interface ScopeFrame {
     dirs: DirState[];
     ok: DirState[];
     fail: DirState[];
     cdFail: DirState[];
+    stdin: StdinInput[];
+    outStdin: StdinInput[];
   }
-  const makeFrame = (dirs: DirState[]): ScopeFrame => ({ dirs, ok: [], fail: [], cdFail: [] });
-  const scopeStack: ScopeFrame[] = [makeFrame([initialDir])];
+  const makeFrame = (dirs: DirState[], stdin: StdinInput[]): ScopeFrame => ({
+    dirs,
+    ok: [],
+    fail: [],
+    cdFail: [],
+    stdin,
+    outStdin: [],
+  });
+  const scopeStack: ScopeFrame[] = [makeFrame([initialDir], inheritedStdin)];
 
   // Track pipeline-carried stdin inputs so `cat <<'PY' | bash -c 'python3 -'` delivers PY to `python3 -`.
   let pipelineStdin: StdinInput[] = [];
@@ -1235,11 +1256,19 @@ export function parseCommand(
         const failed = dedupeDirs([...parent.fail, ...parent.cdFail]);
         if (failed.length) seed = failed;
       }
-      scopeStack.push(makeFrame([...seed]));
+      const childStdin = ev.opBefore === "|" ? [...pipelineStdin] : [...parent.stdin];
+      pipelineStdin = [];
+      scopeStack.push(makeFrame([...seed], childStdin));
       continue;
     }
     if (ev.kind === "pop") {
-      if (scopeStack.length > 1) scopeStack.pop();
+      if (scopeStack.length > 1) {
+        const popped = scopeStack.pop()!;
+        pipelineStdin = popped.outStdin;
+        if (popped.outStdin.length > 0) {
+          scopeStack[scopeStack.length - 1].outStdin = popped.outStdin;
+        }
+      }
       continue;
     }
     const s = ev.index;
@@ -1311,7 +1340,7 @@ export function parseCommand(
       ? stdinInputs[s]
       : ev.opBefore === "|"
         ? pipelineStdin
-        : inheritedStdin;
+        : frame.stdin;
 
     const inner = unwrapShellC(stripped);
     if (inner !== null) {
@@ -1376,6 +1405,10 @@ export function parseCommand(
         if (!nested) return null;
         absorb(nested);
       }
+    }
+
+    if (!stdoutRedirected[s] && effectiveStdinForSegment.length > 0) {
+      frame.outStdin = [...effectiveStdinForSegment];
     }
 
     if (pipesToNext[s] && !stdoutRedirected[s]) {

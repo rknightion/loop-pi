@@ -1795,11 +1795,15 @@ test("pipeline stderr redirection does not hide piped stdin from downstream shel
       "cat <<'EOF' 2>/dev/null | sh\ngit push --force\nEOF",
       "cat <<'EOF' 2>/dev/null | bash -c sh\ngit push --force\nEOF",
       `printf '%s' 'console.log("\\u001b[0m")' 2>/dev/null | node`,
+      "cat <<'EOF' 1>&1 | sh\ngit push --force\nEOF",
+      "cat <<'EOF' >/dev/stdout | sh\ngit push --force\nEOF",
+      "cat <<'EOF' >/dev/fd/1 | sh\ngit push --force\nEOF",
+      "cat <<'EOF' >/proc/self/fd/1 | sh\ngit push --force\nEOF",
     ]) {
       const decision = evaluateBashCommand(command, role);
       assert.equal(decision.block, true, `${role} should block: ${command}`);
     }
-    // Actual stdout redirection (>, 1>, &>) still prevents downstream stdin delivery.
+    // Actual stdout redirection (>, 1>, &>) to a concrete non-stdout file still prevents downstream stdin delivery.
     for (const command of [
       `cat <<'EOF' > script.js | node\nconsole.log("\\u001b[0m")\nEOF`,
       `cat <<'EOF' 1> script.js | node\nconsole.log("\\u001b[0m")\nEOF`,
@@ -1817,6 +1821,9 @@ test("inherited stdin is inspected when a nested bash -c command invokes a shell
       "bash -c sh <<'EOF'\ngit push --force\nEOF",
       "bash -c 'bash' <<'EOF'\ngh secret set RELEASE_PLEASE_TOKEN\nEOF",
       "cat <<'EOF' | bash -c sh\ngit push --force\nEOF",
+      "cat <<'EOF' | (bash -c sh)\ngit push --force\nEOF",
+      "cat <<'EOF' | ((bash -c sh))\ngit push --force\nEOF",
+      "cat <<'EOF' | (cat) | bash -c sh\ngit push --force\nEOF",
     ]) {
       const decision = evaluateBashCommand(command, role);
       assert.equal(decision.block, true, `${role} should block: ${command}`);
