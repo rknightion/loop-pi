@@ -63,8 +63,10 @@ export const C3_AGENTS: ReadonlySet<string> = new Set(["worker", "composer", "se
 // ---------------------------------------------------------------------------
 
 /** `target` is set on a `redir` op: the word a redirection writes to (`>`, `>>`, `>|`, `&>`,
- *  `<>`, `N>&M`). An input redirection (`<`, `N<`, `<&N`) carries no target and sets `input`. */
-type Op = { op: string; target?: string; input?: true };
+ *  `<>`, `N>&M`). An input redirection (`<`, `N<`, `<&N`) carries no target and sets `input`.
+ *  `stdout` is set when an output redirection targets fd 1 (bare `>`, `1>`, `&>`, `>&`, `>>`, `1>>`),
+ *  not stderr (`2>/dev/null`) or another descriptor. */
+type Op = { op: string; target?: string; input?: true; stdout?: true };
 type Token = string | Op;
 
 function isOp(tok: Token): tok is Op {
@@ -92,6 +94,7 @@ function lex(command: string): Token[] | null {
   let quote: '"' | "'" | null = null;
   // Set after a redirection operator: the next word is its file, not a command word.
   let redirect: "in" | "out" | null = null;
+  let redirectFd: number | null = null;
   // The current word has (or had) quoted characters: never an fd number.
   let wordQuoted = false;
   let i = 0;
@@ -99,9 +102,18 @@ function lex(command: string): Token[] | null {
 
   const flush = () => {
     if (started) {
-      if (redirect) tokens.push({ op: "redir", ...(redirect === "out" ? { target: word } : { input: true as const }) });
-      else tokens.push(word);
+      if (redirect) {
+        const isStdout = redirect === "out" && (redirectFd === null || redirectFd === 1);
+        tokens.push({
+          op: "redir",
+          ...(redirect === "out" ? { target: word } : { input: true as const }),
+          ...(isStdout ? { stdout: true as const } : {}),
+        });
+      } else {
+        tokens.push(word);
+      }
       redirect = null;
+      redirectFd = null;
       word = "";
       started = false;
       wordQuoted = false;
@@ -109,11 +121,13 @@ function lex(command: string): Token[] | null {
   };
   const pushOp = (op: string) => {
     redirect = null;
+    redirectFd = null;
     tokens.push({ op });
   };
-  /** At a redirection operator: drop an adjacent unquoted fd number, else end the word. */
+  /** At a redirection operator: record and drop an adjacent unquoted fd number, else end the word. */
   const startRedirect = (mode: "in" | "out") => {
     if (started && !wordQuoted && !redirect && /^[0-9]+$/.test(word)) {
+      redirectFd = Number(word);
       word = "";
       started = false;
     } else {
@@ -238,7 +252,14 @@ function lex(command: string): Token[] | null {
   }
   if (quote) return null; // unterminated quote
   flush();
-  if (redirect) tokens.push({ op: "redir", ...(redirect === "in" ? { input: true as const } : {}) }); // operator with no file word: keep it out of every segment
+  if (redirect) {
+    const isStdout = redirect === "out" && (redirectFd === null || redirectFd === 1);
+    tokens.push({
+      op: "redir",
+      ...(redirect === "in" ? { input: true as const } : {}),
+      ...(isStdout ? { stdout: true as const } : {}),
+    });
+  } // operator with no file word: keep it out of every segment
   return tokens;
 }
 
@@ -295,7 +316,7 @@ function splitSegments(tokens: Token[]): {
         currentSubsts.push(...extractSubstIndices(tok.target));
       }
       if (tok.input) currentInput = true;
-      else currentOutput = true;
+      if (tok.stdout) currentOutput = true;
     } else if (isOp(tok) && SEPARATORS.has(tok.op)) {
       if (tok.op === "&") hasBackground = true;
       if (current.length) {
@@ -799,7 +820,7 @@ const VALUE_FLAGS: Record<string, Set<string>> = {
   timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
   xargs: new Set([
     "-I", "-L", "-n", "-P", "-s", "-a", "-d", "-E",
-    "--max-args", "--max-lines", "--max-procs", "--max-chars", "--arg-file", "--delimiter",
+    "--max-args", "--max-procs", "--max-chars", "--arg-file", "--delimiter",
   ]),
   time: new Set(["-o", "--output", "-f", "--format"]),
   exec: new Set(["-a"]),
@@ -1308,10 +1329,20 @@ export function parseCommand(
       absorb(nested);
     }
 
-    if (!ownStdin && effectiveStdinForSegment.length > 0 && readsScriptFromStdin(stripped, true)) {
-      for (const input of effectiveStdinForSegment) {
-        const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
-        interpreterScripts.push(script);
+    if (!ownStdin && effectiveStdinForSegment.length > 0) {
+      if (readsScriptFromStdin(stripped, true)) {
+        for (const input of effectiveStdinForSegment) {
+          const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
+          interpreterScripts.push(script);
+        }
+      }
+      if (runsStdinAsScript(stripped, segment)) {
+        for (const input of effectiveStdinForSegment) {
+          const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
+          const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
+          if (!nested) return null;
+          absorb(nested);
+        }
       }
     }
 
@@ -2436,7 +2467,7 @@ const CONFIG_WRAPPER_VALUE_OPTIONS: Record<string, Set<string>> = {
   nice: new Set(["-n", "--adjustment"]),
   xargs: new Set([
     "-n", "-I", "-L", "-P", "-s", "-a", "-d", "-E",
-    "--max-args", "--max-lines", "--max-procs", "--max-chars", "--arg-file", "--delimiter",
+    "--max-args", "--max-procs", "--max-chars", "--arg-file", "--delimiter",
   ]),
   caffeinate: new Set(["-t", "-w"]),
   time: new Set(["-o", "-f", "--output", "--format"]),

@@ -1788,3 +1788,54 @@ test("repl-unicode-escape: brace/hex escapes, non-ESC unicode and non-REPL comma
     }
   }
 });
+
+test("pipeline stderr redirection does not hide piped stdin from downstream shells or interpreters", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of [
+      "cat <<'EOF' 2>/dev/null | sh\ngit push --force\nEOF",
+      "cat <<'EOF' 2>/dev/null | bash -c sh\ngit push --force\nEOF",
+      `printf '%s' 'console.log("\\u001b[0m")' 2>/dev/null | node`,
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role} should block: ${command}`);
+    }
+    // Actual stdout redirection (>, 1>, &>) still prevents downstream stdin delivery.
+    for (const command of [
+      `cat <<'EOF' > script.js | node\nconsole.log("\\u001b[0m")\nEOF`,
+      `cat <<'EOF' 1> script.js | node\nconsole.log("\\u001b[0m")\nEOF`,
+      `cat <<'EOF' &> script.js | node\nconsole.log("\\u001b[0m")\nEOF`,
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, false, `${role} should allow stdout-redirected producer: ${command}`);
+    }
+  }
+});
+
+test("inherited stdin is inspected when a nested bash -c command invokes a shell", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of [
+      "bash -c sh <<'EOF'\ngit push --force\nEOF",
+      "bash -c 'bash' <<'EOF'\ngh secret set RELEASE_PLEASE_TOKEN\nEOF",
+      "cat <<'EOF' | bash -c sh\ngit push --force\nEOF",
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role} should block: ${command}`);
+    }
+    // Nested shell that overrides its own stdin ignores the outer heredoc.
+    const overridden = evaluateBashCommand("bash -c 'sh <<OK\necho ok\nOK' <<'EOF'\ngit push --force\nEOF", role);
+    assert.equal(overridden.block, false, `${role} should allow overridden inner stdin`);
+  }
+});
+
+test("bare xargs --max-lines does not swallow the following command", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of [
+      "echo x | xargs --max-lines gh secret set RELEASE_PLEASE_TOKEN",
+      "echo x | xargs --max-lines=1 gh secret set RELEASE_PLEASE_TOKEN",
+      "echo x | xargs --max-lines git push --force origin main",
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role} should block: ${command}`);
+    }
+  }
+});
