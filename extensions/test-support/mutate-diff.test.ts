@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  collectTestInputPaths,
   computeInputsDigest,
   filterIncrementalReport,
   mergeIncrementalReports,
@@ -117,6 +118,41 @@ test("computeInputsDigest changes when test or fixture input changes", () => {
     writeFileSync(join(dir, "a.test.ts"), "assert(2);\n");
     const second = computeInputsDigest(dir, ["a.test.ts", "missing.json"]);
     assert.notEqual(first, second);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("collectTestInputPaths invalidates cache when imported modules or lockfile change, but excludes targetFile", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mutate-diff-deps-"));
+  try {
+    mkdirSync(join(dir, "extensions/loop-guard"), { recursive: true });
+    writeFileSync(join(dir, "stryker.config.json"), "{}");
+    writeFileSync(join(dir, "package.json"), "{}");
+    writeFileSync(join(dir, "package-lock.json"), "{\"lockfileVersion\":3}");
+    writeFileSync(join(dir, "extensions/loop-guard/rules.ts"), "export const v = 1;\n");
+    writeFileSync(join(dir, "extensions/loop-guard/subagent-view.ts"), "export const s = 1;\n");
+
+    const config = { commandRunner: { command: "node --test extensions/loop-guard/rules.test.ts" } };
+    const digest = () =>
+      computeInputsDigest(
+        dir,
+        collectTestInputPaths(dir, config, "stryker.config.json", "extensions/loop-guard/rules.ts"),
+      );
+
+    const initial = digest();
+    // Changing the mutation target itself is tracked by Stryker incremental source matching, not the non-target digest.
+    writeFileSync(join(dir, "extensions/loop-guard/rules.ts"), "export const v = 2;\n");
+    assert.equal(digest(), initial);
+
+    // Changing an imported sibling helper invalidates the cache.
+    writeFileSync(join(dir, "extensions/loop-guard/subagent-view.ts"), "export const s = 2;\n");
+    const afterHelper = digest();
+    assert.notEqual(afterHelper, initial);
+
+    // Changing package-lock.json invalidates the cache.
+    writeFileSync(join(dir, "package-lock.json"), "{\"lockfileVersion\":3,\"packages\":{}}");
+    assert.notEqual(digest(), afterHelper);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

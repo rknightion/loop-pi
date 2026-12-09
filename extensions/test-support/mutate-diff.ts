@@ -3,8 +3,8 @@
 // with incremental caching and a <90s wall-clock timeout, and passes cleanly on 0-mutant diffs.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Stryker } from "@stryker-mutator/core";
 
@@ -203,19 +203,39 @@ export function computeInputsDigest(cwd: string, relativePaths: readonly string[
   return hash.digest("hex");
 }
 
-function collectTestInputPaths(config: StrykerConfigSubset, configFile: string): string[] {
-  const paths = [
-    configFile,
-    "extensions/loop-guard/fixtures/command-guard-vectors.json",
-    "extensions/loop-guard/fixtures/real-lane-blocks.json",
-  ];
+function walkDirFiles(cwd: string, dirRel: string, out: string[]): void {
+  const absDir = resolve(cwd, dirRel);
+  if (!existsSync(absDir)) return;
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+    const childAbs = join(absDir, entry.name);
+    const childRel = relative(cwd, childAbs).split("\\").join("/");
+    if (entry.isDirectory()) {
+      walkDirFiles(cwd, childRel, out);
+    } else if (entry.isFile()) {
+      out.push(childRel);
+    }
+  }
+}
+
+export function collectTestInputPaths(
+  cwd: string,
+  config: StrykerConfigSubset,
+  configFile: string,
+  targetFile: string = DEFAULT_TARGET_FILE,
+): string[] {
+  const normalizedTarget = targetFile.replace(/^\.\//, "").split("\\").join("/");
+  const paths = [configFile, "package.json", "package-lock.json"];
+  walkDirFiles(cwd, "extensions", paths);
   const cmd = config.commandRunner?.command ?? "";
   for (const token of cmd.split(/\s+/)) {
     if (token.endsWith(".ts") || token.endsWith(".mts") || token.endsWith(".js")) {
       paths.push(token.replace(/^\.\//, ""));
     }
   }
-  return paths;
+  return [...new Set(paths.map((p) => p.replace(/^\.\//, "").split("\\").join("/")))].filter(
+    (p) => p !== normalizedTarget,
+  );
 }
 
 export function resolveDiffBase(cwd: string, baseRef: string): string {
@@ -404,7 +424,7 @@ export async function runMutateDiff(argv: readonly string[], cwd = process.cwd()
   const cacheFileAbs = resolve(cwd, CACHE_FILE_RELATIVE);
   const metaFileAbs = resolve(cwd, META_FILE_RELATIVE);
 
-  const inputsDigest = computeInputsDigest(cwd, collectTestInputPaths(config, opts.configFile));
+  const inputsDigest = computeInputsDigest(cwd, collectTestInputPaths(cwd, config, opts.configFile, opts.targetFile));
   const prevMeta = readJsonIfPresent<IncrementalMeta>(metaFileAbs);
   const inputsChanged = prevMeta?.inputsDigest !== inputsDigest;
   const force = opts.force || inputsChanged;
