@@ -4,3 +4,6 @@ __pycache__/
 .pi/
 .venv/
 .ruff_cache/
+reports/
+.stryker-tmp/
+stryker.log

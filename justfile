@@ -65,6 +65,11 @@ test-python:
 audit:
     npm audit --omit=dev --omit=peer
 
+# Run diff-scoped Stryker mutation testing on extensions/loop-guard/rules.ts (<90s budget, >=75% kill target)
+[group('check')]
+mutate-diff base_ref="origin/main":
+    node --import ./extensions/test-support/hermetic-preload.ts extensions/test-support/mutate-diff.ts --base {{ quote(base_ref) }}
+
 # The pre-commit gate: formatting, types, tests and the leak scan
 [group('check')]
 check: fmt-check lint typecheck test leak

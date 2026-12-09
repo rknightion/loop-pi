@@ -9,7 +9,8 @@
     "extensions/**/*.test.ts",
     "extensions/call-timing/test-support/*.ts",
     "extensions/lane-worktrees/fixtures/*.ts",
-    "extensions/test-support/*-extension.ts"
+    "extensions/test-support/*-extension.ts",
+    "extensions/test-support/mutate-diff.ts"
   ],
   "project": [
     "extensions/**/*.ts"
