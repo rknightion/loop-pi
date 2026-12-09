@@ -5,8 +5,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
 import { readSpeed, writeSpeed } from "./tier.ts";
+
+scrubCallerProcessEnv();
 
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
 const cleanups: (() => void)[] = [];

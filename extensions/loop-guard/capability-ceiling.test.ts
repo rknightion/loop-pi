@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanupAll, freshDir, startPiRpc, PI_SUBAGENTS_PACKAGE_DIR, ROOT_EXTENSION, FAUX_EXTENSION, waitForCondition, writeFauxScript } from "./rpc-test-helpers.ts";
+import { hermeticPiEnv } from "../test-support/hermetic-env.ts";
 after(cleanupAll);
 
 for (const agent of ["outside-fixture", "worker", "composer", "senior", "senior-escalation", "reviewer", "scout"]) test(`session ceiling checks exported delegation without a tool_call: ${agent}`, { timeout: 60000 }, async () => {
@@ -53,7 +54,7 @@ const handlers = new Map();
 root({on:(name,fn)=>{if(!handlers.has(name))handlers.set(name,fn);},events:{on:()=>{},emit:()=>{}}});
 handlers.get('session_start')({}, {sessionManager:{getSessionId:()=>''},ui:{notify:()=>{}}});
 writeFileSync(${JSON.stringify(marker)},'unsafe startup admitted');`);
-  const result=spawnSync(process.execPath,[script],{encoding:"utf8",timeout:10000});
+  const result=spawnSync(process.execPath,[script],{env:hermeticPiEnv({}),encoding:"utf8",timeout:10000});
   assert.equal(result.status,1,result.stderr);
   assert.match(result.stderr,/capability ceiling registration failed; refusing root startup/);
   assert.equal(existsSync(marker),false,"no package delegation can be admitted after failed startup");

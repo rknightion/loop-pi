@@ -6,7 +6,10 @@ import { mkdtemp, rm, cp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import laneExtension from "./lane.ts";
+
+scrubCallerProcessEnv();
 import { HOOK_TEMPLATES_DIR } from "../test-support/hook-templates.ts";
 
 // The guard scripts to lay out in a scratch <agentDir>/scripts/: this checkout's shared guards

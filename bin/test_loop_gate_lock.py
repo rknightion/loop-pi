@@ -20,6 +20,14 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import patch
 
+try:
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+
+scrub_caller_process_env()
+
 CLI = Path(__file__).resolve().with_name("loop-gate-lock")
 loader = importlib.machinery.SourceFileLoader("gate_lock", str(CLI))
 # SourceFileLoader supports filename-backed specs, despite the loader protocol stub mismatch.
@@ -51,12 +59,11 @@ class GateLockTests(unittest.TestCase):
         )
         self.other = self.base / "worktree"
         self.git("worktree", "add", "-q", "--detach", str(self.other), cwd=self.repo)
-        self.env = {
-            **os.environ,
-            "LOOP_PI_GATE_LOCK_DIR": str(self.base / "locks"),
-            "LOOP_PI_RUN_DIR": "root-only",
-            "LOOP_PI_REPO": "root-only",
-        }
+        self.env = hermetic_env(
+            LOOP_PI_GATE_LOCK_DIR=str(self.base / "locks"),
+            LOOP_PI_RUN_DIR="root-only",
+            LOOP_PI_REPO="root-only",
+        )
         self.children = []
         self.addCleanup(self.stop_children)
 

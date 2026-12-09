@@ -201,14 +201,10 @@ export interface StartPiOptions {
   extraArgs?: string[];
   /** Default: --no-session. Pass [] to let pi create a real session file (needed for children). */
   sessionArgs?: string[];
-  /** Extra environment. The `LOOP_PI_RUN_DIR` this test process started with is dropped, so a test
-   *  run inside a loop never hands its own run dir to the pi it spawns; a value a test set itself
-   *  (in `process.env` or here) is passed through. */
+  /** Extra environment. Caller run/agent/session/child state is scrubbed by `hermeticPiEnv`;
+   *  only values supplied here (or explicit overrides) are passed through. */
   env?: Record<string, string | undefined>;
 }
-
-// The run dir this test process inherited (a test run from inside a live loop), captured at load.
-const AMBIENT_RUN_DIR = process.env.LOOP_PI_RUN_DIR;
 
 export function startPiRpc(opts: StartPiOptions): PiRpcSession {
   const extensionArgs = opts.extensions.flatMap((path) => ["--extension", path]);
@@ -231,7 +227,6 @@ export function startPiRpc(opts: StartPiOptions): PiRpcSession {
       PI_OFFLINE: "1",
       PI_SKIP_VERSION_CHECK: "1",
       LOOP_PI_FAUX_SCRIPT: opts.fauxScriptPath,
-      LOOP_PI_RUN_DIR: process.env.LOOP_PI_RUN_DIR !== AMBIENT_RUN_DIR ? process.env.LOOP_PI_RUN_DIR : undefined,
       ...opts.env,
     }),
     stdio: ["pipe", "pipe", "pipe"],

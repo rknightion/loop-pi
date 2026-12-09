@@ -15,6 +15,14 @@ import tempfile
 import unittest
 from typing import ClassVar, cast
 
+try:
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+
+scrub_caller_process_env()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "loop-pi-preflight")
 
@@ -60,8 +68,7 @@ def write_c3_agent_dir(agent_dir, names=None):
 
 
 def run_preflight(repo, agent_dir=None, extra_args=(), extra_env=None):
-    env = dict(os.environ)
-    env.update(extra_env or {})
+    env = hermetic_env(**(extra_env or {}))
     if agent_dir is not None:
         env["PI_CODING_AGENT_DIR"] = agent_dir
     else:

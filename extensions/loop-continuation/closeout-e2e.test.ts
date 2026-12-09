@@ -7,6 +7,7 @@ import { chmodSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanupAll, FAUX_EXTENSION, startPiRpc, writeFauxScript } from "../loop-wait/test-helpers.ts";
+import { hermeticFixtureEnv } from "../test-support/hermetic-env.ts";
 import { cleanupFixtures, fakePi, fresh, git, loopFixture } from "./test-fixture.ts";
 
 after(cleanupAll);
@@ -88,7 +89,8 @@ test("/loop-closeout still dispatches a non-downgraded audit after the armed mar
   const gh = join(f.agentDir, "bin", "gh");
   writeFileSync(gh, '#!/bin/sh\nif [ "$1 $2" = "release list" ]; then echo "[]"; else exit 1; fi\n');
   chmodSync(gh, 0o755);
-  const env = { ...process.env, LOOP_PI_RUN_DIR: f.runDir, PATH: `${join(f.agentDir, "bin")}:${process.env.PATH}` };
+  const path = `${join(f.agentDir, "bin")}:${process.env.PATH ?? ""}`;
+  const env = hermeticFixtureEnv({ LOOP_PI_RUN_DIR: f.runDir, PATH: path });
   const remote = fresh("loop-closeout-remote-");
   git(remote, "init", "-q", "--bare", "-b", "main");
   git(f.repo, "remote", "add", "origin", remote);
@@ -104,7 +106,7 @@ test("/loop-closeout still dispatches a non-downgraded audit after the armed mar
     ]),
     agentDir: f.agentDir,
     sessionDir: f.repo,
-    extraEnv: { LOOP_PI_RUN_DIR: f.runDir, PATH: env.PATH },
+    extraEnv: { LOOP_PI_RUN_DIR: f.runDir, PATH: path },
   });
   try {
     rpc.send({ id: "launch", type: "prompt", message: f.launch });

@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
+
+scrubCallerProcessEnv();
 
 import { asyncRunsDir, findNestedRun, formatNestedRun, formatNestedRuns, listNestedRuns, listOwnRuns, sessionScope } from "./descendants.ts";
 import loopStatus from "./index.ts";

@@ -10,12 +10,21 @@ import os
 import queue
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from typing import TextIO, cast
+
+try:
+    from bin.conftest import scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from bin.conftest import scrub_caller_process_env
+
+scrub_caller_process_env()
 
 SRC = Path(__file__).resolve().parents[1]
 

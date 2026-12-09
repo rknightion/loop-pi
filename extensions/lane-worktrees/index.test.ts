@@ -6,7 +6,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { after, test } from "node:test";
+import { hermeticFixtureEnv, scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import laneWorktrees from "./index.ts";
+
+scrubCallerProcessEnv();
 import { relativeGitdir } from "./metadata.ts";
 import { landParkEvents, laneBranch, lanePath, nativeLaneKey, parseLaneBrief, safeLaneId } from "./core.ts";
 
@@ -17,7 +20,7 @@ const fresh = (prefix: string) => {
   dirs.push(d);
   return d;
 };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: hermeticFixtureEnv(), encoding: "utf8", timeout: 10_000 }).trim();
 
 function setup(opts: { marker?: boolean } = {}) {
   const repo = fresh("lw-repo-");

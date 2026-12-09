@@ -5,7 +5,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import planUsage, { CHANGED_CHANNEL, QUERY_CHANNEL } from "./index.ts";
+
+scrubCallerProcessEnv();
 
 const START = Date.parse("2026-11-03T12:00:00Z");
 const MIN = 60_000;

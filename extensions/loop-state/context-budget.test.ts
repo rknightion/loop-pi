@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import { CONTEXT_BUDGET_STATE, installContextBudget, nativeChildrenQuiet, PUSH_COMPACT_PERCENT, PUSH_COMPACT_PERCENT_ENV } from "./context-budget.ts";
+
+scrubCallerProcessEnv();
 
 // Policy boundaries supplement (never replace) the native CLI proof.
 function fixture(quiet: () => Promise<boolean> = async () => true) {

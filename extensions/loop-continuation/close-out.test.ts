@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { readDigest, stateLogPath } from "./close-out.ts";
+import { hermeticFixtureEnv } from "../test-support/hermetic-env.ts";
 
 describe("stateLogPath", () => {
   test("S3: swaps closeout- for state- and .md for .jsonl in the basename only", () => {
@@ -62,7 +63,7 @@ describe("readDigest", () => {
     const digest = await readDigest({
       agentDir: join(tmp, "empty-home"),
       reportPath,
-      env: { ...process.env, PATH: `${pathDir}:${process.env.PATH}` },
+      env: hermeticFixtureEnv({ PATH: `${pathDir}:${process.env.PATH}` }),
     });
     assert.deepEqual(digest, { live_lanes: 2 }, "admissible is not required: v3 roots write no admit events");
   });

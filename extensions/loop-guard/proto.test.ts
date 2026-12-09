@@ -6,7 +6,10 @@ import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/pr
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import rootExtension from "./root.ts";
+
+scrubCallerProcessEnv();
 import laneExtension from "./lane.ts";
 import { HOOK_TEMPLATES_DIR } from "../test-support/hook-templates.ts";
 import { writeLaneAgents } from "../test-support/lane-agents.ts";

@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { hermeticPiEnv } from "./test-support/hermetic-env.ts";
 
 const PACKAGE = new URL("../node_modules/pi-subagents/", import.meta.url);
 const template = readFileSync(new URL("../home/extensions/subagent/config.json", import.meta.url), "utf8");
@@ -24,7 +25,7 @@ test("the home turns pi-subagents workflow auto-resume off, and the pinned loade
   const loaded = execFileSync(process.execPath, ["--input-type=module", "-e",
     `import { loadConfig } from ${JSON.stringify(new URL("src/extension/config.js", PACKAGE).href)};` +
     " process.stdout.write(JSON.stringify(loadConfig()))"],
-  { env: { ...process.env, PI_CODING_AGENT_DIR: agentDir }, encoding: "utf8", timeout: 15_000 });
+  { env: hermeticPiEnv({ PI_CODING_AGENT_DIR: agentDir }), encoding: "utf8", timeout: 15_000 });
   assert.equal(JSON.parse(loaded).autoResume, false, "the loader validates and keeps the key");
 });
 

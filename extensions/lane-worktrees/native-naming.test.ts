@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { FAUX_EXTENSION, PI_SUBAGENTS_PACKAGE_DIR, cleanupAll, freshDir, startPiRpc, waitForCondition, writeFauxScript } from "../loop-guard/rpc-test-helpers.ts";
+import { hermeticFixtureEnv } from "../test-support/hermetic-env.ts";
 
 after(() => cleanupAll());
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -56,10 +57,10 @@ function scan(repo: string, mode: "--history" | "--path") {
   // Only disposable synthetic repositories are scanned here. Supply their own nonempty private
   // policy, independent of the developer's estate or CI secrets; public patterns still load from
   // the unchanged scanner root. Do not export this term source to the real repository leak gate.
-  const env: NodeJS.ProcessEnv = { ...process.env, LEAK_TERMS: [
+  const env: NodeJS.ProcessEnv = hermeticFixtureEnv({ LEAK_TERMS: [
     `naming-fixture-private\tlit:${syntheticPrivateTerm}`,
     `naming-fixture-task-id\tre:${["H", "R", "N"].join("")}-[0-9]{4,}`,
-  ].join("\n") };
+  ].join("\n") });
   delete env.LEAK_TERMS_FILE;
   const r = spawnSync("python3", [join(ROOT, "bin", "leak-scan"), mode, ...(mode === "--path" ? [repo] : [])], { cwd: repo, env, encoding: "utf8", timeout: 60_000 });
   return { exit: r.status, output: r.stdout + r.stderr };

@@ -6,7 +6,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import type { ProgramStatus } from "@earendil-works/pi-tui";
+
+scrubCallerProcessEnv();
 import { captureTui, childId, formatChildStatus, loopProgramStatus, REBUILD_HOLD_MS, wrapProgramStatus } from "./program-status.ts";
 import { RESUME_RECHECK_GRACE_MS, waitingNote, type LoopFacts } from "./status.ts";
 import loopStatus from "./index.ts";

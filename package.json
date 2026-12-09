@@ -8,7 +8,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "test": "node --test --test-reporter=spec 'extensions/**/*.test.ts'",
+    "test": "node --import ./extensions/test-support/hermetic-preload.ts --test --test-reporter=spec 'extensions/**/*.test.ts'",
     "lint": "biome lint --diagnostic-level=error . && knip",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "knip": "knip"
