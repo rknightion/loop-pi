@@ -63,8 +63,10 @@ export const C3_AGENTS: ReadonlySet<string> = new Set(["worker", "composer", "se
 // ---------------------------------------------------------------------------
 
 /** `target` is set on a `redir` op: the word a redirection writes to (`>`, `>>`, `>|`, `&>`,
- *  `<>`, `N>&M`). An input redirection (`<`, `N<`, `<&N`) carries no target and sets `input`. */
-type Op = { op: string; target?: string; input?: true };
+ *  `<>`, `N>&M`). An input redirection (`<`, `N<`, `<&N`) carries no target and sets `input`.
+ *  `stdout` is set when an output redirection targets fd 1 (bare `>`, `1>`, `&>`, `>&`, `>>`, `1>>`),
+ *  not stderr (`2>/dev/null`) or another descriptor. */
+type Op = { op: string; target?: string; input?: true; stdout?: true };
 type Token = string | Op;
 
 function isOp(tok: Token): tok is Op {
@@ -85,6 +87,8 @@ function isOp(tok: Token): tok is Op {
  * recognise it and fails the lex (return null): the caller falls back to the
  * text scan.
  */
+const STDOUT_DEVICE_PATHS = new Set(["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]);
+
 function lex(command: string): Token[] | null {
   const tokens: Token[] = [];
   let word = "";
@@ -92,6 +96,8 @@ function lex(command: string): Token[] | null {
   let quote: '"' | "'" | null = null;
   // Set after a redirection operator: the next word is its file, not a command word.
   let redirect: "in" | "out" | null = null;
+  let redirectFd: number | null = null;
+  let redirectDup = false;
   // The current word has (or had) quoted characters: never an fd number.
   let wordQuoted = false;
   let i = 0;
@@ -99,9 +105,23 @@ function lex(command: string): Token[] | null {
 
   const flush = () => {
     if (started) {
-      if (redirect) tokens.push({ op: "redir", ...(redirect === "out" ? { target: word } : { input: true as const }) });
-      else tokens.push(word);
+      if (redirect) {
+        const isStdoutFile =
+          redirect === "out" &&
+          !redirectDup &&
+          (redirectFd === null || redirectFd === 1) &&
+          !STDOUT_DEVICE_PATHS.has(word);
+        tokens.push({
+          op: "redir",
+          ...(redirect === "out" ? { target: word } : { input: true as const }),
+          ...(isStdoutFile ? { stdout: true as const } : {}),
+        });
+      } else {
+        tokens.push(word);
+      }
       redirect = null;
+      redirectFd = null;
+      redirectDup = false;
       word = "";
       started = false;
       wordQuoted = false;
@@ -109,17 +129,21 @@ function lex(command: string): Token[] | null {
   };
   const pushOp = (op: string) => {
     redirect = null;
+    redirectFd = null;
+    redirectDup = false;
     tokens.push({ op });
   };
-  /** At a redirection operator: drop an adjacent unquoted fd number, else end the word. */
+  /** At a redirection operator: record and drop an adjacent unquoted fd number, else end the word. */
   const startRedirect = (mode: "in" | "out") => {
     if (started && !wordQuoted && !redirect && /^[0-9]+$/.test(word)) {
+      redirectFd = Number(word);
       word = "";
       started = false;
     } else {
       flush();
     }
     redirect = mode === "out" || redirect === "out" ? "out" : "in";
+    redirectDup = false;
   };
 
   while (i < n) {
@@ -206,6 +230,7 @@ function lex(command: string): Token[] | null {
       const next = command[i + 1] ?? "";
       if (prev === ">" || prev === "<" || next === ">") {
         // Part of a redirect (`>&`, `<&`, `&>`, `N>&M`), never a background operator.
+        if (prev === ">") redirectDup = true;
         if (next === ">") flush();
         i += 1;
         continue;
@@ -238,7 +263,14 @@ function lex(command: string): Token[] | null {
   }
   if (quote) return null; // unterminated quote
   flush();
-  if (redirect) tokens.push({ op: "redir", ...(redirect === "in" ? { input: true as const } : {}) }); // operator with no file word: keep it out of every segment
+  if (redirect) {
+    const isStdoutFile = redirect === "out" && !redirectDup && (redirectFd === null || redirectFd === 1);
+    tokens.push({
+      op: "redir",
+      ...(redirect === "in" ? { input: true as const } : {}),
+      ...(isStdoutFile ? { stdout: true as const } : {}),
+    });
+  } // operator with no file word: keep it out of every segment
   return tokens;
 }
 
@@ -268,6 +300,7 @@ function splitSegments(tokens: Token[]): {
   segments: string[][];
   pipesToNext: boolean[];
   stdinRedirected: boolean[];
+  stdoutRedirected: boolean[];
   hasBackground: boolean;
   writeTargets: string[];
   scopeEvents: ScopeEvent[];
@@ -276,12 +309,14 @@ function splitSegments(tokens: Token[]): {
   const segments: string[][] = [];
   const pipesToNext: boolean[] = [];
   const stdinRedirected: boolean[] = [];
+  const stdoutRedirected: boolean[] = [];
   const writeTargets: string[] = [];
   const scopeEvents: ScopeEvent[] = [];
   const segmentSubsts: number[][] = [];
   let current: string[] = [];
   let currentSubsts: number[] = [];
   let currentInput = false;
+  let currentOutput = false;
   let hasBackground = false;
   let prevOp = "";
   const SEPARATORS = new Set([";", "&&", "||", "|", "\n", "&", "(", ")"]);
@@ -292,6 +327,7 @@ function splitSegments(tokens: Token[]): {
         currentSubsts.push(...extractSubstIndices(tok.target));
       }
       if (tok.input) currentInput = true;
+      if (tok.stdout) currentOutput = true;
     } else if (isOp(tok) && SEPARATORS.has(tok.op)) {
       if (tok.op === "&") hasBackground = true;
       if (current.length) {
@@ -299,6 +335,7 @@ function splitSegments(tokens: Token[]): {
         segments.push(current);
         pipesToNext.push(tok.op === "|");
         stdinRedirected.push(currentInput);
+        stdoutRedirected.push(currentOutput);
         scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: tok.op });
         segmentSubsts.push(currentSubsts);
       }
@@ -308,6 +345,7 @@ function splitSegments(tokens: Token[]): {
       current = [];
       currentSubsts = [];
       currentInput = false;
+      currentOutput = false;
     } else if (!isOp(tok)) {
       current.push(tok);
       currentSubsts.push(...extractSubstIndices(tok));
@@ -318,10 +356,11 @@ function splitSegments(tokens: Token[]): {
     segments.push(current);
     pipesToNext.push(false);
     stdinRedirected.push(currentInput);
+    stdoutRedirected.push(currentOutput);
     scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: "" });
     segmentSubsts.push(currentSubsts);
   }
-  return { segments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts };
+  return { segments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts };
 }
 
 // ---------------------------------------------------------------------------
@@ -787,15 +826,18 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // `unbuffer`, `setpriv`). Each maps to its value-taking flags (a flag whose
 // argument is a separate following token, not `--flag=value`).
 const VALUE_FLAGS: Record<string, Set<string>> = {
-  env: new Set(["-u", "--unset", "-C", "--chdir"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-a", "--argv0", "-f", "--file"]),
   nice: new Set(["-n", "--adjustment"]),
   timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
-  xargs: new Set(["-I", "-L", "-n", "-P", "-s", "-a", "-d", "-E"]),
+  xargs: new Set([
+    "-I", "-L", "-n", "-P", "-s", "-a", "-d", "-E",
+    "--max-args", "--max-procs", "--max-chars", "--arg-file", "--delimiter",
+  ]),
   time: new Set(["-o", "--output", "-f", "--format"]),
   exec: new Set(["-a"]),
   sudo: new Set([
     "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
-    "-C", "--close-from", "-r", "--role", "-t", "--type", "-T", "--timeout",
+    "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-T", "--timeout",
   ]),
   doas: new Set(["-u", "-C"]),
   stdbuf: new Set(["-i", "--input", "-o", "--output", "-e", "--error"]),
@@ -824,21 +866,60 @@ export function basename(token: string): string {
   return parts[parts.length - 1];
 }
 
+function splitEnvString(raw: string): string[] | null {
+  const lexed = lex(raw);
+  if (!lexed) return null;
+  const words: string[] = [];
+  for (const tok of lexed) {
+    if (isOp(tok)) return null;
+    words.push(tok);
+  }
+  return words;
+}
+
 function stripOneWrapper(tokens: string[]): string[] | null {
   if (tokens.length === 0) return null;
   if (ASSIGNMENT.test(tokens[0])) return tokens.slice(1);
   const head = basename(tokens[0]);
-  if (head === "command") {
+  if (head === "builtin") {
     const rest = tokens.slice(1);
-    if (rest[0] === "-p") return rest.slice(1);
-    return rest;
+    return rest[0] === "--" ? rest.slice(1) : rest;
+  }
+  if (head === "command") {
+    let idx = 1;
+    while (idx < tokens.length && tokens[idx].startsWith("-") && tokens[idx] !== "--") {
+      // `command -v` / `command -V` inspect without running.
+      if (tokens[idx].slice(1).includes("v") || tokens[idx].slice(1).includes("V")) return null;
+      idx++;
+    }
+    if (tokens[idx] === "--") idx++;
+    return tokens.slice(idx);
   }
   if (WRAPPER_COMMANDS.has(head)) {
     const valueFlags = VALUE_FLAGS[head];
     let idx = 1;
     while (idx < tokens.length && tokens[idx].startsWith("-") && tokens[idx] !== "--") {
-      const flag = tokens[idx].split("=")[0];
-      const takesValue = valueFlags.has(flag) && !tokens[idx].includes("=");
+      const tok = tokens[idx];
+      if (head === "env") {
+        if (tok === "-S" || tok === "--split-string" || tok.startsWith("--split-string=") || (tok.startsWith("-S") && tok.length > 2)) {
+          let rawSplit: string;
+          if (tok.startsWith("--split-string=")) {
+            rawSplit = tok.slice("--split-string=".length);
+            idx++;
+          } else if (tok.startsWith("-S") && tok.length > 2) {
+            rawSplit = tok.slice(2);
+            idx++;
+          } else {
+            rawSplit = tokens[idx + 1] ?? "";
+            idx += 2;
+          }
+          const pieces = splitEnvString(rawSplit);
+          if (!pieces) return null;
+          return [...pieces, ...tokens.slice(idx)];
+        }
+      }
+      const flag = tok.split("=")[0];
+      const takesValue = valueFlags.has(flag) && !tok.includes("=");
       idx++;
       if (takesValue) idx++;
     }
@@ -870,41 +951,43 @@ export function stripWrappers(tokens: string[]): string[] {
 // ---------------------------------------------------------------------------
 
 const SHELL_BINARIES = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const SHELL_LONG_VALUE_OPTIONS = new Set(["--rcfile", "--init-file"]);
 
 function hasDashC(tokens: string[]): number {
   // Returns the index of the string argument following a -c-ish flag, or -1.
   let i = 0;
+  let commandFlag = false;
   while (i < tokens.length) {
     const t = tokens[i];
-    if (t === "--") break;
+    if (t === "--") {
+      i += 1;
+      break;
+    }
     const sign = t[0];
     // `+o`/`+O` are bash's option-DISABLE form (e.g. `set +o pipefail`),
     // syntactically identical to `-o`/`-O` for scanning purposes (CodeRabbit
     // finding, main-thread course correction, 2026-09-27).
     if (sign !== "-" && sign !== "+") break; // reached a positional argument
     if (sign === "-" && t.startsWith("--")) {
-      i += 1; // a long flag (never -c itself, which is always short)
+      i += SHELL_LONG_VALUE_OPTIONS.has(t) ? 2 : 1;
       continue;
     }
     const flags = t.slice(1);
     if (sign === "-" && flags.includes("c")) {
       // `+c` is not a real bash option; only `-c` runs a command string.
-      let idx = i + 1;
-      if (tokens[idx] === "--") idx++;
-      return idx < tokens.length ? idx : -1;
+      commandFlag = true;
     }
-    const lastFlag = flags[flags.length - 1];
-    if (lastFlag === "o" || lastFlag === "O") {
-      // `-o`/`+o` ("set -o pipefail") and the uppercase `-O`/`+O`
-      // (shopt-style), alone or as the last letter of a cluster (`-euo`),
-      // take a following value (the option name) that must not be mistaken
-      // for a positional argument, which would stop the scan too early.
-      i += 2;
-      continue;
+    let extra = 0;
+    for (const ch of flags) {
+      if (ch === "o" || ch === "O") extra += 1;
     }
-    i += 1;
+    i += 1 + extra;
+    if (commandFlag && extra === 0 && (tokens[i] === "--" || (tokens[i] !== undefined && tokens[i][0] !== "-" && tokens[i][0] !== "+"))) {
+      if (tokens[i] === "--") i += 1;
+      return i < tokens.length ? i : -1;
+    }
   }
-  return -1;
+  return commandFlag && i < tokens.length ? i : -1;
 }
 
 /** If `tokens` (already wrapper-stripped) is a shell invoked with a -c-ish
@@ -981,9 +1064,16 @@ function hasExternalWrapperBeforeCommand(rawSegment: string[]): boolean {
     }
     const head = basename(current[0]);
     if (WRAPPER_COMMANDS.has(head)) return true;
-    if (head === "command") {
+    if (head === "builtin") {
       const rest = current.slice(1);
-      current = rest[0] === "-p" ? rest.slice(1) : rest;
+      current = rest[0] === "--" ? rest.slice(1) : rest;
+      continue;
+    }
+    if (head === "command") {
+      let idx = 1;
+      while (idx < current.length && current[idx].startsWith("-") && current[idx] !== "--") idx++;
+      if (current[idx] === "--") idx++;
+      current = current.slice(idx);
       continue;
     }
     break;
@@ -1030,6 +1120,7 @@ function runsStdinAsScript(tokens: string[], rawSegment: string[]): boolean {
   if (tokens.length === 0) {
     return rawSegment.length > 0 && WRAPPER_COMMANDS.has(basename(rawSegment[0]));
   }
+  if (unwrapShellC(tokens) !== null) return false;
   const head = basename(tokens[0]);
   return SHELL_BINARIES.has(head) || head === "eval" || head === "source" || head === ".";
 }
@@ -1040,6 +1131,7 @@ export function parseCommand(
   depth = 0,
   ctx: ParseContext = { heredocs: [] },
   initialDir: DirState = { currentDir: undefined, relSubdir: undefined },
+  inheritedStdin: StdinInput[] = [],
 ): ParsedCommand | null {
   if (depth > MAX_DEPTH) return null;
   const withoutHeredocs = stripHeredocs(command, ctx);
@@ -1053,7 +1145,7 @@ export function parseCommand(
   if (role === "lane" && hasUnextractedSubstitution(extracted.text)) return null;
   const tokens = lex(extracted.text);
   if (!tokens) return null;
-  const { segments: rawSegments, pipesToNext, stdinRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts } = splitSegments(tokens);
+  const { segments: rawSegments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts } = splitSegments(tokens);
 
   const segments: string[][] = [];
   const stdinRedirectedSegments: string[][] = [];
@@ -1102,16 +1194,58 @@ export function parseCommand(
     stdinInputs.push(inputs);
   }
 
+  // Track which segments belong to each `(...)` subshell so a trailing redirection
+  // like `(python3 -) <<'PY'` attaches its stdin inputs to the subshell's commands.
+  const groupStack: number[][] = [];
+  const groupSegsByAfterSeg = new Map<number, number[]>();
+  let lastPoppedGroup: number[] | null = null;
+  for (const ev of scopeEvents) {
+    if (ev.kind === "push") {
+      groupStack.push([]);
+      lastPoppedGroup = null;
+    } else if (ev.kind === "pop") {
+      lastPoppedGroup = groupStack.pop() ?? null;
+    } else {
+      if (lastPoppedGroup !== null && cleaned[ev.index].length === 0 && stdinInputs[ev.index].length > 0) {
+        groupSegsByAfterSeg.set(ev.index, lastPoppedGroup);
+      }
+      lastPoppedGroup = null;
+      for (const frame of groupStack) frame.push(ev.index);
+    }
+  }
+  // Attach subshell-level heredocs/herestrings to inner segments that do not override stdin.
+  for (const [afterIdx, innerIndices] of groupSegsByAfterSeg) {
+    const inputs = stdinInputs[afterIdx];
+    for (const innerIdx of innerIndices) {
+      if (stdinInputs[innerIdx].length === 0 && !stdinRedirected[innerIdx]) {
+        stdinInputs[innerIdx] = [...inputs];
+      }
+    }
+  }
+
   // Track directory states with shell-scope isolation: `(...)`, pipelines and `bash -c`
   // inherit their parent's directories without leaking `cd` back out.
+  // Also preserve inherited/piped stdin across subshell boundaries (`cat <<'EOF' | (bash -c sh)`).
   interface ScopeFrame {
     dirs: DirState[];
     ok: DirState[];
     fail: DirState[];
     cdFail: DirState[];
+    stdin: StdinInput[];
+    outStdin: StdinInput[];
   }
-  const makeFrame = (dirs: DirState[]): ScopeFrame => ({ dirs, ok: [], fail: [], cdFail: [] });
-  const scopeStack: ScopeFrame[] = [makeFrame([initialDir])];
+  const makeFrame = (dirs: DirState[], stdin: StdinInput[]): ScopeFrame => ({
+    dirs,
+    ok: [],
+    fail: [],
+    cdFail: [],
+    stdin,
+    outStdin: [],
+  });
+  const scopeStack: ScopeFrame[] = [makeFrame([initialDir], inheritedStdin)];
+
+  // Track pipeline-carried stdin inputs so `cat <<'PY' | bash -c 'python3 -'` delivers PY to `python3 -`.
+  let pipelineStdin: StdinInput[] = [];
 
   for (const ev of scopeEvents) {
     if (ev.kind === "push") {
@@ -1122,11 +1256,19 @@ export function parseCommand(
         const failed = dedupeDirs([...parent.fail, ...parent.cdFail]);
         if (failed.length) seed = failed;
       }
-      scopeStack.push(makeFrame([...seed]));
+      const childStdin = ev.opBefore === "|" ? [...pipelineStdin] : [...parent.stdin];
+      pipelineStdin = [];
+      scopeStack.push(makeFrame([...seed], childStdin));
       continue;
     }
     if (ev.kind === "pop") {
-      if (scopeStack.length > 1) scopeStack.pop();
+      if (scopeStack.length > 1) {
+        const popped = scopeStack.pop()!;
+        pipelineStdin = popped.outStdin;
+        if (popped.outStdin.length > 0) {
+          scopeStack[scopeStack.length - 1].outStdin = popped.outStdin;
+        }
+      }
       continue;
     }
     const s = ev.index;
@@ -1134,9 +1276,11 @@ export function parseCommand(
     let entering: DirState[];
     if (ev.opBefore === "&&") {
       entering = frame.ok.length ? frame.ok : frame.dirs;
+      pipelineStdin = [];
     } else if (ev.opBefore === "||") {
       const failed = dedupeDirs([...frame.fail, ...frame.cdFail]);
       entering = failed.length ? failed : frame.dirs;
+      pipelineStdin = [];
     } else if (ev.opBefore === "|") {
       entering = frame.dirs;
     } else {
@@ -1144,6 +1288,7 @@ export function parseCommand(
       frame.ok = [];
       frame.fail = [];
       frame.cdFail = [];
+      pipelineStdin = [];
     }
 
     const segment = cleaned[s];
@@ -1190,20 +1335,44 @@ export function parseCommand(
       frame.cdFail = [];
     }
 
+    const ownStdin = stdinInputs[s].length > 0 || stdinRedirected[s];
+    const effectiveStdinForSegment = ownStdin
+      ? stdinInputs[s]
+      : ev.opBefore === "|"
+        ? pipelineStdin
+        : frame.stdin;
+
     const inner = unwrapShellC(stripped);
     if (inner !== null) {
       let childDir = entering[0] ?? initialDir;
       for (const chdir of wrapperChdirs(segment)) childDir = applyDirStep(childDir, chdir);
-      const nested = parseCommand(inner, role, depth + 1, ctx, childDir);
+      const nested = parseCommand(inner, role, depth + 1, ctx, childDir, effectiveStdinForSegment);
       if (!nested) return null;
       absorb(nested);
     }
     if (stripped.length > 1 && basename(stripped[0]) === "eval") {
       // `eval` joins its arguments with spaces and runs the result as a
       // script: evaluate it with the same rules.
-      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx, entering[0] ?? initialDir);
+      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx, entering[0] ?? initialDir, effectiveStdinForSegment);
       if (!nested) return null;
       absorb(nested);
+    }
+
+    if (!ownStdin && effectiveStdinForSegment.length > 0) {
+      if (readsScriptFromStdin(stripped, true)) {
+        for (const input of effectiveStdinForSegment) {
+          const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
+          interpreterScripts.push(script);
+        }
+      }
+      if (runsStdinAsScript(stripped, segment)) {
+        for (const input of effectiveStdinForSegment) {
+          const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
+          const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
+          if (!nested) return null;
+          absorb(nested);
+        }
+      }
     }
 
     for (const input of stdinInputs[s]) {
@@ -1229,7 +1398,7 @@ export function parseCommand(
         const receiver = stripWrappers(cleaned[r]);
         if (runsStdinAsScript(receiver, cleaned[r])) runAsScript = true;
         if (readsScriptFromStdin(receiver, true)) interpreterScripts.push(script);
-        if (!pipesToNext[r]) break;
+        if (!pipesToNext[r] || stdoutRedirected[r]) break;
       }
       if (runAsScript) {
         const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
@@ -1238,7 +1407,17 @@ export function parseCommand(
       }
     }
 
-    if (pipesToNext[s] && stripped.length > 1) {
+    if (!stdoutRedirected[s] && effectiveStdinForSegment.length > 0) {
+      frame.outStdin = [...effectiveStdinForSegment];
+    }
+
+    if (pipesToNext[s] && !stdoutRedirected[s]) {
+      pipelineStdin = [...effectiveStdinForSegment];
+    } else {
+      pipelineStdin = [];
+    }
+
+    if (pipesToNext[s] && !stdoutRedirected[s] && stripped.length > 1) {
       const producer = basename(stripped[0]);
       if (producer === "echo" || producer === "printf") {
         const nextReceiver = stripWrappers(cleaned[s + 1] ?? []);
@@ -1270,7 +1449,9 @@ export function parseCommand(
 // to skip past, not the subcommand itself).
 // ---------------------------------------------------------------------------
 
-const GIT_GLOBAL_VALUE_OPTIONS = new Set(["-c", "-C", "--git-dir", "--work-tree", "--namespace"]);
+const GIT_GLOBAL_VALUE_OPTIONS = new Set([
+  "-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
+]);
 
 export function gitArguments(tokens: string[]): string[] {
   // tokens[0] is expected to be "git" (basename-resolved by the caller).
@@ -1513,10 +1694,12 @@ const INTERPRETER_VALUE_FLAGS: Record<string, Set<string>> = {
  *  script argument at all (`python3 <<EOF`). A module run (`python3 -m
  *  json.tool`) or a script file reads stdin as data, not code. */
 function readsScriptFromStdin(tokens: string[], implicitStdin: boolean): boolean {
-  if (tokens.length === 0) return false;
-  const head = basename(tokens[0]);
+  if (inlineInterpreterCode(tokens).length > 0) return false;
+  const effective = unwrapUvRun(tokens);
+  if (effective.length === 0) return false;
+  const head = basename(effective[0]);
   let family: string;
-  let args = tokens.slice(1);
+  let args = effective.slice(1);
   if (PYTHON_INTERPRETER.test(head)) family = "python";
   else if (head === "node" || head === "nodejs") family = "node";
   else if (head === "ruby" || head === "perl") family = head;
@@ -1537,7 +1720,16 @@ function readsScriptFromStdin(tokens: string[], implicitStdin: boolean): boolean
     if (tok === "-") return true;
     if (tok === "--") return args[i + 1] === "-" || (args[i + 1] === undefined && implicitStdin);
     if (!tok.startsWith("-")) return false; // a script file
-    if (family === "python" && (tok === "-m" || (SHORT_FLAG_CLUSTER.test(tok) && tok.endsWith("m")))) return false;
+    if (family === "python" && !tok.startsWith("--")) {
+      const letters = tok.slice(1);
+      if (letters.startsWith("W") || letters.startsWith("X") || letters.startsWith("Q")) {
+        if (letters.length === 1) i++;
+        continue;
+      }
+      if (letters.includes("c") || letters.includes("m")) return false;
+      if (letters.length > 0 && ["W", "X", "Q"].includes(letters[letters.length - 1])) i++;
+      continue;
+    }
     if (valueFlags.has(tok)) i++;
   }
   return implicitStdin;
@@ -2143,6 +2335,10 @@ function gitCDirs(tokens: string[]): string[] {
       if (val) dirs.push(val);
       continue;
     }
+    if (opt.startsWith("-C") && opt.length > 2 && eq < 0) {
+      dirs.push(opt.slice(2));
+      continue;
+    }
     if (GIT_GLOBAL_VALUE_OPTIONS.has(bareOpt) && inlineVal === undefined) {
       rest = rest.slice(1);
     }
@@ -2292,20 +2488,29 @@ function codexStagedPath(
 
 const ASSIGNMENT_VALUE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 const CONFIG_PREFIX_WORDS = new Set([
-  "export", "env", "command", "exec", "sudo", "nohup", "setsid", "caffeinate",
-  "time", "timeout", "gtimeout", "declare", "typeset", "local",
+  "export", "env", "command", "builtin", "exec", "sudo", "nohup", "setsid", "caffeinate",
+  "time", "timeout", "gtimeout", "nice", "xargs", "declare", "typeset", "local",
   "if", "then", "do", "else", "elif", "!", "{",
 ]);
-const CONFIG_PREFIX_VALUE_OPTIONS = new Set([
-  "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U",
-  "--user", "--group", "--host", "--prompt", "--unset", "--chdir",
-  "-s", "-k", "--signal", "--kill-after",
-]);
+const CONFIG_WRAPPER_VALUE_OPTIONS: Record<string, Set<string>> = {
+  env: new Set(["-u", "-C", "--unset", "--chdir", "--argv0", "--file"]),
+  sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "--user", "--group", "--host", "--prompt", "--chdir"]),
+  timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+  gtimeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+  nice: new Set(["-n", "--adjustment"]),
+  xargs: new Set([
+    "-n", "-I", "-L", "-P", "-s", "-a", "-d", "-E",
+    "--max-args", "--max-procs", "--max-chars", "--arg-file", "--delimiter",
+  ]),
+  caffeinate: new Set(["-t", "-w"]),
+  time: new Set(["-o", "-f", "--output", "--format"]),
+};
 const DURATION_WORD = /^\d+(?:\.\d+)?[smhd]?$/;
 const NATIVE_CLAUDE_HOME = /^(?:~[^/]*|\$HOME|\$\{HOME\}|\/(?:Users|home)\/[^/]+)\/\.claude$/;
 
 /** Value when a segment assigns `CLAUDE_CONFIG_DIR` to the native Claude home. */
 function nativeConfigDirValue(rawSegment: string[]): string | undefined {
+  let wrapper: string | undefined;
   for (let i = 0; i < rawSegment.length; i++) {
     const word = rawSegment[i];
     const m = ASSIGNMENT_VALUE.exec(word);
@@ -2315,11 +2520,23 @@ function nativeConfigDirValue(rawSegment: string[]): string | undefined {
       }
       continue;
     }
-    if (CONFIG_PREFIX_VALUE_OPTIONS.has(word)) {
+    if (word === "--") {
+      wrapper = undefined;
+      continue;
+    }
+    if (wrapper !== undefined && CONFIG_WRAPPER_VALUE_OPTIONS[wrapper]?.has(word)) {
       i++;
       continue;
     }
-    if (CONFIG_PREFIX_WORDS.has(basename(word)) || word.startsWith("-") || DURATION_WORD.test(word)) {
+    if (word.startsWith("-")) {
+      continue;
+    }
+    const base = basename(word);
+    if (CONFIG_PREFIX_WORDS.has(base)) {
+      wrapper = base;
+      continue;
+    }
+    if (DURATION_WORD.test(word)) {
       continue;
     }
     break;
@@ -2367,6 +2584,10 @@ function inlineInterpreterCode(stripped: string[]): string[] {
       if (tok === "--") break;
       if (tok === "-e" || tok === "--eval" || tok === "-p" || tok === "--print") {
         if (args[i + 1] !== undefined) code.push(args[++i]);
+        continue;
+      }
+      if (!tok.startsWith("--") && tok.length > 2 && (tok.startsWith("-e") || tok.startsWith("-p"))) {
+        code.push(tok.slice(2));
         continue;
       }
       if (tok.startsWith("--eval=")) {
