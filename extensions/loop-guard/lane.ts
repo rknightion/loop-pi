@@ -19,6 +19,7 @@ import { bashProtectedPath, isLoopControlToolPath, protoActive, repoRootOf, runD
 import { laneIdFromBrief, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush } from "./push-log.ts";
 import { capLaneAssistantMessage } from "../loop-state/return-cap.ts";
 import { readSpeed, withTier } from "../speed/tier.ts";
+import { guardBlock } from "./guard-tag.ts";
 
 export { isLoopControlToolPath };
 
@@ -55,7 +56,7 @@ export default function (pi: ExtensionAPI) {
       protectedPath: p2 ? bashProtectedPath("lane", ctx.cwd, runDir) : undefined,
     });
     if (decision.block) {
-      return { block: true, reason: decision.reason };
+      return guardBlock("loop-lane", decision.reason);
     }
 
     const agentDir = getAgentDir();
@@ -64,15 +65,15 @@ export default function (pi: ExtensionAPI) {
     for (const declared of declaredCommands) {
       // Explicit remote moves are never allowed as gates: their wrapper has no audit plan.
       const unlogged = unloggedPushRefusal(declared, "watch_process");
-      if (unlogged) return { block: true, reason: "loop-guard: declared gates may not run git push or gh pr merge; run remote moves as separate audited bash commands." };
+      if (unlogged) return guardBlock("loop-lane", "loop-guard: declared gates may not run git push or gh pr merge; run remote moves as separate audited bash commands.");
     }
     for (const effective of [command, ...declaredCommands]) {
       const hooks = await runHookScripts(scripts, "bash", { command: effective }, ctx.cwd);
       if (hooks.denied) {
-        return { block: true, reason: hooks.reason };
+        return guardBlock("loop-lane", hooks.reason);
       }
       if (hooks.adapterFailures.length > 0) {
-        return { block: true, reason: `loop-guard: hook adapter failure blocks lanes: ${hooks.adapterFailures.join("; ")}` };
+        return guardBlock("loop-lane", `loop-guard: hook adapter failure blocks lanes: ${hooks.adapterFailures.join("; ")}`);
       }
     }
     input.command = bindGateExecution(command, gates);
@@ -119,7 +120,7 @@ export default function (pi: ExtensionAPI) {
       if (proto() && runDir !== undefined) {
         // A push the log cannot see would land UNGRANTED at closeout: refuse it instead.
         const unlogged = unloggedPushRefusal(event.input.command, "bash");
-        if (unlogged) return { block: true, reason: unlogged };
+        if (unlogged) return guardBlock("loop-lane", unlogged);
         const pushes = await planPushes(event.input.command, ctx.cwd);
         if (pushes.length) pendingPushes.set(event.toolCallId, pushes);
       }
@@ -133,7 +134,7 @@ export default function (pi: ExtensionAPI) {
       if (verdict?.block) return verdict;
       if (proto() && runDir !== undefined) {
         const unlogged = unloggedPushRefusal(command, "watch_process");
-        if (unlogged) return { block: true, reason: unlogged };
+        if (unlogged) return guardBlock("loop-lane", unlogged);
       }
       return verdict;
     }
@@ -143,44 +144,44 @@ export default function (pi: ExtensionAPI) {
       // bindings now that the feature is enabled globally.
       // pi-subagents 0.77.0 also accepts the field inside `options`.
       if (hasSubagentField(event.input, "extensionBindings")) {
-        return { block: true, reason: "loop-guard: lanes may not supply extensionBindings; only the root binds lane identity." };
+        return guardBlock("loop-lane", "loop-guard: lanes may not supply extensionBindings; only the root binds lane identity.");
       }
       const override = subagentOverrideBlock(event.input);
-      if (override) return override;
+      if (override) return guardBlock("loop-lane", override.reason);
       const policy = evaluateSubagentPolicyFields(event.input);
-      if (policy.block) return { block: true, reason: policy.reason };
+      if (policy.block) return guardBlock("loop-lane", policy.reason);
       const action = subagentFields(event.input).action;
       if (action === undefined || (typeof action === "string" && action.trim() === "resume")) {
-        return { block: true, reason: "loop-guard: only the root may launch or resume lanes." };
+        return guardBlock("loop-lane", "loop-guard: only the root may launch or resume lanes.");
       }
       disableSteeringRecovery(event.input);
       return;
     }
 
     if (event.toolName === SUBAGENT_LAUNCH_TOOL) {
-      return { block: true, reason: evaluateSubagentLaunchTool().reason };
+      return guardBlock("loop-lane", evaluateSubagentLaunchTool().reason);
     }
 
     if (event.toolName === "edit" || event.toolName === "write") {
       const path = (event.input as Record<string, unknown>).path;
       if (proto()) {
         const refusal = toolWriteRefusal(path, ctx.cwd, "lane", runDir);
-        if (refusal) return { block: true, reason: refusal };
+        if (refusal) return guardBlock("loop-lane", refusal);
       }
       if (isLoopControlToolPath(path, ctx.cwd)) {
-        return {
-          block: true,
-          reason: `loop-guard: lanes may not ${event.toolName} '${String(path)}': codex/state-*, codex/charter-*, codex/launch-* and codex/closeout-* belong to the root.`,
-        };
+        return guardBlock(
+          "loop-lane",
+          `loop-guard: lanes may not ${event.toolName} '${String(path)}': codex/state-*, codex/charter-*, codex/launch-* and codex/closeout-* belong to the root.`,
+        );
       }
       const agentDir = getAgentDir();
       const scripts = hookScriptsToRun(agentDir, ["backlog-guard.py"]);
       const hooks = await runHookScripts(scripts, event.toolName, event.input as Record<string, unknown>, ctx.cwd);
       if (hooks.denied) {
-        return { block: true, reason: hooks.reason };
+        return guardBlock("loop-lane", hooks.reason);
       }
       if (hooks.adapterFailures.length > 0) {
-        return { block: true, reason: `loop-guard: hook adapter failure blocks lanes: ${hooks.adapterFailures.join("; ")}` };
+        return guardBlock("loop-lane", `loop-guard: hook adapter failure blocks lanes: ${hooks.adapterFailures.join("; ")}`);
       }
       return;
     }

@@ -29,6 +29,7 @@ import { posix } from "node:path";
 import type { GateDeclarations } from "./gates.ts";
 import { parseBrief } from "../loop-state/core.ts";
 import { subagentCallView, subagentFields } from "./subagent-view.ts";
+import { guardBlock, stripGuardPrefix } from "./guard-tag.ts";
 
 export type Role = "root" | "lane";
 
@@ -48,7 +49,7 @@ function allow(): Decision {
 }
 
 function block(reason: string): Decision {
-  return { block: true, reason };
+  return guardBlock("loop-rule", reason);
 }
 
 // ---------------------------------------------------------------------------
@@ -2155,7 +2156,7 @@ const DETACH_WORDS = new Set(["nohup", "setsid", "disown"]);
 const MAX_FALLBACK_DEPTH = 4;
 
 function fallbackReason(what: string): string {
-  return `loop-guard (fallback scan): ${what}`;
+  return `loop-guard (fallback scan): ${stripGuardPrefix(what)}`;
 }
 
 function looseSegments(clean: string): string[][] {

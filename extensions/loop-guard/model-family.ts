@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { guardBlock } from "./guard-tag.ts";
 
 // Registered only by extensions/test-support (never installed), so tests can run the guard offline.
 const TEST_PROVIDER = "faux";
@@ -146,21 +147,19 @@ export function subagentOverrideBlock(
 ): { block: true; reason: string } | undefined {
   const models = subagentModelOverrides(input);
   if (models.length > 0) {
-    return {
-      block: true,
-      reason:
-        `loop-guard: pass no model override to subagent; agent files pin the ${config.name} family route ` +
+    return guardBlock(
+      "loop-rule",
+      `loop-guard: pass no model override to subagent; agent files pin the ${config.name} family route ` +
         `(${config.members.length ? config.members.join(", ") : config.pattern.source}). Refused: ${models.join(", ")}`,
-    };
+    );
   }
   const deadlines = deadlineOverrides(input);
   if (deadlines.length > 0) {
-    return {
-      block: true,
-      reason:
-        "loop-guard: pass no run deadline override to subagent (timeoutMs/maxRuntimeMs); each agent file pins " +
+    return guardBlock(
+      "loop-rule",
+      "loop-guard: pass no run deadline override to subagent (timeoutMs/maxRuntimeMs); each agent file pins " +
         `its run deadline and the checkpoint steer comes 10 minutes before it. Refused: ${deadlines.join(", ")}`,
-    };
+    );
   }
   return undefined;
 }
