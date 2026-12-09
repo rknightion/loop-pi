@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { adoptNopushLauncher } from "../test-support/lane-agents.ts";
+import { hermeticFixtureEnv } from "../test-support/hermetic-env.ts";
 import {
   FAUX_EXTENSION,
   PI_SUBAGENTS_PACKAGE_DIR,
@@ -44,7 +45,7 @@ function scaffold() {
   return { repo, agentDir, report, log, stub };
 }
 
-const append = (log: string, ...args: string[]) => execFileSync(BIN, ["append", log, ...args], { stdio: "pipe" });
+const append = (log: string, ...args: string[]) => execFileSync(BIN, ["append", log, ...args], { env: hermeticFixtureEnv(), stdio: "pipe" });
 
 test("a forced compaction is followed by a fresh loop-state-digest message", async () => {
   const s = scaffold();
@@ -397,8 +398,6 @@ test("S6: a 3.37 MB block-first lane return reaches the root as a short preview 
     { match: "CHILD_HUGE_MARKER", once: true, text: huge },
     { match: ".*", text: "ok" },
   ]);
-  const previous = process.env.LOOP_PI_RUN_DIR;
-  process.env.LOOP_PI_RUN_DIR = runDir;
   const session = startPiRpc({
     // loop-guard's root registers its lane entry in every child; the lane caps its own return,
     // since an idle root's notify reaches no extension message_end (pi-subagents 0.77.0).
@@ -409,9 +408,8 @@ test("S6: a 3.37 MB block-first lane return reaches the root as a short preview 
     cwd: s.repo,
     sessionArgs: [],
     extraArgs: ["--exclude-tools", "subagents_enable"],
+    env: { LOOP_PI_RUN_DIR: runDir },
   });
-  if (previous === undefined) delete process.env.LOOP_PI_RUN_DIR;
-  else process.env.LOOP_PI_RUN_DIR = previous;
   try {
     session.send({ id: "p1", type: "prompt", message: "SPAWN_LANE please" });
     const notify = await session.waitFor(

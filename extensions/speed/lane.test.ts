@@ -5,9 +5,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import lane from "../loop-guard/lane.ts";
 import { GUARD_NAMESPACE } from "../loop-guard/push-grant.ts";
 import { writeSpeed } from "./tier.ts";
+
+scrubCallerProcessEnv();
 
 const runDir = mkdtempSync(join(tmpdir(), "speed-lane-"));
 after(() => rmSync(runDir, { recursive: true, force: true }));

@@ -11,6 +11,7 @@ import { mkdtempSync, writeFileSync, readFileSync, readdirSync, realpathSync, rm
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hermeticPiEnv } from "../test-support/hermetic-env.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PI_ROOT = join(HERE, "..", "..");
@@ -78,14 +79,13 @@ function startRpc(cwd: string, faux_script: string, home: string, runDir: string
     ],
     {
       cwd,
-      env: {
-        ...process.env,
+      env: hermeticPiEnv({
         PI_CODING_AGENT_DIR: home,
         LOOP_PI_RUN_DIR: runDir,
         PI_OFFLINE: "1",
         PI_SKIP_VERSION_CHECK: "1",
         LOOP_PI_FAUX_SCRIPT: faux_script,
-      },
+      }),
       stdio: ["pipe", "pipe", "pipe"],
     },
   );

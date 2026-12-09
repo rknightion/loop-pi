@@ -5,7 +5,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import loopStatus from "./index.ts";
+
+scrubCallerProcessEnv();
 
 test("after a reload the panel lists its lanes from the run index, and a completed one is not re-added", async () => {
   const temp = mkdtempSync(join(tmpdir(), "loop-status-reload-"));

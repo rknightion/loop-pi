@@ -7,7 +7,10 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+
+scrubCallerProcessEnv();
 import { runHookScript, runHookScripts } from "./hooks.ts";
 import laneExtension from "./lane.ts";
 import { subagentOverrideBlock } from "./model-family.ts";

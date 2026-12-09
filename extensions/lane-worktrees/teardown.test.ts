@@ -9,7 +9,10 @@ import { tmpdir } from "node:os";
 import { appendFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { hermeticFixtureEnv, scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import laneWorktrees from "./index.ts";
+
+scrubCallerProcessEnv();
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -18,7 +21,7 @@ const fresh = (prefix: string) => {
   dirs.push(d);
   return d;
 };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: hermeticFixtureEnv(), encoding: "utf8" }).trim();
 const identity = (repo: string) => {
   git(repo, "config", "user.email", "t@example.com");
   git(repo, "config", "user.name", "t");

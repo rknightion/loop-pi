@@ -8,10 +8,19 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
+
+try:
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+
+scrub_caller_process_env()
 
 HERE = Path(__file__).resolve().parent
 loader = importlib.machinery.SourceFileLoader("loop_pi_install", str(HERE / "loop-pi-install"))
@@ -1412,8 +1421,7 @@ class NodeReceiptTests(unittest.TestCase):
         import sys
 
         with tempfile.TemporaryDirectory(prefix="loop-pi-node-test-") as tmp:
-            env = {**os.environ, "HOME": tmp}
-            env.pop("LOOP_PI_NODE", None)
+            env = hermetic_env(HOME=tmp)
             driver = r"""
 import importlib.machinery, importlib.util, json, os, sys
 from pathlib import Path
@@ -1580,8 +1588,7 @@ m.render_policy(prefix, "the loop-pi home templates")
         import sys
 
         with tempfile.TemporaryDirectory(prefix="loop-pi-node-test-") as tmp:
-            env = {**os.environ, "HOME": tmp}
-            env.pop("LOOP_PI_NODE", None)
+            env = hermetic_env(HOME=tmp)
             driver = r"""
 import importlib.machinery, importlib.util, json, os, shutil, sys
 from pathlib import Path
@@ -2562,7 +2569,7 @@ class LauncherTests(unittest.TestCase):
             )
         )
         launcher.chmod(0o755)
-        env = {**os.environ, "LOOP_PI_RUN_DIR": "/inherited", "LOOP_PI_REPO": "/inherited"}
+        env = hermetic_env(LOOP_PI_RUN_DIR="/inherited", LOOP_PI_REPO="/inherited")
         proc = subprocess.run(
             [str(launcher), *args],
             cwd=cwd or self.tmp,
@@ -2685,7 +2692,7 @@ class LauncherTests(unittest.TestCase):
         }
         base = {
             key: value
-            for key, value in os.environ.items()
+            for key, value in hermetic_env().items()
             if not key.startswith(("OTEL_", "AGENTO11Y_", "SIGIL_"))
         }
         proc = subprocess.run(

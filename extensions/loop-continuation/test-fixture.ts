@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hermeticFixtureEnv, scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 
 const LOOP_STATE_BIN = fileURLToPath(new URL("../../bin/loop-state", import.meta.url));
 const made: string[] = [];
@@ -82,7 +83,7 @@ export interface LoopFixture {
 }
 
 export function git(repo: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  return execFileSync("git", args, { cwd: repo, env: hermeticFixtureEnv(), encoding: "utf8" }).trim();
 }
 
 export function initRepo(repo: string): void {
@@ -132,6 +133,7 @@ export interface FakePi {
 
 /** Load index.ts against a fake ExtensionAPI with `PI_CODING_AGENT_DIR` and `LOOP_PI_RUN_DIR` set. */
 export async function fakePi(opts: { agentDir: string; cwd: string; runDir?: string | null; sessionId?: string; deps?: unknown }): Promise<FakePi> {
+  scrubCallerProcessEnv();
   const previous = { home: process.env.PI_CODING_AGENT_DIR, run: process.env.LOOP_PI_RUN_DIR };
   process.env.PI_CODING_AGENT_DIR = opts.agentDir;
   if (opts.runDir) process.env.LOOP_PI_RUN_DIR = opts.runDir;

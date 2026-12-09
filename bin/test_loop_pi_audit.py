@@ -16,6 +16,14 @@ import tempfile
 import unittest
 from typing import cast
 
+try:
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+
+scrub_caller_process_env()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "loop-pi-audit")
 # Git is required by the fixtures. Keep the existing failure paths if it is absent.
@@ -47,9 +55,7 @@ def init_repo_with_remote(tmp, name):
 
 
 def run_audit(*args, env_overrides=None):
-    env = {k: v for k, v in os.environ.items() if k != "LOOP_PI_RUN_DIR"}
-    if env_overrides:
-        env.update(env_overrides)
+    env = hermetic_env(**(env_overrides or {}))
     return subprocess.run(
         [sys.executable, SCRIPT, *args],
         capture_output=True,
@@ -762,7 +768,7 @@ class RunDirTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "audit-before.json")))
 
     def test_closeout_without_a_run_dir_is_an_error(self):
-        env = {k: v for k, v in os.environ.items() if k != "LOOP_PI_RUN_DIR"}
+        env = hermetic_env()
         result = subprocess.run(
             [sys.executable, SCRIPT, "closeout"],
             capture_output=True,
@@ -814,7 +820,7 @@ class ProtocolRepoHelpers:
             capture_output=True,
             text=True,
             timeout=60,
-            env={**os.environ, **(env or {})},
+            env=hermetic_env(**(env or {})),
         )
         return self.head(repo)
 

@@ -9,7 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import loopState from "./index.ts";
+
+scrubCallerProcessEnv();
 import { parseLaneReturn } from "./core.ts";
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");

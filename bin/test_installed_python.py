@@ -4,10 +4,19 @@ import importlib.machinery
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
+
+try:
+    from bin.conftest import scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from bin.conftest import scrub_caller_process_env
+
+scrub_caller_process_env()
 
 BIN = Path(__file__).resolve().parent
 

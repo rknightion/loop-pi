@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import loopState from "./index.ts";
+
+scrubCallerProcessEnv();
 
 type Handler = (event: any, ctx: any) => any;
 const BIN = fileURLToPath(new URL("../../bin/loop-state", import.meta.url));

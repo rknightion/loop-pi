@@ -8,13 +8,14 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loopFixture, cleanupFixtures } from "../loop-continuation/test-fixture.ts";
 import { cleanupAll, FAUX_EXTENSION, freshDir, PI_SUBAGENTS_PACKAGE_DIR, ROOT_EXTENSION, startPiRpc, waitForCondition, writeFauxScript } from "../loop-guard/rpc-test-helpers.ts";
+import { hermeticFixtureEnv } from "../test-support/hermetic-env.ts";
 
 const STATE = fileURLToPath(new URL("./index.ts", import.meta.url));
 const CONTINUATION = fileURLToPath(new URL("../loop-continuation/index.ts", import.meta.url));
 const BIN = fileURLToPath(new URL("../../bin/loop-state", import.meta.url));
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 after(() => { cleanupAll(); cleanupFixtures(); });
-const append = (log: string, ...args: string[]) => execFileSync(BIN, ["append", log, ...args], { timeout: 10_000, stdio: "pipe" });
+const append = (log: string, ...args: string[]) => execFileSync(BIN, ["append", log, ...args], { env: hermeticFixtureEnv(), timeout: 10_000, stdio: "pipe" });
 
 for (const outcome of ["success", "failure", "abort"] as const) {
   test(`80% native same-session state compaction: ${outcome}`, { timeout: 60_000 }, async () => {

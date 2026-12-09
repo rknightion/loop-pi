@@ -55,17 +55,14 @@ async function runRoot(rules: FauxRule[], ceiling: Record<string, number>, settl
   writeFileSync(join(home, "settings.json"), JSON.stringify({ loopPi: { requestCeiling: ceiling } }));
   // A launch loop-continuation arms (S3): a git repository holding the goal, and a run dir.
   const loop = loopFixture({ agentDir: home });
-  const previous = process.env.LOOP_PI_RUN_DIR;
-  process.env.LOOP_PI_RUN_DIR = loop.runDir;
   const session = startPiRpc({
     extensions: [FAUX_EXTENSION, CEILING_EXTENSION, CONTINUATION_EXTENSION],
     fauxScriptPath: writeFauxScript(rules),
     agentDir: home,
     subagentTempRoot: freshDir("request-ceiling-tmp-"),
     cwd: loop.repo,
+    env: { LOOP_PI_RUN_DIR: loop.runDir },
   });
-  if (previous === undefined) delete process.env.LOOP_PI_RUN_DIR;
-  else process.env.LOOP_PI_RUN_DIR = previous;
   session.send({ id: "launch", type: "prompt", message: loop.launch });
   let seen = 0;
   await session.waitFor((e) => e.type === "agent_settled" && ++seen >= settledCount, 30_000);

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanupOldArtifacts } from "../node_modules/pi-subagents/src/shared/artifacts.js";
+import { hermeticPiEnv } from "./test-support/hermetic-env.ts";
 
 const PACKAGE = new URL("../node_modules/pi-subagents/", import.meta.url);
 const template = readFileSync(new URL("../home/extensions/subagent/config.json", import.meta.url), "utf8");
@@ -25,7 +26,7 @@ function configuredCleanupDays(): number | undefined {
   const loaded = execFileSync(process.execPath, ["--input-type=module", "-e",
     `import { loadConfig } from ${JSON.stringify(new URL("src/extension/config.js", PACKAGE).href)};` +
     " process.stdout.write(JSON.stringify(loadConfig()))"],
-  { env: { ...process.env, PI_CODING_AGENT_DIR: agentDir }, encoding: "utf8", timeout: 15_000 });
+  { env: hermeticPiEnv({ PI_CODING_AGENT_DIR: agentDir }), encoding: "utf8", timeout: 15_000 });
   return JSON.parse(loaded).artifactConfig?.cleanupDays;
 }
 

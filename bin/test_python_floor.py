@@ -12,6 +12,14 @@ import sys
 import tempfile
 import unittest
 
+try:
+    from bin.conftest import scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from bin.conftest import scrub_caller_process_env
+
+scrub_caller_process_env()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ENTRY_POINTS = (

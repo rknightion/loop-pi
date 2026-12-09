@@ -18,7 +18,8 @@
     "@grafana/agento11y-pi"
   ],
   "ignoreBinaries": [
-    "scutil"
+    "scutil",
+    "uv"
   ],
   "ignoreExportsUsedInFile": true,
   "ignoreIssues": {

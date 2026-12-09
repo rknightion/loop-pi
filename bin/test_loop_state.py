@@ -9,6 +9,14 @@ import tempfile
 import unittest
 from typing import ClassVar, cast
 
+try:
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+except ModuleNotFoundError:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from bin.conftest import hermetic_env, scrub_caller_process_env
+
+scrub_caller_process_env()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "loop-state")
 
@@ -57,8 +65,7 @@ def load_cli():
 
 
 def run(*args, stdin=None, env=None):
-    base = {k: v for k, v in os.environ.items() if k != "LOOP_PI_RUN_DIR"}
-    base.update(env or {})
+    base = hermetic_env(**(env or {}))
     return subprocess.run(
         [sys.executable, SCRIPT, *args],
         input=stdin,
@@ -611,7 +618,7 @@ class ActivityTests(Base):
         self.assertEqual(run("check", self.log).returncode, 0)
 
     def test_concurrent_activity_is_deduplicated_under_the_append_lock(self):
-        env = {k: v for k, v in os.environ.items() if k != "LOOP_PI_RUN_DIR"}
+        env = hermetic_env()
         for event in [
             ["heartbeat", "at=2026-10-03T00:00:00.000Z"],
             ["watch", "op=start", "what=watch concurrent: proof", "deadline=2026-10-04T00:00:00Z"],
