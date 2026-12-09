@@ -14,6 +14,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { python315 } from "../python-start/core.ts";
+import { prefixGuardReason } from "./guard-tag.ts";
 
 /** The guard scripts loop-guard knows how to run, in the order it runs them. */
 export const KNOWN_HOOK_SCRIPTS = ["backlog-guard.py", "staging-guard.py"] as const;
@@ -130,7 +131,11 @@ export function runHookScript(options: RunHookOptions): Promise<HookScriptResult
           const parsed = JSON.parse(trimmed);
           const decision = parsed?.hookSpecificOutput?.permissionDecision;
           if (decision === "deny") {
-            finish({ denied: true, reason: parsed?.hookSpecificOutput?.permissionDecisionReason });
+            const rawReason = parsed?.hookSpecificOutput?.permissionDecisionReason;
+            finish({
+              denied: true,
+              reason: prefixGuardReason("loop-hook", typeof rawReason === "string" ? rawReason : undefined),
+            });
             return;
           }
         }
@@ -174,7 +179,7 @@ export async function runHookScripts(
     const result = await runHookScript({ script, toolName, toolInput, cwd });
     if (result.adapterFailure) adapterFailures.push(`${script}: ${result.adapterFailure}`);
     if (result.denied) {
-      return { denied: true, reason: result.reason, adapterFailures };
+      return { denied: true, reason: prefixGuardReason("loop-hook", result.reason), adapterFailures };
     }
   }
   return { denied: false, adapterFailures };

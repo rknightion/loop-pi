@@ -23,6 +23,7 @@ import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { isSubagentWakeRun } from "../loop-continuation/state.ts";
 import { bashProtectedPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { capturePushExecutions, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush, type PushExecutionEvidence } from "./push-log.ts";
+import { guardBlock } from "./guard-tag.ts";
 
 const ASYNC_COMPLETE_EVENT = "subagent:async-complete";
 
@@ -231,7 +232,7 @@ export default function (pi: ExtensionAPI) {
     if (decision.warning) {
       ctx.ui.notify(decision.warning, "warning");
     } else if (decision.block) {
-      return { block: true, reason: decision.reason };
+      return guardBlock("loop-root", decision.reason);
     }
 
     const agentDir = getAgentDir();
@@ -239,12 +240,12 @@ export default function (pi: ExtensionAPI) {
     const declaredCommands = wrappedGateCommands(command, gates);
     for (const declared of declaredCommands) {
       const unlogged = unloggedPushRefusal(declared, "watch_process");
-      if (unlogged) return { block: true, reason: "loop-guard: declared gates may not run git push or gh pr merge; run remote moves as separate audited bash commands." };
+      if (unlogged) return guardBlock("loop-root", "loop-guard: declared gates may not run git push or gh pr merge; run remote moves as separate audited bash commands.");
     }
     for (const effective of [command, ...declaredCommands]) {
       const hooks = await runHookScripts(scripts, "bash", { command: effective }, ctx.cwd);
       if (hooks.denied) {
-        return { block: true, reason: hooks.reason };
+        return guardBlock("loop-root", hooks.reason);
       }
       for (const failure of hooks.adapterFailures) {
         ctx.ui.notify(`loop-guard: hook adapter failure ignored for root: ${failure}`, "warning");
@@ -258,12 +259,11 @@ export default function (pi: ExtensionAPI) {
     if (isToolCallEventType("bash", event)) {
       const timeout = (event.input as { timeout?: unknown }).timeout;
       if (proto() && typeof timeout === "number" && timeout > ROOT_BASH_TIMEOUT_MAX_S) {
-        return {
-          block: true,
-          reason:
-            `loop-guard: a root \`bash\` timeout of ${timeout} s is over ${ROOT_BASH_TIMEOUT_MAX_S} s; the watchdog reads a turn that ` +
+        return guardBlock(
+          "loop-root",
+          `loop-guard: a root \`bash\` timeout of ${timeout} s is over ${ROOT_BASH_TIMEOUT_MAX_S} s; the watchdog reads a turn that ` +
             "long as stalled. Run the work under `watch_start` and end the turn; its exit wakes the root.",
-        };
+        );
       }
       const verdict = await evaluateShellLikeToolCall(event.input.command, ctx, event.input as unknown as Record<string, unknown>);
       if (verdict?.block) return verdict;
@@ -281,13 +281,13 @@ export default function (pi: ExtensionAPI) {
     if (event.toolName === "edit" || event.toolName === "write") {
       if (proto()) {
         const refusal = toolWriteRefusal((event.input as Record<string, unknown>).path, ctx.cwd, "root", runDir);
-        if (refusal) return { block: true, reason: refusal };
+        if (refusal) return guardBlock("loop-root", refusal);
       }
       const agentDir = getAgentDir();
       const scripts = hookScriptsToRun(agentDir, ["backlog-guard.py"]);
       const hooks = await runHookScripts(scripts, event.toolName, event.input as Record<string, unknown>, ctx.cwd);
       if (hooks.denied) {
-        return { block: true, reason: hooks.reason };
+        return guardBlock("loop-root", hooks.reason);
       }
       for (const failure of hooks.adapterFailures) {
         ctx.ui.notify(`loop-guard: hook adapter failure ignored for root: ${failure}`, "warning");
@@ -297,43 +297,41 @@ export default function (pi: ExtensionAPI) {
 
     if (event.toolName === "subagent") {
       if (childRegistrationFailed) {
-        return {
-          block: true,
-          reason:
-            "loop-guard: registerRequiredChildExtensions failed earlier this session, so a child cannot be " +
+        return guardBlock(
+          "loop-root",
+          "loop-guard: registerRequiredChildExtensions failed earlier this session, so a child cannot be " +
             "guaranteed to load the required child extension; every subagent call is blocked (fail closed).",
-        };
+        );
       }
       const wrongModel = subagentOverrideBlock(event.input);
       if (wrongModel) {
-        return wrongModel;
+        return guardBlock("loop-root", wrongModel.reason);
       }
       const input = event.input as Record<string, unknown>;
       if (input.action === "status" && proto()) {
         const target = typeof input.id === "string" ? input.id : typeof input.runId === "string" ? input.runId : "*";
         if (statusSinceWake.has(target)) {
-          return {
-            block: true,
-            reason:
-              `loop-guard: \`subagent\` status for '${target}' was already read and nothing has woken the root since. ` +
+          return guardBlock(
+            "loop-root",
+            `loop-guard: \`subagent\` status for '${target}' was already read and nothing has woken the root since. ` +
               "Never poll between wakes: end the turn; a lane return, a loop-watch or a loop-wake wakes the root.",
-          };
+          );
         }
         statusSinceWake.add(target);
       }
       const decision = evaluateSubagentCall(input);
       if (decision.block) {
-        return { block: true, reason: decision.reason };
+        return guardBlock("loop-root", decision.reason);
       }
       if (proto()) {
         const header = evaluateBriefHeader(input);
-        if (header.block) return { block: true, reason: header.reason };
+        if (header.block) return guardBlock("loop-root", header.reason);
       }
       const agent = typeof input.agent === "string" ? input.agent : undefined;
       const singleLaunch = input.action === undefined && agent !== undefined && typeof input.task === "string";
       if (!singleLaunch && input.action === undefined && isSubagentLaunch(input)) {
         // Only the top-level single shape is pinned below; any other launch shape would start a lane unpinned.
-        return { block: true, reason: "loop-guard: a root launch must be one top-level {agent, task} call, so it can be pinned to its lane launcher." };
+        return guardBlock("loop-root", "loop-guard: a root launch must be one top-level {agent, task} call, so it can be pinned to its lane launcher.");
       }
       if (singleLaunch && agent !== undefined) {
         // A model-supplied binding inside pi-subagents 0.77.0 `options` would conflict with the bound one.
@@ -341,7 +339,7 @@ export default function (pi: ExtensionAPI) {
         // A missing or unreadable receipt is no reason to re-pin.
         if (lanePins === undefined || (label !== undefined && label !== pinnedLabel)) lanePins = pinLanes(ctx);
         const pin = (await lanePins).get(agent) ?? { error: "it is not a lane agent" };
-        if ("error" in pin) return { block: true, reason: unpinnedLaneReason(agent, pin.error) };
+        if ("error" in pin) return guardBlock("loop-root", unpinnedLaneReason(agent, pin.error));
         bindRequiredLauncher(input, pin.digest);
         deleteSubagentField(input, "extensionBindings");
         bindLaneIdentity(input, agent, { runDir });
@@ -354,13 +352,13 @@ export default function (pi: ExtensionAPI) {
     }
 
     if (event.toolName === SUBAGENT_LAUNCH_TOOL) {
-      return { block: true, reason: evaluateSubagentLaunchTool().reason };
+      return guardBlock("loop-root", evaluateSubagentLaunchTool().reason);
     }
 
     if (event.toolName === "watch_process") {
       const decision = evaluateWatchProcess(pendingAsyncLaunches.size + activeAsyncRuns.size > 0);
       if (decision.block) {
-        return { block: true, reason: decision.reason };
+        return guardBlock("loop-root", decision.reason);
       }
       const command = (event.input as Record<string, unknown>).command;
       return evaluateShellLikeToolCall(typeof command === "string" ? command : "", ctx, event.input as Record<string, unknown>);
@@ -373,7 +371,7 @@ export default function (pi: ExtensionAPI) {
 
     if (event.toolName === "bg_wait") {
       const decision = evaluateBgWait();
-      return { block: true, reason: decision.reason };
+      return guardBlock("loop-root", decision.reason);
     }
   });
 

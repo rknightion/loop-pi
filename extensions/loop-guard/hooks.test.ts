@@ -37,7 +37,7 @@ test("runHookScript starts the script on python3.15 from PATH, not the system py
   try {
     const result = await runHookScript({ script: backlogGuard, toolName: "bash", toolInput: { command: "ls" }, cwd });
     assert.equal(result.denied, true);
-    assert.equal(result.reason, "from 3.15");
+    assert.equal(result.reason, "[guard:loop-hook] from 3.15");
   } finally {
     process.env.PATH = saved;
     await rm(cwd, { recursive: true, force: true });

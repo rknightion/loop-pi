@@ -36,7 +36,7 @@ for (const [role, extension, tools] of [
         assert.match(naked.reason, /loop-gate-lock heavy/);
         const wrapped = await call({ toolName, input: { command: "loop-gate-lock heavy" } }, ctx);
         assert.equal(wrapped?.block, true, toolName);
-        assert.equal(wrapped.reason, "declared command seen", toolName);
+        assert.equal(wrapped.reason, "[guard:loop-hook] declared command seen", toolName);
       }
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;

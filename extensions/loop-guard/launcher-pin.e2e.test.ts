@@ -136,7 +136,7 @@ for (const role of ["root", "lane"] as const) {
         const end = await toolEndFor(session, "launch_probe", from);
         const outcome = JSON.parse(text(end)) as { offered: boolean; refusal: string | null };
         assert.equal(outcome.offered, true, "pi-subagents registered subagent_launch, so the child start reached the handlers");
-        assert.match(outcome.refusal ?? "", /the subagent_launch call was refused: loop-guard: `subagent_launch` \(a workflow child start\) is refused/, marker);
+        assert.match(outcome.refusal ?? "", /the subagent_launch call was refused: \[guard:loop-rule\] loop-guard: `subagent_launch` \(a workflow child start\) is refused/, marker);
         await session.waitFor((e) => session.events.indexOf(e) > session.events.indexOf(end) && e.type === "agent_end", 20_000);
       }
     } finally {
