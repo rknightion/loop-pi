@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   computeInputsDigest,
   filterIncrementalReport,
   mergeIncrementalReports,
   parseDiffLineRanges,
   runMutateDiff,
+  spawnWorkerWithTimeout,
   toMutatePatterns,
 } from "./mutate-diff.ts";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 test("parseDiffLineRanges parses added/modified hunks, skips pure deletions and merges adjacent ranges", () => {
   const diff = [
@@ -136,3 +140,175 @@ test("runMutateDiff exits 0 cleanly on zero-mutant diff", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test(
+  "spawnWorkerWithTimeout forwards SIGINT to the detached worker group and waits for it to exit",
+  { timeout: 15_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mutate-diff-sigint-"));
+    let childPid: number | undefined;
+    try {
+      const childPath = join(dir, "child.mjs");
+      const parentPath = join(dir, "parent.mjs");
+      const mutateDiffUrl = pathToFileURL(resolve(HERE, "mutate-diff.ts")).href;
+
+      writeFileSync(
+        childPath,
+        [
+          "process.stdout.write(`READY:${process.pid}\\n`);",
+          "setInterval(() => {}, 60_000);",
+        ].join("\n"),
+      );
+
+      writeFileSync(
+        parentPath,
+        [
+          `import { spawnWorkerWithTimeout } from ${JSON.stringify(mutateDiffUrl)};`,
+          `const result = await spawnWorkerWithTimeout(${JSON.stringify(childPath)}, ${JSON.stringify(dir)}, { configFile: "stryker.config.json", timeoutMs: 30_000 }, [], false, { workerArgs: [${JSON.stringify(childPath)}], graceMs: 200 });`,
+          "process.exit(result.exitCode);",
+        ].join("\n"),
+      );
+
+      const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolvePromise, rejectPromise) => {
+        const parent = spawn(process.execPath, [parentPath], {
+          cwd: dir,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        let signalled = false;
+
+        parent.stdout.setEncoding("utf8");
+        parent.stderr.setEncoding("utf8");
+        parent.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        parent.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+          const match = /^READY:(\d+)$/m.exec(stdout);
+          if (match && !signalled) {
+            signalled = true;
+            childPid = Number(match[1]);
+            parent.kill("SIGINT");
+          }
+        });
+        parent.on("error", rejectPromise);
+        parent.on("exit", (code, signal) => {
+          parent.stdout.destroy();
+          parent.stderr.destroy();
+          if (!signalled) {
+            rejectPromise(new Error(`Parent exited before child ready: code=${code} signal=${signal} stderr=${stderr}`));
+            return;
+          }
+          resolvePromise({ code, signal });
+        });
+      });
+
+      assert.equal(outcome.code, 130);
+      assert.equal(outcome.signal, null);
+      assert.ok(childPid !== undefined && childPid > 0, "expected child PID");
+      const pid = childPid;
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    } finally {
+      if (childPid !== undefined) {
+        try {
+          process.kill(-childPid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "spawnWorkerWithTimeout removes signal listeners on normal exit and escalates stubborn workers to SIGKILL",
+  { timeout: 15_000 },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mutate-diff-sigterm-"));
+    let childPid: number | undefined;
+    try {
+      const quickChildPath = join(dir, "quick.mjs");
+      writeFileSync(quickChildPath, "process.exit(0);\n");
+
+      const sigintBefore = process.listenerCount("SIGINT");
+      const sigtermBefore = process.listenerCount("SIGTERM");
+      const quickResult = await spawnWorkerWithTimeout(
+        quickChildPath,
+        dir,
+        { configFile: "stryker.config.json", timeoutMs: 10_000 },
+        [],
+        false,
+        { workerArgs: [quickChildPath] },
+      );
+      assert.equal(quickResult.exitCode, 0);
+      assert.equal(quickResult.timedOut, false);
+      assert.equal(process.listenerCount("SIGINT"), sigintBefore);
+      assert.equal(process.listenerCount("SIGTERM"), sigtermBefore);
+
+      const stubbornChildPath = join(dir, "stubborn.mjs");
+      const parentPath = join(dir, "parent-term.mjs");
+      const mutateDiffUrl = pathToFileURL(resolve(HERE, "mutate-diff.ts")).href;
+
+      writeFileSync(
+        stubbornChildPath,
+        [
+          "process.on('SIGTERM', () => {});",
+          "process.stdout.write(`READY:${process.pid}\\n`);",
+          "setInterval(() => {}, 60_000);",
+        ].join("\n"),
+      );
+
+      writeFileSync(
+        parentPath,
+        [
+          `import { spawnWorkerWithTimeout } from ${JSON.stringify(mutateDiffUrl)};`,
+          `const result = await spawnWorkerWithTimeout(${JSON.stringify(stubbornChildPath)}, ${JSON.stringify(dir)}, { configFile: "stryker.config.json", timeoutMs: 30_000 }, [], false, { workerArgs: [${JSON.stringify(stubbornChildPath)}], graceMs: 150 });`,
+          "process.exit(result.exitCode);",
+        ].join("\n"),
+      );
+
+      const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolvePromise, rejectPromise) => {
+        const parent = spawn(process.execPath, [parentPath], {
+          cwd: dir,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let signalled = false;
+
+        parent.stdout.setEncoding("utf8");
+        parent.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+          const match = /^READY:(\d+)$/m.exec(stdout);
+          if (match && !signalled) {
+            signalled = true;
+            childPid = Number(match[1]);
+            parent.kill("SIGTERM");
+          }
+        });
+        parent.on("error", rejectPromise);
+        parent.on("exit", (code, signal) => {
+          parent.stdout.destroy();
+          parent.stderr.destroy();
+          resolvePromise({ code, signal });
+        });
+      });
+
+      assert.equal(outcome.code, 143);
+      assert.equal(outcome.signal, null);
+      assert.ok(childPid !== undefined && childPid > 0, "expected stubborn child PID");
+      const pid = childPid;
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    } finally {
+      if (childPid !== undefined) {
+        try {
+          process.kill(-childPid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

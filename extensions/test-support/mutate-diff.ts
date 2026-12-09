@@ -276,16 +276,28 @@ function readJsonIfPresent<T>(path: string): T | undefined {
   return JSON.parse(readFileSync(path, "utf8")) as T;
 }
 
-async function spawnWorkerWithTimeout(
+export interface WorkerResult {
+  exitCode: number;
+  timedOut: boolean;
+  signal?: NodeJS.Signals;
+}
+
+export interface SpawnWorkerOptions {
+  workerArgs?: readonly string[];
+  graceMs?: number;
+}
+
+export async function spawnWorkerWithTimeout(
   scriptPath: string,
   cwd: string,
-  opts: CliOptions,
+  opts: Pick<CliOptions, "configFile" | "timeoutMs">,
   patterns: readonly string[],
   force: boolean,
-): Promise<{ exitCode: number; timedOut: boolean }> {
-  const workerArgs = [
-    "--import",
-    "./extensions/test-support/hermetic-preload.ts",
+  spawnOpts?: SpawnWorkerOptions,
+): Promise<WorkerResult> {
+  const preloadPath = resolve(cwd, "extensions/test-support/hermetic-preload.ts");
+  const defaultArgs = [
+    ...(existsSync(preloadPath) ? ["--import", preloadPath] : []),
     scriptPath,
     "--worker",
     "--config",
@@ -293,44 +305,77 @@ async function spawnWorkerWithTimeout(
     ...(force ? ["--force"] : []),
     ...patterns.flatMap((p) => ["--mutate", p]),
   ];
+  const workerArgs = spawnOpts?.workerArgs ?? defaultArgs;
 
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, workerArgs, {
+    const child = spawn(process.execPath, [...workerArgs], {
       cwd,
       stdio: "inherit",
       detached: true,
     });
+    const graceMs = spawnOpts?.graceMs ?? 1_000;
     let timedOut = false;
+    let cancelledBy: NodeJS.Signals | undefined;
     let forceKillTimer: NodeJS.Timeout | undefined;
+    let terminating = false;
+
+    const signalWorkerGroup = (sig: NodeJS.Signals): void => {
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        try {
+          child.kill(sig);
+        } catch {
+          // Process already exited.
+        }
+      }
+    };
+
+    const terminateWorker = (): void => {
+      if (terminating) return;
+      terminating = true;
+      signalWorkerGroup("SIGTERM");
+      forceKillTimer = setTimeout(() => {
+        signalWorkerGroup("SIGKILL");
+      }, graceMs);
+    };
+
+    const onSigint = (): void => {
+      cancelledBy ??= "SIGINT";
+      terminateWorker();
+    };
+    const onSigterm = (): void => {
+      cancelledBy ??= "SIGTERM";
+      terminateWorker();
+    };
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    };
+
     const timer = setTimeout(() => {
       timedOut = true;
-      if (child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, "SIGTERM");
-        } catch {
-          child.kill("SIGTERM");
-        }
-        forceKillTimer = setTimeout(() => {
-          if (child.pid !== undefined) {
-            try {
-              process.kill(-child.pid, "SIGKILL");
-            } catch {
-              child.kill("SIGKILL");
-            }
-          }
-        }, 1_000);
-      }
+      terminateWorker();
     }, opts.timeoutMs);
 
     child.on("error", (err) => {
-      clearTimeout(timer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
+      cleanup();
       rejectPromise(err);
     });
 
     child.on("close", (code) => {
-      clearTimeout(timer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
+      cleanup();
+      if (cancelledBy !== undefined) {
+        const signalCode = cancelledBy === "SIGINT" ? 130 : 143;
+        resolvePromise({ exitCode: signalCode, timedOut: false, signal: cancelledBy });
+        return;
+      }
       resolvePromise({ exitCode: code ?? 1, timedOut });
     });
   });
@@ -374,7 +419,12 @@ export async function runMutateDiff(argv: readonly string[], cwd = process.cwd()
   }
 
   const selfPath = fileURLToPath(import.meta.url);
-  const { exitCode, timedOut } = await spawnWorkerWithTimeout(selfPath, cwd, opts, patterns, force);
+  const { exitCode, timedOut, signal } = await spawnWorkerWithTimeout(selfPath, cwd, opts, patterns, force);
+
+  if (signal) {
+    rmSync(resolve(cwd, ".stryker-tmp"), { recursive: true, force: true });
+    return exitCode;
+  }
 
   if (timedOut) {
     rmSync(resolve(cwd, ".stryker-tmp"), { recursive: true, force: true });
