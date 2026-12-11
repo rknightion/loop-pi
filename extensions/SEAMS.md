@@ -30,6 +30,10 @@ public statement of those contracts.
   that home when an id is missing, and refuses the launch if it is still missing. The launcher
   passes `--node` and `--pi-cli`; without them the check is skipped, so an older launcher still
   works against a newer build. The installer writes the launcher and the preflight together.
+- **Radius intro (pi 1.9.1):** interactive mode plays a one-time Pi to Radius animation at startup, only in
+  fullscreen `tuiMode` (pi's default), and an Enter there starts a Radius login; it then sets
+  `radiusIntroShown` in `settings.json`. The home sets `tuiMode: "regular"`, so a loop root never shows it.
+  The PTY fixture (`loop-status/program-status.e2e.test.ts`) runs fullscreen and seeds `radiusIntroShown`.
 - **Tool list (pi 1.9.1 / pi-subagents 0.90.0):** `toolActivation` is `"eager"`; never `"auto"`.
   pi sends an `additional_tools` item for a mid-conversation tool addition when a model's
   `compat.supportsAdditionalTools` is true. The overlay sets that and `supportsToolSearch` false for
