@@ -5,7 +5,7 @@
 // working and child lane rows visible while never emitting done, error or blocked (program-status.ts).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
@@ -38,6 +38,8 @@ function reports(stream: string): Report[] {
 
 test("an interactive loop root (without a v3 launch) reports working and child lanes, then idle when done, never done/error/blocked", () => {
   const agentDir = freshDir("loop-status-pty-");
+  // pi 1.9.1 plays a one-time Radius intro in fullscreen mode (the default) that takes the first keys typed.
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ radiusIntroShown: true }));
   const out = join(agentDir, "terminal.out");
   const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const b64 = (s: string): string => esc(Buffer.from(s).toString("base64"));
