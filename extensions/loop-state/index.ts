@@ -23,7 +23,6 @@ import { allocateRepair, type ArtifactIdentity, artifactIdentity, identityOf, re
 import { markNotices } from "./notice-marker.ts";
 import { capNotifyMessage, type CompletionInfo, completionInfo, contentText, NOTIFY_CUSTOM_TYPE, RETURN_CAP_BYTES } from "./return-cap.ts";
 import { subagentFields } from "../loop-guard/subagent-view.ts";
-import { installContextBudget, type RootLaunchContext, stateSummary, nativeChildrenQuiet } from "./context-budget.ts";
 import { registerHarnessHold } from "./harness-hold.ts";
 
 export const DIGEST_CUSTOM_TYPE = "loop-state-digest";
@@ -565,7 +564,6 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
   }
 
   pi.on("session_start", (_event, ctx) => {
-    contextBudget.sessionStart(ctx);
     // pi-subagents tags its events with the session file when there is one, else the session id.
     sessionId = ctx.sessionManager.getSessionFile?.() ?? ctx.sessionManager.getSessionId();
     shuttingDown = false;
@@ -620,7 +618,6 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
   });
 
   pi.on("session_shutdown", async () => {
-    contextBudget.sessionShutdown();
     shuttingDown = true;
     for (const timer of recoveryTimers) clearTimeout(timer);
     recoveryTimers.clear();
@@ -751,7 +748,6 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     if (typeof d.id !== "string" || d.sessionId !== sessionId) return;
     // deadlineAt is epoch milliseconds.
     const at = typeof d.deadlineAt === "number" && Number.isFinite(d.deadlineAt) ? new Date(d.deadlineAt) : null;
-    contextBudget.started();
     started.set(d.id, at && !Number.isNaN(at.getTime()) ? { deadlineAt: at.toISOString().replace(/\.\d{3}Z$/, "Z") } : {});
   });
 
@@ -760,7 +756,6 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     if (typeof d.runId !== "string") return;
     if (typeof d.sessionId === "string" && d.sessionId !== sessionId) return;
     const scoped = typeof d.sessionId === "string" && d.sessionId === sessionId;
-    contextBudget.completed();
     const info = completionInfo(d);
     if (info) {
       completions.delete(info.runId);
@@ -769,45 +764,5 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     }
     const runId = d.runId;
     enqueue(() => handleComplete(runId, d, scoped));
-  });
-
-  // The root's pushes are recorded by loop-guard once the remote has moved (SEAMS "Root push event").
-  pi.events.on("loop-guard:push-recorded", () => contextBudget.landed());
-
-  const contextBudget = installContextBudget(pi, {
-    drain: () => chain,
-    // One supported current-session status query at a high-usage settled boundary.
-    // Missing/invalid native fleet evidence is unknown, never permission to compact.
-    quiet: () => new Promise<boolean>((done) => {
-      const requestId = randomUUID();
-      let unsubscribe: (() => void) | undefined;
-      const finish = (quiet: boolean) => { clearTimeout(timer); unsubscribe?.(); done(quiet); };
-      const timer = setTimeout(() => { warn("context budget deferred: native child activity unavailable"); finish(false); }, CLI_TIMEOUT_MS);
-      unsubscribe = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, (raw) => {
-        const reply = raw as { version?: number; requestId?: string; success?: boolean; data?: { fleet?: { version?: number; totalActive?: unknown } } };
-        if (reply.version !== 1 || reply.requestId !== requestId) return;
-        const fleet = reply.data?.fleet;
-        if (reply.success !== true || fleet?.version !== 1 || typeof fleet.totalActive !== "number" || !Number.isInteger(fleet.totalActive) || fleet.totalActive < 0) {
-          warn("context budget deferred: native child activity unavailable"); finish(false); return;
-        }
-        finish(nativeChildrenQuiet(reply.data));
-      });
-      try { pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status", params: {} }); }
-      catch { finish(false); }
-    }),
-    warn,
-    async prepare(ctx, trigger) {
-      const log = resolveLog();
-      if (!log) return null; // Unarmed sessions have no loop context budget.
-      let launch: RootLaunchContext | null = null;
-      pi.events.emit("loop-continuation:query-launch", { reply: (value: RootLaunchContext) => { launch = value; } });
-      const snapshot = launch as RootLaunchContext | null;
-      if (!snapshot?.rootContext) throw new Error("session has no frozen root snapshot");
-      const checked = await runCli(cliBin(), ["check", log]);
-      if (checked.code !== 0) throw new Error("state ledger validation failed");
-      const digest = await runCli(cliBin(), ["digest", log]);
-      if (digest.code !== 0 || !digest.stdout.trim()) throw new Error("state digest unavailable");
-      return { ...stateSummary(ctx, snapshot, log, digest.stdout, trigger), log };
-    },
   });
 }

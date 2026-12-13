@@ -101,8 +101,7 @@ The pi extensions, a home template and the CLI tools:
   `scratch_register(path, kind, keep?, disposable?)` entries for `/loop-closeout` teardown when
   `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.
 - `extensions/loop-state` caps oversized lane returns at 16 KB, and when armed also records
-  `dispatch` and `return` events into the v3 state log and triggers automatic root compaction after
-  a push when context use passes `LOOP_PI_COMPACT_AFTER_PUSH_PERCENT` (default 55).
+  `dispatch` and `return` events into the v3 state log and re-injects its digest after compaction.
 - `extensions/speed` sets the OpenAI speed (Standard, Fast or Ultrafast) for the root and for the lanes.
   A terminal launch asks for both (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
   `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
@@ -308,9 +307,7 @@ per lane, `watch` and `heartbeat` for root activity, and `judgement` for automat
 The state log records a lane only when its brief's first non-empty line is exactly
 `Lane: <id> · Task: <ID> (<title>) · Tier: routine|guarded`; in a marked run the root's guard
 refuses any `subagent` launch whose first line differs, and says the form to use. The root
-compacts itself, with a summary that names the context-budget extension, once a root push has
-landed and context use passes `LOOP_PI_COMPACT_AFTER_PUSH_PERCENT` (default 55), without waiting for
-a quiet fleet; the 80 percent backstop still waits for one. A log takes one `open`. Only `land mode=after-green` is accepted for new appends (older logs with
+compacts when pi's own threshold says so. A log takes one `open`. Only `land mode=after-green` is accepted for new appends (older logs with
 `pre-green` still check and digest). `revert` accepts `reason=root-decision`. `park needs=budget`
 is valid; `close reason=budget` in a marked run (`--run-dir DIR` or `LOOP_PI_RUN_DIR` holding
 `loop-pi-proto`) is refused unless `harness-facts.jsonl` records a `compaction-failed` or `quota-exhausted` fact. When
