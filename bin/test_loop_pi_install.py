@@ -2146,7 +2146,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("scout", str(ctx.exception))
 
     def agent_file(self, front_extra: str, body: str = "body\n") -> str:
-        return f"---\nname: a\nmodel: openai/gpt-6.2-astra\n{front_extra}---\n{body}"
+        return f"---\nname: a\nmodel: openai/gpt-6.3-astra\n{front_extra}---\n{body}"
 
     def test_lane_policy_is_appended_once_to_agents_without_global_context(self):
         prefix = fake_prefix(self.tmp)
@@ -2231,7 +2231,7 @@ class InstallerTests(unittest.TestCase):
             ("worker", "gpt-6.2-sol", "medium"),
             ("composer", "gpt-6.2-sol", "medium"),
             ("senior", "gpt-6.2-sol", "high"),
-            ("senior-escalation", "gpt-6.2-astra", "high"),
+            ("senior-escalation", "gpt-6.3-astra", "high"),
             ("reviewer", "gpt-6.2-sol", "high"),
             ("scout", "gpt-6.2-sol", "medium"),
         ):
@@ -2464,7 +2464,7 @@ class InstallerTests(unittest.TestCase):
         (prefix / "home/agents").mkdir()
         for name in m.AGENT_SET:
             (prefix / "home/agents" / f"{name}.md").write_text(
-                "---\nname: x\nmodel: openai/gpt-6.2-astra\n---\n"
+                "---\nname: x\nmodel: openai/gpt-6.3-astra\n---\n"
             )
         m.check_model_family(prefix)
         (prefix / "home/agents/scout.md").write_text(
@@ -2483,7 +2483,7 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(m.InstallError, "scout", msg=refused):
                 m.check_model_family(prefix)
         (prefix / "home/agents/scout.md").write_text(
-            "---\nname: scout\n---\nmodel: openai/gpt-6.2-astra\n"
+            "---\nname: scout\n---\nmodel: openai/gpt-6.3-astra\n"
         )
         with self.assertRaisesRegex(m.InstallError, "scout"):
             m.check_model_family(prefix)

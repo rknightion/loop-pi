@@ -11,7 +11,7 @@ mention Codex- or Claude-only tools, use the pi equivalent.
   checks, in one turn. It has no timers: never wait or poll inside a script; waits stay on
   `watch_start` and `wake_at`.
 - Models: only the model family this home's settings allow (`loopPi.modelFamily`, by default
-  `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6.2-astra`). Never pass a `model` override to `subagent`.
+  `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6.3-astra`). Never pass a `model` override to `subagent`.
 - Only the root launches or resumes lanes. No lane pushes; only the root runs `git push`.
 - Root dispatch: launch each lane as its own async `subagent` call with `{agent, task}`. Use only the
   agents this home defines. That is the

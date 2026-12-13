@@ -189,7 +189,7 @@ SMOKE_COMMAND = "loop-closeout"
 # Defaults for settings.json `loopPi`; the extensions use the same ones (model-family.ts).
 DEFAULT_FAMILY = {
     "provider": "openai",
-    "pattern": r"^(gpt-6\.2-sol|gpt-6\.1-terra|gpt-6\.2-astra)$",
+    "pattern": r"^(gpt-6\.2-sol|gpt-6\.1-terra|gpt-6\.3-astra)$",
     "name": "gpt-6",
 }
 DEFAULT_ROOT_ROUTE = {"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}

@@ -30,8 +30,7 @@ public statement of those contracts.
   that home when an id is missing, and refuses the launch if it is still missing. The launcher
   passes `--node` and `--pi-cli`; without them the check is skipped, so an older launcher still
   works against a newer build. The installer writes the launcher and the preflight together.
-- **Radius intro:** pi 1.9.x played a one-time Pi to Radius animation at startup in fullscreen
-  `tuiMode`; pi 1.10.0 no longer plays it at startup. The home sets `tuiMode: "regular"`. The PTY fixture
+- **Radius intro:** pi no longer plays the one-time Pi to Radius animation at startup. The PTY fixture
   (`loop-status/program-status.e2e.test.ts`) still seeds `radiusIntroShown`, which is harmless.
 - **Tool list (pi 1.10.0 / pi-subagents 0.90.0):** `toolActivation` is `"eager"`; never `"auto"`.
   pi sends an `additional_tools` item for a mid-conversation tool addition when a model's
