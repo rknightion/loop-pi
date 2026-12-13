@@ -197,6 +197,33 @@ test("profiles: SSO passes, anything else is refused, wherever the assignment si
   assertDenied("env -S 'AWS_PROFILE=other aws s3 ls'");
 });
 
+test("literal text printed into a shell is judged like a heredoc into that shell", () => {
+  for (const shell of ["sh", "bash", "zsh", "sudo bash", "bash -s"]) {
+    assertDenied(`echo 'AWS_PROFILE=other aws sts get-caller-identity' | ${shell}`);
+    assertDenied(`echo -n "aws --profile other s3 ls" | ${shell}`);
+    assertDenied(`printf 'AWS_PROFILE=other aws s3 ls\\n' | ${shell}`);
+    assertDenied(`printf '%s\\n' 'aws --profile other s3 ls' | ${shell}`);
+    assertDenied(`echo 'cat ~/.aws/credentials' | ${shell}`);
+    assertDenied(`echo 'aws --profile other s3 ls' | cat | ${shell}`);
+  }
+  assertDenied("cat <<'EOF' | bash\nAWS_PROFILE=other aws s3 ls\nEOF");
+  assertAllowed("echo 'AWS_PROFILE=sso-ok aws sts get-caller-identity' | bash");
+  assertAllowed("echo 'AWS_PROFILE=other aws s3 ls' | tee notes.txt");
+  assertAllowed("echo 'AWS_PROFILE=other aws s3 ls' | cat");
+  assertAllowed("printf '%s\\n' 'aws --profile other s3 ls' | grep aws");
+  assertAllowed("echo 'ls -la' | bash");
+});
+
+test("only the text a print would output is parsed as the script", () => {
+  // The printed text is `echo aws ...`: an echo, not an aws call.
+  assertAllowed("echo echo 'aws --profile other s3 ls' | bash");
+  assertAllowed("printf 'echo %s\\n' 'aws --profile other s3 ls' | bash");
+  // Extra arguments reuse the format, and a joined echo is one script.
+  assertDenied("printf '%s\\n' 'ls' 'aws --profile other s3 ls' | bash");
+  assertDenied("echo aws --profile other s3 ls | bash");
+  assertDenied("printf '%s %s\\n' aws '--profile other s3 ls' | bash");
+});
+
 test("the profile is judged where it is named, not where the text only mentions it", () => {
   assertAllowed("echo AWS_PROFILE=other");
   assertAllowed("printf '%s\\n' 'aws --profile other s3 ls'");
