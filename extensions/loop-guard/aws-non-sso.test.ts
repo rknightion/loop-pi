@@ -214,6 +214,16 @@ test("literal text printed into a shell is judged like a heredoc into that shell
   assertAllowed("echo 'ls -la' | bash");
 });
 
+test("only the text a print would output is parsed as the script", () => {
+  // The printed text is `echo aws ...`: an echo, not an aws call.
+  assertAllowed("echo echo 'aws --profile other s3 ls' | bash");
+  assertAllowed("printf 'echo %s\\n' 'aws --profile other s3 ls' | bash");
+  // Extra arguments reuse the format, and a joined echo is one script.
+  assertDenied("printf '%s\\n' 'ls' 'aws --profile other s3 ls' | bash");
+  assertDenied("echo aws --profile other s3 ls | bash");
+  assertDenied("printf '%s %s\\n' aws '--profile other s3 ls' | bash");
+});
+
 test("the profile is judged where it is named, not where the text only mentions it", () => {
   assertAllowed("echo AWS_PROFILE=other");
   assertAllowed("printf '%s\\n' 'aws --profile other s3 ls'");

@@ -1132,16 +1132,26 @@ function runsStdinAsScript(tokens: string[], rawSegment: string[]): boolean {
   return SHELL_BINARIES.has(head) || head === "eval" || head === "source" || head === ".";
 }
 
-/** The texts `echo`/`printf` (given these arguments) may print for a shell to run: the joined output,
- *  and each argument alone (a `printf` format hides the real text behind `%s`). */
+/** The text `echo`/`printf` (given these arguments) would print, as one script: `echo` joins its
+ *  arguments with spaces; `printf` fills its format's conversions from the arguments, reusing the
+ *  format while arguments remain, as the shell does. */
 function printedScripts(producer: string, args: string[]): string[] {
-  let words = args;
   if (producer === "echo") {
+    let words = args;
     while (words.length > 0 && /^-[neE]+$/.test(words[0])) words = words.slice(1);
-  } else {
-    words = words.map((word) => word.replace(/\\n/g, "\n"));
+    return [words.join(" ")];
   }
-  return words.length > 1 ? [words.join(" "), ...words] : words;
+  if (args.length === 0) return [];
+  const format = args[0].replace(/\\n/g, "\n");
+  const conversion = /%(%|[-+ #0-9.]*[a-zA-Z])/g;
+  const used = format.match(conversion)?.filter((c) => c !== "%%").length ?? 0;
+  const rest = args.slice(1);
+  let out = "";
+  let next = 0;
+  do {
+    out += format.replace(conversion, (all) => (all === "%%" ? "%" : (rest[next++] ?? "")));
+  } while (used > 0 && next < rest.length);
+  return [out];
 }
 
 export function parseCommand(
