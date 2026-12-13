@@ -282,8 +282,8 @@ class RemoteHostTests(unittest.TestCase):
         cases = {
             "git@github.com:rknightion/loop-pi.git": "github.com",
             "https://github.com/rknightion/loop-pi.git": "github.com",
-            "ssh://git@forgejo.example.net:2222/rob/agents.git": "forgejo.example.net",
-            "https://forgejo.example.net/rob/agents.git": "forgejo.example.net",
+            "ssh://git@forgejo.example.net:2222/owner/repo.git": "forgejo.example.net",
+            "https://forgejo.example.net/owner/repo.git": "forgejo.example.net",
             "/tmp/some/bare.git": None,
             "file:///tmp/some/bare.git": None,
         }

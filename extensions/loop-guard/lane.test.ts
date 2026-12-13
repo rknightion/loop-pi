@@ -158,7 +158,7 @@ test("lane tool_call: hook script denial blocks bash even when rules.ts allows i
   laneExtension(api as any);
   const handler = toolCallHandler(handlers);
   const result = await handler(
-    { type: "tool_call", toolCallId: "1", toolName: "bash", input: { command: "backlog task edit hrn-1 --notes hi" } },
+    { type: "tool_call", toolCallId: "1", toolName: "bash", input: { command: "backlog task edit task-1 --notes hi" } },
     fakeCtx(agentDir),
   );
   assert.equal(result?.block, true);

@@ -50,7 +50,7 @@ test("runHookScript: backlog-guard.py denies a bare --notes flag", async () => {
     const result = await runHookScript({
       script: backlogGuard,
       toolName: "bash",
-      toolInput: { command: "backlog task edit hrn-1 --notes hi" },
+      toolInput: { command: "backlog task edit task-1 --notes hi" },
       cwd,
     });
     assert.equal(result.denied, true);
@@ -67,7 +67,7 @@ test("runHookScript: backlog-guard.py allows --append-notes", async () => {
     const result = await runHookScript({
       script: backlogGuard,
       toolName: "bash",
-      toolInput: { command: "backlog task edit hrn-1 --append-notes hi" },
+      toolInput: { command: "backlog task edit task-1 --append-notes hi" },
       cwd,
     });
     assert.equal(result.denied, false);
@@ -181,7 +181,7 @@ test("runHookScripts: stops at the first deny and does not run later scripts", a
   const { backlogGuard, cwd } = await setupHooks();
   const neverRun = join(cwd, "scripts", "does-not-exist.py");
   try {
-    const summary = await runHookScripts([backlogGuard, neverRun], "bash", { command: "backlog task edit hrn-1 --notes hi" }, cwd);
+    const summary = await runHookScripts([backlogGuard, neverRun], "bash", { command: "backlog task edit task-1 --notes hi" }, cwd);
     assert.equal(summary.denied, true);
     assert.deepEqual(summary.adapterFailures, []);
   } finally {
