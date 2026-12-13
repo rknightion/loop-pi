@@ -198,8 +198,7 @@ export default function (pi: ExtensionAPI) {
     try {
       if (runDir === undefined) return;
       const plans = event.isError ? pushes.plans.filter((plan) => plan.kind === "push") : pushes.plans;
-      const recorded = await recordPushes(plans, { runDir, actor: "root", agent: null, lane: null }, pushes.evidence);
-      if (recorded > 0) pi.events.emit("loop-guard:push-recorded", { count: recorded });
+      await recordPushes(plans, { runDir, actor: "root", agent: null, lane: null }, pushes.evidence);
     } catch {
       // The push log is evidence for the audit; a write failure never fails the tool call.
     } finally {
