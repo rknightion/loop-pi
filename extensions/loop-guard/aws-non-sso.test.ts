@@ -115,6 +115,34 @@ test("parseAwsConfig: keys are lower-cased and continuation lines stay with thei
   ]);
 });
 
+test("parseAwsConfig: settings indented alike are separate keys, and only a deeper line continues one", () => {
+  const sections = parseAwsConfig("[profile work]\n  region = eu-west-2\n  sso_session = work\n");
+  assert.deepEqual([...(sections?.get("profile work") ?? [])], [
+    ["region", "eu-west-2"],
+    ["sso_session", "work"],
+  ]);
+  const nested = parseAwsConfig("[profile work]\n  s3 =\n    max_concurrent_requests = 10\n  sso_session = work\n");
+  assert.deepEqual([...(nested?.get("profile work") ?? [])], [
+    ["s3", "\nmax_concurrent_requests = 10"],
+    ["sso_session", "work"],
+  ]);
+});
+
+test("awsProfileIsSso: an indented profile is read like any other, and a nested line is never a key", () => {
+  useConfig("[profile work]\n  region = eu-west-2\n  sso_session = work\n\n[profile nested]\n  s3 =\n    sso_session = looks-like-a-key\n  region = eu-west-2\n");
+  assert.equal(awsProfileIsSso("work"), true);
+  assert.equal(awsProfileIsSso("nested"), false);
+});
+
+test("an SSO profile in an indented config is allowed, login included, through the real reader", () => {
+  useConfig("[profile work]\n  region = eu-west-2\n  sso_session = work\n\n[profile static]\n  region = eu-west-2\n");
+  const context: LaneContext = { awsProfileIsSso };
+  assertAllowed("AWS_PROFILE=work aws s3 ls", context);
+  assertAllowed("aws --profile work s3 ls", context);
+  assertAllowed("aws sso login --profile work", context);
+  assertDenied("aws --profile static s3 ls", context);
+});
+
 const lane = (isSso: (profile: string) => boolean = (profile) => profile === "sso-ok"): LaneContext => ({ awsProfileIsSso: isSso });
 
 function verdicts(command: string, context: LaneContext = lane()) {

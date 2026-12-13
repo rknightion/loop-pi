@@ -40,20 +40,25 @@ export function repoRootOf(dir: string): string | undefined {
 }
 
 /** The sections of an AWS config file (section name to its lower-cased keys and values), read the way
- *  Python's `configparser` reads one: `=` or `:` separate a key from its value, an indented line
- *  continues the key above it (the nested `s3 =` settings), and a full-line `#` or `;` is a comment.
+ *  Python's `configparser` reads one: `=` or `:` separate a key from its value, a line indented deeper
+ *  than the line that started the current setting continues it (the nested `s3 =` settings; lines
+ *  indented alike are separate keys), and a full-line `#` or `;` is a comment.
  *  A file with a line that is neither, or a key before the first section, cannot be read: undefined. */
 export function parseAwsConfig(text: string): Map<string, Map<string, string>> | undefined {
   const sections = new Map<string, Map<string, string>>();
   let section: Map<string, string> | undefined;
   let key: string | undefined;
+  // The indentation of the last section or key line: only a deeper line continues a value.
+  let indent = 0;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
-    if (section !== undefined && key !== undefined && /^\s/.test(raw)) {
+    const depth = raw.length - raw.trimStart().length;
+    if (section !== undefined && key !== undefined && depth > indent) {
       section.set(key, `${section.get(key) ?? ""}\n${line}`);
       continue;
     }
+    indent = depth;
     const header = /^\[(.+)\]/.exec(line);
     if (header) {
       section = sections.get(header[1]) ?? new Map<string, string>();
