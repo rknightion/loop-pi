@@ -174,7 +174,7 @@ test("root tool_call: hook script denial blocks bash even when rules.ts allows i
   const handler = toolCallHandler(handlers);
   const { ctx } = fakeCtx(agentDir);
   const result = await handler(
-    { type: "tool_call", toolCallId: "1", toolName: "bash", input: { command: "backlog task edit hrn-1 --notes hi" } },
+    { type: "tool_call", toolCallId: "1", toolName: "bash", input: { command: "backlog task edit task-1 --notes hi" } },
     ctx,
   );
   assert.equal(result?.block, true);
