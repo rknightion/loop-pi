@@ -64,10 +64,11 @@ export const C3_AGENTS: ReadonlySet<string> = new Set(["worker", "composer", "se
 // ---------------------------------------------------------------------------
 
 /** `target` is set on a `redir` op: the word a redirection writes to (`>`, `>>`, `>|`, `&>`,
- *  `<>`, `N>&M`). An input redirection (`<`, `N<`, `<&N`) carries no target and sets `input`.
+ *  `<>`, `N>&M`). An input redirection (`<`, `N<`, `<&N`) carries no target; it sets `input` and
+ *  `source`, the word it reads from.
  *  `stdout` is set when an output redirection targets fd 1 (bare `>`, `1>`, `&>`, `>&`, `>>`, `1>>`),
  *  not stderr (`2>/dev/null`) or another descriptor. */
-type Op = { op: string; target?: string; input?: true; stdout?: true };
+type Op = { op: string; target?: string; source?: string; input?: true; stdout?: true };
 type Token = string | Op;
 
 function isOp(tok: Token): tok is Op {
@@ -114,7 +115,7 @@ function lex(command: string): Token[] | null {
           !STDOUT_DEVICE_PATHS.has(word);
         tokens.push({
           op: "redir",
-          ...(redirect === "out" ? { target: word } : { input: true as const }),
+          ...(redirect === "out" ? { target: word } : { input: true as const, source: word }),
           ...(isStdoutFile ? { stdout: true as const } : {}),
         });
       } else {
@@ -304,6 +305,7 @@ function splitSegments(tokens: Token[]): {
   stdoutRedirected: boolean[];
   hasBackground: boolean;
   writeTargets: string[];
+  readTargets: string[];
   scopeEvents: ScopeEvent[];
   segmentSubsts: number[][];
 } {
@@ -312,6 +314,7 @@ function splitSegments(tokens: Token[]): {
   const stdinRedirected: boolean[] = [];
   const stdoutRedirected: boolean[] = [];
   const writeTargets: string[] = [];
+  const readTargets: string[] = [];
   const scopeEvents: ScopeEvent[] = [];
   const segmentSubsts: number[][] = [];
   let current: string[] = [];
@@ -327,6 +330,7 @@ function splitSegments(tokens: Token[]): {
         writeTargets.push(tok.target);
         currentSubsts.push(...extractSubstIndices(tok.target));
       }
+      if (tok.source !== undefined) readTargets.push(tok.source);
       if (tok.input) currentInput = true;
       if (tok.stdout) currentOutput = true;
     } else if (isOp(tok) && SEPARATORS.has(tok.op)) {
@@ -361,7 +365,7 @@ function splitSegments(tokens: Token[]): {
     scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter: "" });
     segmentSubsts.push(currentSubsts);
   }
-  return { segments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts };
+  return { segments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, readTargets, scopeEvents, segmentSubsts };
 }
 
 // ---------------------------------------------------------------------------
@@ -1094,6 +1098,8 @@ export interface ParsedCommand {
   interpreterScripts: string[];
   /** Every file an output redirection writes to, nested parses included. */
   writeTargets: string[];
+  /** Every file an input redirection reads from, nested parses included. */
+  readTargets: string[];
   /** The entries of `segments` (the same array objects) whose stdin is an input redirection
    *  (`< file`, `N< file`, `<&N`), nested parses included. */
   stdinRedirectedSegments: string[][];
@@ -1146,7 +1152,7 @@ export function parseCommand(
   if (role === "lane" && hasUnextractedSubstitution(extracted.text)) return null;
   const tokens = lex(extracted.text);
   if (!tokens) return null;
-  const { segments: rawSegments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, scopeEvents, segmentSubsts } = splitSegments(tokens);
+  const { segments: rawSegments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, readTargets, scopeEvents, segmentSubsts } = splitSegments(tokens);
 
   const segments: string[][] = [];
   const stdinRedirectedSegments: string[][] = [];
@@ -1161,6 +1167,7 @@ export function parseCommand(
     hasBackgroundOperator = hasBackgroundOperator || nested.hasBackgroundOperator;
     interpreterScripts.push(...nested.interpreterScripts);
     writeTargets.push(...nested.writeTargets);
+    readTargets.push(...nested.readTargets);
     stdinRedirectedSegments.push(...nested.stdinRedirectedSegments);
     pipedInterpreterInputs.push(...nested.pipedInterpreterInputs);
     for (const [seg, dirs] of nested.segmentDirs) segmentDirs.set(seg, dirs);
@@ -1439,7 +1446,7 @@ export function parseCommand(
     }
   }
 
-  return { segments, hasBackgroundOperator, interpreterScripts, writeTargets, stdinRedirectedSegments, pipedInterpreterInputs, segmentDirs };
+  return { segments, hasBackgroundOperator, interpreterScripts, writeTargets, readTargets, stdinRedirectedSegments, pipedInterpreterInputs, segmentDirs };
 }
 
 // ---------------------------------------------------------------------------
@@ -1890,6 +1897,9 @@ export interface LaneContext {
   /** Nearest ancestor directory holding a `.git` entry for `dir`, else undefined. Built by the
    *  extension entries (guard-paths.ts); keeps this module free of filesystem I/O. */
   repoRoot?: (dir: string) => string | undefined;
+  /** True when the AWS config file names `profile` as an AWS SSO profile. Built by the extension
+   *  entries (guard-paths.ts); without it every named profile counts as not SSO. */
+  awsProfileIsSso?: (profile: string) => boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -2218,7 +2228,7 @@ const FALLBACK_REDIRECT = />{1,2}\|?[ \t]*([^\s;&|()<>]+)/g;
 
 // ---------------------------------------------------------------------------
 // Promoted every-role command guards: revoked-secret, codex-staging,
-// native-config-dir, repl-unicode-escape.
+// native-config-dir, repl-unicode-escape, aws-non-sso.
 // ---------------------------------------------------------------------------
 
 const REVOKED_SECRETS = new Set(["RELEASE_PLEASE_TOKEN", "DOCS_SYNC_PAT"]);
@@ -2509,16 +2519,16 @@ const CONFIG_WRAPPER_VALUE_OPTIONS: Record<string, Set<string>> = {
 const DURATION_WORD = /^\d+(?:\.\d+)?[smhd]?$/;
 const NATIVE_CLAUDE_HOME = /^(?:~[^/]*|\$HOME|\$\{HOME\}|\/(?:Users|home)\/[^/]+)\/\.claude$/;
 
-/** Value when a segment assigns `CLAUDE_CONFIG_DIR` to the native Claude home. */
-function nativeConfigDirValue(rawSegment: string[]): string | undefined {
+/** The `NAME=value` words a segment assigns before its command: bare prefixes, and those after
+ *  `export`, `declare`, `env`, `sudo` and the other wrappers in CONFIG_PREFIX_WORDS. */
+function leadingAssignments(rawSegment: string[]): [name: string, value: string][] {
+  const found: [string, string][] = [];
   let wrapper: string | undefined;
   for (let i = 0; i < rawSegment.length; i++) {
     const word = rawSegment[i];
     const m = ASSIGNMENT_VALUE.exec(word);
     if (m) {
-      if (m[1] === "CLAUDE_CONFIG_DIR" && NATIVE_CLAUDE_HOME.test(m[2].replace(/\/+$/, ""))) {
-        return m[2];
-      }
+      found.push([m[1], m[2]]);
       continue;
     }
     if (word === "--") {
@@ -2542,7 +2552,112 @@ function nativeConfigDirValue(rawSegment: string[]): string | undefined {
     }
     break;
   }
+  return found;
+}
+
+/** Value when a segment assigns `CLAUDE_CONFIG_DIR` to the native Claude home. */
+function nativeConfigDirValue(rawSegment: string[]): string | undefined {
+  for (const [name, value] of leadingAssignments(rawSegment)) {
+    if (name === "CLAUDE_CONFIG_DIR" && NATIVE_CLAUDE_HOME.test(value.replace(/\/+$/, ""))) return value;
+  }
   return undefined;
+}
+
+// aws-non-sso: AWS is reached only through AWS SSO. A profile counts as SSO when the AWS config file says
+// so (`LaneContext.awsProfileIsSso`); a profile the file does not name, an unreadable file and a value that
+// is not a literal do not. The shared credentials file is never read.
+const AWS_PROFILE_VARIABLES = new Set(["AWS_PROFILE", "AWS_DEFAULT_PROFILE"]);
+// Static key variables, and AWS_CONFIG_FILE: a command's own config would make the guard judge its profile
+// against the wrong file.
+const AWS_KEY_VARIABLES = new Set([
+  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE",
+]);
+const AWS_KEY_FIELDS = new Set(["aws_access_key_id", "aws_secret_access_key", "aws_session_token"]);
+// The AWS CLI reference's global options that take the next word as their value (--profile is judged apart).
+const AWS_GLOBAL_VALUE_OPTIONS = new Set([
+  "--region", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
+  "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format", "--cli-error-format",
+]);
+// `aws configure` alone prompts for static keys; these subcommands list profiles or expose or write keys.
+const AWS_CONFIGURE_DENIED = new Set(["list-profiles", "export-credentials", "import", "mfa-login"]);
+// A word naming the shared credentials file under a home directory, alone or as an option's value. A word
+// with a space in it (a commit message, say) is prose, not a path.
+const AWS_CREDENTIALS_WORD =
+  /(?:^|=)(?:(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|\/(?:Users|home)\/[A-Za-z0-9._-]+|\/root)\/+|(?:\.\/+)?)\.aws\/+credentials(?![\w-])/;
+const AWS_CREDENTIALS_IN_CODE = /\.aws\/+credentials/;
+
+/** True when `profile` is a literal name the AWS config file marks as AWS SSO. */
+function awsProfileIsSso(profile: string, lane: LaneContext): boolean {
+  if (!profile || /[$`\x00]/.test(profile)) return false;
+  return lane.awsProfileIsSso?.(profile) ?? false;
+}
+
+/** What breaks aws-non-sso among NAME=value pairs: a static key variable, or a non-SSO profile. */
+function awsAssignment(assignments: [string, string][], lane: LaneContext): string | undefined {
+  for (const [name, value] of assignments) {
+    if (AWS_KEY_VARIABLES.has(name)) return name;
+    if (AWS_PROFILE_VARIABLES.has(name) && value && !awsProfileIsSso(value, lane)) return `${name}=${value}`;
+  }
+  return undefined;
+}
+
+/** What breaks aws-non-sso in an `aws` invocation (wrapper-stripped words): a non-SSO `--profile`, or a
+ *  `configure` subcommand that lists profiles or prompts for, exposes or writes static keys. */
+function awsInvocation(words: string[], lane: LaneContext): string | undefined {
+  if (words.length === 0 || basename(words[0]) !== "aws") return undefined;
+  const positional: string[] = [];
+  for (let i = 1; i < words.length; ) {
+    const word = words[i];
+    if (word === "--profile" || word.startsWith("--profile=")) {
+      if (word === "--profile" && i + 1 >= words.length) break;
+      const profile = word === "--profile" ? words[i + 1] : word.slice("--profile=".length);
+      if (!awsProfileIsSso(profile, lane)) return `--profile ${profile}`;
+      i += word === "--profile" ? 2 : 1;
+      continue;
+    }
+    if (AWS_GLOBAL_VALUE_OPTIONS.has(word)) {
+      i += 2;
+      continue;
+    }
+    if (!word.startsWith("-")) positional.push(word);
+    i++;
+  }
+  if (positional[0] !== "configure") return undefined;
+  const subcommand = positional[1];
+  if (subcommand === undefined || AWS_CONFIGURE_DENIED.has(subcommand)) return `aws ${positional.slice(0, 2).join(" ")}`;
+  if ((subcommand === "get" || subcommand === "set") && positional.length > 2) {
+    const field = positional[2].slice(positional[2].lastIndexOf(".") + 1).toLowerCase();
+    if (AWS_KEY_FIELDS.has(field)) return `aws configure ${subcommand} ${positional[2]}`;
+  }
+  return undefined;
+}
+
+/** A word naming ~/.aws/credentials, the file aws-non-sso never lets a command read or copy. */
+function awsCredentialsWord(words: string[]): string | undefined {
+  return words.find((word) => !/\s/.test(word) && AWS_CREDENTIALS_WORD.test(word));
+}
+
+/** True when one command segment breaks aws-non-sso. `stripped` is the segment after its wrappers. */
+function awsNonSsoSegment(rawSegment: string[], stripped: string[], lane: LaneContext): boolean {
+  return (
+    awsAssignment(leadingAssignments(rawSegment), lane) !== undefined ||
+    awsInvocation(stripped, lane) !== undefined ||
+    awsCredentialsWord(rawSegment) !== undefined ||
+    inlineInterpreterCode(stripped).some((code) => AWS_CREDENTIALS_IN_CODE.test(code))
+  );
+}
+
+/** The scan for text the parser could not read: the same rules over loose words (quotes removed), and
+ *  any mention of the credentials file, since prose cannot be told from a path there. */
+function awsNonSsoLoose(text: string, lane: LaneContext): boolean {
+  if (AWS_CREDENTIALS_IN_CODE.test(text)) return true;
+  for (const segment of looseSegments(text.replace(/[\\'"]/g, ""))) {
+    if (awsAssignment(leadingAssignments(segment), lane) !== undefined) return true;
+    for (let i = 0; i < segment.length; i++) {
+      if (awsInvocation(segment.slice(i), lane) !== undefined) return true;
+    }
+  }
+  return false;
 }
 
 const FOUR_DIGIT_ESC = /\\u001b/i;
@@ -2668,6 +2783,9 @@ const CODEX_STAGING_REASON = (path: string) =>
   `loop-guard: \`codex/\` is machine-local and is never committed or staged (${path}). Leave it out of the commit.`;
 const NATIVE_CONFIG_DIR_REASON = (value: string) =>
   `loop-guard: never set CLAUDE_CONFIG_DIR to the native Claude home (${value}); the native home runs without CLAUDE_CONFIG_DIR.`;
+const AWS_NON_SSO_REASON =
+  "BLOCKED: AWS is reached only through AWS SSO. If the SSO session has expired, stop and ask the user to run " +
+  "'aws sso login' (name the profile); do not try other profiles, static keys or ~/.aws/credentials.";
 const REPL_UNICODE_ESCAPE_REASON =
   "loop-guard: in a REPL script write `\\u{1b}` or `\\x1b`, never a four-digit unicode escape (`\\u001b`).";
 
@@ -2957,7 +3075,10 @@ export function evaluateBashCommand(
   if (!parsed && command.includes("loop-gate-lock")) {
     return block("loop-guard: unparseable gate wrapper commands are refused; use a direct name-only invocation.");
   }
-  if (!parsed) return fallbackScan(command, role, 0, lane);
+  if (!parsed) {
+    if (awsNonSsoLoose(command, lane)) return block(fallbackReason(AWS_NON_SSO_REASON));
+    return fallbackScan(command, role, 0, lane);
+  }
   if (parsed.interpreterScripts.some((script) => script.includes("loop-gate-lock")) || parsed.segments.some((raw) => {
     const words = stripWrappers(raw);
     return isInterpreterHead(basename(words[0] ?? "")) && words.slice(1).some((arg) => arg.includes("loop-gate-lock"));
@@ -2996,6 +3117,8 @@ export function evaluateBashCommand(
       const revoked = revokedSecretWrite(stripped);
       if (revoked) return block(REVOKED_SECRET_REASON(revoked));
     }
+
+    if (awsNonSsoSegment(rawSegment, stripped, lane)) return block(AWS_NON_SSO_REASON);
 
     if (inlineInterpreterCode(stripped).some((snippet) => FOUR_DIGIT_ESC.test(snippet))) {
       return block(REPL_UNICODE_ESCAPE_REASON);
@@ -3096,12 +3219,17 @@ export function evaluateBashCommand(
   const redirected = protectedWrite(parsed.writeTargets, lane);
   if (redirected) return block(redirected);
 
+  if (awsCredentialsWord(parsed.readTargets) !== undefined || awsCredentialsWord(parsed.writeTargets) !== undefined) {
+    return block(AWS_NON_SSO_REASON);
+  }
   for (const script of parsed.interpreterScripts) {
+    if (AWS_CREDENTIALS_IN_CODE.test(script)) return block(AWS_NON_SSO_REASON);
     if (FOUR_DIGIT_ESC.test(script)) return block(REPL_UNICODE_ESCAPE_REASON);
     const decision = fallbackScan(script, role, 0, lane);
     if (decision.block) return decision;
   }
   for (const piped of parsed.pipedInterpreterInputs) {
+    if (AWS_CREDENTIALS_IN_CODE.test(piped)) return block(AWS_NON_SSO_REASON);
     if (FOUR_DIGIT_ESC.test(piped)) return block(REPL_UNICODE_ESCAPE_REASON);
   }
 

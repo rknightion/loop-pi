@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { awsProfileIsSso } from "./guard-paths.ts";
 import { evaluateBashCommand, type LaneContext, type Role } from "./rules.ts";
 
 interface CorpusVector {
@@ -51,9 +53,50 @@ function fakeRepoRoot(dir: string): string | undefined {
   return undefined;
 }
 
+// The AWS config the aws-non-sso vectors are judged against: which profiles count as AWS SSO. The
+// guard reads $AWS_CONFIG_FILE, so the corpus never touches a real ~/.aws/config.
+const AWS_CONFIG = `\
+[default]
+sso_session = corpus
+sso_account_id = 111111111111
+sso_role_name = ReadOnly
+region = eu-west-2
+
+[profile corpus-sso.AdministratorAccess]
+sso_session = corpus
+sso_account_id = 111111111111
+sso_role_name = AdministratorAccess
+
+[profile corpus-sso-legacy]
+sso_start_url = https://corpus.awsapps.com/start
+sso_region = eu-west-2
+sso_account_id = 111111111111
+sso_role_name = ReadOnly
+
+[profile corpus-sso-util]
+credential_process = aws-sso-util credential-process --profile corpus-sso.AdministratorAccess
+
+[profile corpus-static-process]
+credential_process = /usr/local/bin/fetch-static-keys
+
+[profile corpus-static-admin]
+region = eu-west-2
+s3 =
+  max_concurrent_requests = 20
+
+[sso-session corpus]
+sso_start_url = https://corpus.awsapps.com/start
+sso_region = eu-west-2
+`;
+const AWS_DIR = mkdtempSync(join(tmpdir(), "loop-guard-aws-corpus-"));
+const AWS_CONFIG_PATH = join(AWS_DIR, "config");
+writeFileSync(AWS_CONFIG_PATH, AWS_CONFIG);
+process.env.AWS_CONFIG_FILE = AWS_CONFIG_PATH;
+after(() => rmSync(AWS_DIR, { recursive: true, force: true }));
+
 const SYMMETRIC_VECTORS = CORPUS.vectors.filter((v) => v.harnesses === undefined);
 
-// Vectors allowed by the four promoted every-role guards (and thus allowed for root),
+// Vectors allowed by the five promoted every-role guards (and thus allowed for root),
 // but intentionally blocked for lanes by lane-only GitHub secret/API write rules.
 const LANE_ONLY_DENY_IDS = new Set([
   "revoked-secret-allow-other-secret",
@@ -66,6 +109,7 @@ const RULE_DENY_NEEDLES: Record<string, RegExp> = {
   "codex-staging": /machine-local/i,
   "native-config-dir": /CLAUDE_CONFIG_DIR/,
   "repl-unicode-escape": /\\u\{1b\}/,
+  "aws-non-sso": /aws sso login/,
 };
 
 test("command-guard corpus metadata and unique vector ids", () => {
@@ -83,7 +127,7 @@ for (const role of ["root", "lane"] as const satisfies readonly Role[]) {
       await t.test(vector.id, () => {
         const command = expand(vector.command) ?? "";
         const cwd = expand(vector.cwd) ?? REPO;
-        const lane: LaneContext = { cwd, repoRoot: fakeRepoRoot };
+        const lane: LaneContext = { cwd, repoRoot: fakeRepoRoot, awsProfileIsSso };
         const decision = evaluateBashCommand(command, role, 0, lane);
         const expectDeny = vector.expect === "deny" || (role === "lane" && LANE_ONLY_DENY_IDS.has(vector.id));
         assert.equal(
