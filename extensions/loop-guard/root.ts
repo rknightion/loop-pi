@@ -21,7 +21,7 @@ import { C3_AGENTS, SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateBgWait, e
 import { bindRequiredLauncher, pinLaneDefinitions, readManagedLabel, unpinnedLaneReason, type LanePin } from "./launcher-pin.ts";
 import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { isSubagentWakeRun } from "../loop-continuation/state.ts";
-import { bashProtectedPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
+import { awsProfileIsSso, bashProtectedPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { capturePushExecutions, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush, type PushExecutionEvidence } from "./push-log.ts";
 import { guardBlock } from "./guard-tag.ts";
 
@@ -226,6 +226,7 @@ export default function (pi: ExtensionAPI) {
       cwd: ctx.cwd,
       inWorktree: worktreeContains(ctx.cwd),
       repoRoot: repoRootOf,
+      awsProfileIsSso,
       proto: p2,
       protectedPath: p2 ? bashProtectedPath("root", ctx.cwd, runDir) : undefined,
     });

@@ -8,7 +8,7 @@
 // `<run dir>/worktrees/<lane-id>/` (S9): the files inside a lane's worktree are the lane's own
 // work and stay writable; everything else under the run dir is written only by the harness.
 
-import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, basename as pathBasename, isAbsolute, join, resolve } from "node:path";
 import { isLoopControlPath, rootControlReason } from "./rules.ts";
@@ -37,6 +37,60 @@ export function repoRootOf(dir: string): string | undefined {
     if (parent === current) return undefined;
     current = parent;
   }
+}
+
+/** The sections of an AWS config file (section name to its lower-cased keys and values), read the way
+ *  Python's `configparser` reads one: `=` or `:` separate a key from its value, an indented line
+ *  continues the key above it (the nested `s3 =` settings), and a full-line `#` or `;` is a comment.
+ *  A file with a line that is neither, or a key before the first section, cannot be read: undefined. */
+export function parseAwsConfig(text: string): Map<string, Map<string, string>> | undefined {
+  const sections = new Map<string, Map<string, string>>();
+  let section: Map<string, string> | undefined;
+  let key: string | undefined;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    if (section !== undefined && key !== undefined && /^\s/.test(raw)) {
+      section.set(key, `${section.get(key) ?? ""}\n${line}`);
+      continue;
+    }
+    const header = /^\[(.+)\]/.exec(line);
+    if (header) {
+      section = sections.get(header[1]) ?? new Map<string, string>();
+      sections.set(header[1], section);
+      key = undefined;
+      continue;
+    }
+    const pair = /^([^=:]*?)\s*[=:]\s*(.*)$/.exec(line);
+    if (section === undefined || pair === null || pair[1] === "") return undefined;
+    key = pair[1].toLowerCase();
+    section.set(key, pair[2]);
+  }
+  return sections;
+}
+
+const AWS_SSO_KEYS = ["sso_session", "sso_start_url", "sso_account_id"];
+
+/** True when `profile` is named in the AWS config file (`$AWS_CONFIG_FILE`, else `~/.aws/config`) as an AWS
+ *  SSO profile: its section has an SSO key, or a `credential_process` that runs aws-sso-util. A profile the
+ *  file does not name, and a file that cannot be read, are not SSO. The shared credentials file is never read. */
+export function awsProfileIsSso(profile: string): boolean {
+  const configured = process.env.AWS_CONFIG_FILE || "~/.aws/config";
+  const path = configured === "~" || configured.startsWith("~/") ? join(homedir(), configured.slice(1)) : configured;
+  let sections: Map<string, Map<string, string>> | undefined;
+  try {
+    sections = parseAwsConfig(readFileSync(path, "utf-8"));
+  } catch {
+    return false;
+  }
+  if (sections === undefined) return false;
+  for (const name of profile === "default" ? ["default", "profile default"] : [`profile ${profile}`]) {
+    const keys = sections.get(name);
+    if (keys === undefined) continue;
+    if (AWS_SSO_KEYS.some((k) => keys.get(k))) return true;
+    if (keys.get("credential_process")?.includes("aws-sso-util")) return true;
+  }
+  return false;
 }
 
 /** The standing-authority registry (SEAMS S11), written only by the planner. */

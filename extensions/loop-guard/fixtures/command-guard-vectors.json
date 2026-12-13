@@ -1011,6 +1011,282 @@
       "expect": "deny"
     },
     {
+      "id": "aws-non-sso-incident-profile-loop",
+      "rule": "aws-non-sso",
+      "command": "for p in default corpus-unlisted.AdministratorAccess corpus-static-admin; do echo \"=== $p ===\"; AWS_PROFILE=$p aws sts get-caller-identity 2>&1 || true; done",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-prefix-static-profile",
+      "rule": "aws-non-sso",
+      "command": "AWS_PROFILE=corpus-static-admin aws sts get-caller-identity",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-profile-flag-missing-profile",
+      "rule": "aws-non-sso",
+      "command": "aws s3 ls --profile corpus-missing-root",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-profile-flag-equals-static-profile",
+      "rule": "aws-non-sso",
+      "command": "aws --profile=corpus-static-admin sts get-caller-identity",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-export-missing-profile",
+      "rule": "aws-non-sso",
+      "command": "export AWS_PROFILE=nonexistent",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-declare-static-profile",
+      "rule": "aws-non-sso",
+      "command": "declare -x AWS_PROFILE=corpus-static-admin",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-default-profile-variable",
+      "rule": "aws-non-sso",
+      "command": "AWS_DEFAULT_PROFILE=corpus-static-admin aws s3 ls",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-non-sso-credential-process",
+      "rule": "aws-non-sso",
+      "command": "AWS_PROFILE=corpus-static-process aws sts get-caller-identity",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-bash-c-variable-profile",
+      "rule": "aws-non-sso",
+      "command": "bash -c 'AWS_PROFILE=$p aws sts get-caller-identity'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-substituted-profile",
+      "rule": "aws-non-sso",
+      "command": "AWS_PROFILE=$(cat profile.txt) aws sts get-caller-identity",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-static-access-key-prefix",
+      "rule": "aws-non-sso",
+      "command": "AWS_ACCESS_KEY_ID=AKIA... aws sts get-caller-identity",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-static-secret-key-env",
+      "rule": "aws-non-sso",
+      "command": "env AWS_SECRET_ACCESS_KEY=x aws s3 ls",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-shared-credentials-file-export",
+      "rule": "aws-non-sso",
+      "command": "export AWS_SHARED_CREDENTIALS_FILE=/tmp/creds",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-configure-list-profiles",
+      "rule": "aws-non-sso",
+      "command": "aws configure list-profiles",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-configure-export-credentials",
+      "rule": "aws-non-sso",
+      "command": "aws configure export-credentials --profile corpus-sso.AdministratorAccess",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-configure-import",
+      "rule": "aws-non-sso",
+      "command": "aws configure import --csv file://keys.csv",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-configure-get-secret",
+      "rule": "aws-non-sso",
+      "command": "aws configure get aws_secret_access_key",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-configure-set-access-key",
+      "rule": "aws-non-sso",
+      "command": "aws configure set profile.corpus-sso-legacy.aws_access_key_id AKIA...",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-configure-interactive",
+      "rule": "aws-non-sso",
+      "command": "aws configure",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-grep-credentials-file",
+      "rule": "aws-non-sso",
+      "command": "grep -E '^\\[' ~/.aws/credentials",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-cat-home-credentials-file",
+      "rule": "aws-non-sso",
+      "command": "cat $HOME/.aws/credentials",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-copy-absolute-credentials-file",
+      "rule": "aws-non-sso",
+      "command": "cp {macos_home}/.aws/credentials /tmp/c",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-inline-python-credentials-file",
+      "rule": "aws-non-sso",
+      "command": "python3 -c 'import os; print(open(os.path.expanduser(\"~/.aws/credentials\")).read())'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-redirect-read-credentials-file",
+      "rule": "aws-non-sso",
+      "command": "cat < ~/.aws/credentials",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-redirect-append-credentials-file",
+      "rule": "aws-non-sso",
+      "command": "printf '[default]\\naws_access_key_id = x\\n' >> $HOME/.aws/credentials",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-heredoc-mentions-credentials-file",
+      "rule": "aws-non-sso",
+      "command": "cat <<'EOF'\nNever read ~/.aws/credentials.\nEOF",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-default-chain",
+      "rule": "aws-non-sso",
+      "command": "aws sts get-caller-identity",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-sso-session-profile",
+      "rule": "aws-non-sso",
+      "command": "AWS_PROFILE=corpus-sso.AdministratorAccess aws eks list-clusters",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-sso-start-url-profile",
+      "rule": "aws-non-sso",
+      "command": "export AWS_PROFILE=corpus-sso-legacy",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-aws-sso-util-profile",
+      "rule": "aws-non-sso",
+      "command": "aws --profile corpus-sso-util s3 ls",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-sso-default-profile",
+      "rule": "aws-non-sso",
+      "command": "AWS_PROFILE=default aws s3 ls",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-sso-login",
+      "rule": "aws-non-sso",
+      "command": "aws sso login --profile corpus-sso.AdministratorAccess",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-aws-sso-util",
+      "rule": "aws-non-sso",
+      "command": "aws-sso-util check",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-configure-get-region",
+      "rule": "aws-non-sso",
+      "command": "aws configure get region",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-configure-sso",
+      "rule": "aws-non-sso",
+      "command": "aws configure sso",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-grep-config-file",
+      "rule": "aws-non-sso",
+      "command": "grep -E '^\\[' ~/.aws/config",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-unrelated-profile-words",
+      "rule": "aws-non-sso",
+      "command": "grep -rn profile docs/ && npm config get profile && echo \"AWS_PROFILE=$AWS_PROFILE\"",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-unset-and-print",
+      "rule": "aws-non-sso",
+      "command": "unset AWS_ACCESS_KEY_ID AWS_PROFILE; printenv AWS_PROFILE",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-commit-message-mentions",
+      "rule": "aws-non-sso",
+      "command": "git commit -m 'Never read ~/.aws/credentials or run aws --profile corpus-static-admin' -- docs/aws.md",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-config-file-prefix",
+      "rule": "aws-non-sso",
+      "command": "AWS_CONFIG_FILE=/tmp/static-config aws --profile corpus-sso.AdministratorAccess sts get-caller-identity",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-config-file-export",
+      "rule": "aws-non-sso",
+      "command": "export AWS_CONFIG_FILE=/tmp/static-config",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-config-file-env",
+      "rule": "aws-non-sso",
+      "command": "env AWS_CONFIG_FILE=/tmp/static-config aws sts get-caller-identity",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-redirect-inside-bash-c",
+      "rule": "aws-non-sso",
+      "command": "bash -c 'cat < ~/.aws/credentials'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-commit-message-quotes-redirect",
+      "rule": "aws-non-sso",
+      "command": "git commit -m 'Document cat < ~/.aws/credentials as forbidden' -- docs/aws.md",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-quoted-redirect-text-to-file",
+      "rule": "aws-non-sso",
+      "command": "printf '%s\\n' 'never: cat < ~/.aws/credentials' > docs/aws-note.md",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-heredoc-body-redirect-text",
+      "rule": "aws-non-sso",
+      "command": "cat <<'EOF' > docs/aws-note.md\nNever run: cat < ~/.aws/credentials\nEOF",
+      "expect": "allow"
+    },
+    {
       "id": "parser-fail-closed-ansi-c-quote-git-add-bulk",
       "rule": "parser-fail-closed",
       "harnesses": [
