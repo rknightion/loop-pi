@@ -175,14 +175,14 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.2-astra)$", "name": "gpt-6"}` | the only models the root and lanes may run |
+| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra)$", "name": "gpt-6"}` | the only models the root and lanes may run |
 | `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model, and the fallback when a session selects one outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
 | `planUsage` | `{"enabled": false, "minIntervalMs": 300000}` | show the ChatGPT plan usage in the root's loop panel and let a quota failure wait for a used-up window's reset; at most one status read per `minIntervalMs` (floor 60000); see `extensions/SEAMS.md` "Plan usage" |
 | `telemetry` | `{"exportTimeoutMs": 2000}` | the request timeout (500 to 2000 ms) the launcher gives the telemetry extension, so a session's exit flush (about twice it) stays under pi-subagents' 5 s child shutdown bound; see `extensions/SEAMS.md` "Telemetry" |
 
-The agent files name `openai/gpt-6.2-sol` and `openai/gpt-6.2-astra`; the default family still admits `openai/gpt-6.1-terra` so a home installed before the lanes moved to `gpt-6.2-sol` keeps running. If you use another family, replace the agent files
+The agent files name `openai/gpt-6.2-sol` and `openai/gpt-6.3-astra`; the default family still admits `openai/gpt-6.1-terra` so a home installed before the lanes moved to `gpt-6.2-sol` keeps running. If you use another family, replace the agent files
 through the overlay and set `modelFamily` and `rootRoute` to match; the installer refuses a build
 where they disagree.
 
@@ -193,7 +193,7 @@ where they disagree.
 | `worker` | `gpt-6.2-sol` / medium | yes | the default route for every task, guarded paths included; one task in its own worktree, handed back as an uncommitted candidate |
 | `composer` | `gpt-6.2-sol` / medium | yes | composes reviewed candidates into a landing batch, or writes a board batch; commits locally only and returns the commit SHA; spawns nothing |
 | `senior` | `gpt-6.2-sol` / high | yes | freezing a shared contract, an unknown cause, a security or privacy call, a design return, or a worker or composer failure escalated by the root |
-| `senior-escalation` | `gpt-6.2-astra` / high | yes | the same work after repair rounds failed, or when the owner names it |
+| `senior-escalation` | `gpt-6.3-astra` / high | yes | the same work after repair rounds failed, or when the owner names it |
 | `reviewer` | `gpt-6.2-sol` / high | no | reads a diff or patch and returns PASS or FAIL with findings by severity |
 | `scout` | `gpt-6.2-sol` / medium | no | read-only mapping, sweeps, wave drafts, CI or log reduction |
 
@@ -320,7 +320,7 @@ bytes, and an unknown field's error lists the event's allowed fields.
 
 ## Limits, stated plainly
 
-- **Pinned pi.** The runtime is pinned to `@earendil-works/pi-coding-agent` 1.9.1 and
+- **Pinned pi.** The runtime is pinned to `@earendil-works/pi-coding-agent` 1.10.0 and
   pi-subagents 0.90.0. The extensions use pi's extension API, which still changes between minor
   releases; a bump means re-running the tests and a real loop, not just the installer.
 - **Not a sandbox.** loop-guard is a fence against honest mistakes, parsed from the command text.
