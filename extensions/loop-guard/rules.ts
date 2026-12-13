@@ -1132,6 +1132,18 @@ function runsStdinAsScript(tokens: string[], rawSegment: string[]): boolean {
   return SHELL_BINARIES.has(head) || head === "eval" || head === "source" || head === ".";
 }
 
+/** The texts `echo`/`printf` (given these arguments) may print for a shell to run: the joined output,
+ *  and each argument alone (a `printf` format hides the real text behind `%s`). */
+function printedScripts(producer: string, args: string[]): string[] {
+  let words = args;
+  if (producer === "echo") {
+    while (words.length > 0 && /^-[neE]+$/.test(words[0])) words = words.slice(1);
+  } else {
+    words = words.map((word) => word.replace(/\\n/g, "\n"));
+  }
+  return words.length > 1 ? [words.join(" "), ...words] : words;
+}
+
 export function parseCommand(
   command: string,
   role?: Role,
@@ -1431,6 +1443,20 @@ export function parseCommand(
         const nextReceiver = stripWrappers(cleaned[s + 1] ?? []);
         if (readsScriptFromStdin(nextReceiver, true)) {
           pipedInterpreterInputs.push(stripped.slice(1).join(" "));
+        }
+        // Text printed into a shell is that shell's script, exactly as a heredoc
+        // body is: judge it with the same rules. Text only printed stays inert.
+        let runAsScript = false;
+        for (let r = s + 1; r < cleaned.length; r++) {
+          if (runsStdinAsScript(stripWrappers(cleaned[r]), cleaned[r])) runAsScript = true;
+          if (!pipesToNext[r] || stdoutRedirected[r]) break;
+        }
+        if (runAsScript) {
+          for (const script of printedScripts(producer, stripped.slice(1))) {
+            const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
+            if (!nested) return null;
+            absorb(nested);
+          }
         }
       }
     }

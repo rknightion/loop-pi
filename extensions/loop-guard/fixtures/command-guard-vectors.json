@@ -1287,6 +1287,24 @@
       "expect": "allow"
     },
     {
+      "id": "aws-non-sso-echo-piped-into-shell",
+      "rule": "aws-non-sso",
+      "command": "echo 'AWS_PROFILE=other aws sts get-caller-identity' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-piped-into-shell",
+      "rule": "aws-non-sso",
+      "command": "printf '%s\\n' 'aws --profile other s3 ls' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-piped-into-non-shell",
+      "rule": "aws-non-sso",
+      "command": "echo 'AWS_PROFILE=other aws s3 ls' | tee notes.txt",
+      "expect": "allow"
+    },
+    {
       "id": "parser-fail-closed-ansi-c-quote-git-add-bulk",
       "rule": "parser-fail-closed",
       "harnesses": [
