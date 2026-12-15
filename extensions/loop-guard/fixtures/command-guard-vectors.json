@@ -1305,6 +1305,714 @@
       "expect": "allow"
     },
     {
+      "id": "aws-non-sso-allow-printf-sso-profile-template-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile %s sts get-caller-identity\\n' corpus-sso.AdministratorAccess | sh",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-printf-sso-profile-template-into-eval-bash-judged-strictly",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile %s s3 ls\\n' corpus-sso.AdministratorAccess | eval bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-sso-profile-template-into-bash-c-bash-judged-strictly",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile %s s3 ls\\n' corpus-sso.AdministratorAccess | bash -c 'bash'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-printf-q-quoted-text-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q\\n' 'x; aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-printf-q-quoted-text-into-zsh",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q\\n' 'x; aws --profile corpus-missing-root s3 ls' | zsh",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-printf-q-quoted-extra-argument",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q\\n' x 'aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-printf-q-whole-command-one-word",
+      "rule": "aws-non-sso",
+      "command": "printf '%q\\n' 'aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-eval-cat",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | eval 'cat'",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-herestring-into-eval-cat",
+      "rule": "aws-non-sso",
+      "command": "eval 'cat' <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-bash-script-file",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-printf-into-sh-script-file",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile corpus-missing-root s3 ls\\n' | sh /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-herestring-into-bash-script-file",
+      "rule": "aws-non-sso",
+      "command": "bash /dev/null <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-bash-options-then-script-file",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -eo pipefail script.sh",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-bash-double-dash-script-file",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -- script.sh",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-source-file",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | source ./setup.sh",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-printf-missing-profile-template-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile %s sts get-caller-identity\\n' corpus-missing-root | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-template-without-argument-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile %s sts get-caller-identity\\n' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-double-dash-template-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf -- 'aws --profile %s sts get-caller-identity\\n' corpus-missing-root | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-format-literal-beside-q-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile corpus-missing-root %q\\n' x | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-then-s-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q; aws --profile %s s3 ls\\n' x corpus-missing-root | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-s-unquoted-text-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %s\\n' 'x; aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-b-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%b\\n' 'aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-b-hex-escapes-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%b' 'aws\\x20--profile\\x20corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-format-hex-escapes-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws\\x20--profile\\x20corpus-missing-root s3 ls\\n' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-format-zsh-octal-into-zsh",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws \\0055\\0055profile corpus-missing-root s3 ls\\n' | zsh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-format-newline-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo hi\\naws --profile corpus-missing-root s3 ls\\n' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-format-reused-for-extra-argument",
+      "rule": "aws-non-sso",
+      "command": "printf '%s\\n' 'echo ok' 'aws --profile corpus-missing-root s3 ls' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-command-split-over-arguments",
+      "rule": "aws-non-sso",
+      "command": "printf '%s %s\\n' aws '--profile corpus-missing-root s3 ls' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-star-width-argument-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf '%*s\\n' 3 'aws --profile corpus-missing-root s3 ls' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-c-then-s-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf '%c\\n%s\\n' a 'aws --profile corpus-missing-root s3 ls' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-eval-q-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'eval %q\\n' 'aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-bash-c-q-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'bash -c %q\\n' 'aws --profile corpus-missing-root s3 ls' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-template-into-eval-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile %s s3 ls\\n' corpus-missing-root | eval bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-template-into-bash-c-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'aws --profile %s s3 ls\\n' corpus-missing-root | bash -c 'bash'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-from-subshell-into-bash",
+      "rule": "aws-non-sso",
+      "command": "(printf 'aws --profile corpus-missing-root s3 ls\\n') | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-eval-bash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | eval 'bash'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-eval-bash-dash-s",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | eval bash -s",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-eval-sh-dash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | eval 'sh -'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-eval-cat-into-bash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | eval 'cat | bash'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-herestring-into-eval-bash",
+      "rule": "aws-non-sso",
+      "command": "eval 'bash' <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-c-bash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -c 'bash'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-c-cat-into-sh",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -c 'cat | sh'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-dash-s-with-argument",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -s /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-cluster-s-with-argument",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -xs foo",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-dev-stdin",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/stdin",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-dev-fd-0",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/fd/0",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-proc-self-fd-0",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash /proc/self/fd/0",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-relative-dev-stdin",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash ../../dev/stdin",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-variable-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash \"$script\"",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-sh-dash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sh -",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-double-dash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-option-o-value",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -o errexit",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-cluster-o-value",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -eo pipefail",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-shopt-value",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -O extglob",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-rcfile-value",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --rcfile /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-cat-into-bash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | cat | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-subshell-bash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | (bash)",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-source-dev-stdin",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | source /dev/stdin",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-e-newline-into-bash",
+      "rule": "aws-non-sso",
+      "command": "echo -e 'echo hi\\naws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-n-into-bash",
+      "rule": "aws-non-sso",
+      "command": "echo -n 'aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-herestring-into-bash-dev-stdin",
+      "rule": "aws-non-sso",
+      "command": "bash /dev/stdin <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-herestring-into-bash-dash-s-with-argument",
+      "rule": "aws-non-sso",
+      "command": "bash -s /dev/null <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-plus-s-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash +s /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-herestring-into-bash-plus-s-script",
+      "rule": "aws-non-sso",
+      "command": "bash +s /dev/null <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-plus-is-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash +is /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-plus-xs-argument",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash +xs foo",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-bash-plus-c-command",
+      "rule": "aws-non-sso",
+      "command": "bash +c 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-plus-c-bash",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash +c bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-ansi-c-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" $' #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-locale-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" $\" #\" | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-variable-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" \"$x\" | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-substitution-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" \"$(echo ' #')\" | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-backtick-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" `echo x` | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-glob-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" * | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-brace-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" {a,b} | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-tilde-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%s'; aws --profile corpus-missing-root s3 ls\\n\" ~ | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-ansi-c-format-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf $'aws --profile %s s3 ls\\n' corpus-missing-root | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-ansi-c-format-sso-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf $'aws --profile %s s3 ls\\n' corpus-sso.AdministratorAccess | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-ansi-c-argument-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q; aws --profile corpus-missing-root s3 ls\\n' $'x' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-through-xargs-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%q\\n' 'aws --profile corpus-missing-root s3 ls' | xargs | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-into-xargs-bash-c",
+      "rule": "aws-non-sso",
+      "command": "printf '%q\\n' 'aws --profile corpus-missing-root s3 ls' | xargs bash -c",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-through-cat-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q\\n' 'aws --profile corpus-missing-root s3 ls' | cat | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-through-sed-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q\\n' 'x; aws --profile corpus-missing-root s3 ls' | sed 's/^echo //' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-into-eval-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q\\n' 'x; aws --profile corpus-missing-root s3 ls' | eval bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-into-bash-c-xargs-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%q\\n' 'aws --profile corpus-missing-root s3 ls' | bash -c 'xargs | bash'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-into-env-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%q\\n' 'aws --profile corpus-missing-root s3 ls' | env xargs bash -c",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-c-conversion-comment-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%c; aws --profile corpus-missing-root s3 ls\\n' 'echo #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-precision-one-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%.1s; aws --profile corpus-missing-root s3 ls\\n' 'echo #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-precision-zero-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%.0s aws --profile corpus-missing-root s3 ls\\n' 'echo #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-precision-splices-command-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf '%.3s --profile corpus-missing-root s3 ls\\n' awsXXX | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-star-precision-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%.*s; aws --profile corpus-missing-root s3 ls\\n' 1 'echo #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-width-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%5s; aws --profile corpus-missing-root s3 ls\\n' 'echo #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-numeric-conversion-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%d; aws --profile corpus-missing-root s3 ls\\n' 'echo #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-b-comment-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%b; aws --profile corpus-missing-root s3 ls\\n' 'echo #\\c' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-missing-argument-into-zsh",
+      "rule": "aws-non-sso",
+      "command": "printf '%q aws --profile corpus-missing-root s3 ls\\n' | zsh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-time-conversion-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%(%s)T; aws --profile corpus-missing-root s3 ls\\n' 'echo #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-format-c-escape-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo #\\c\\naws --profile corpus-missing-root s3 ls\\n' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-inside-single-quotes-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf \"echo '%q'; aws --profile corpus-missing-root s3 ls\\n\" ' #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-inside-double-quotes-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo \"%q\"; aws --profile corpus-missing-root s3 ls\\n' '\" #' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-after-backslash-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo \\\\%q; aws --profile corpus-missing-root s3 ls\\n' \"' #\" | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-after-dollar-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo $%q; aws --profile corpus-missing-root s3 ls\\n' \"' #\" | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-in-comment-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '# %q\\naws --profile corpus-missing-root s3 ls\\n' x | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-q-control-character-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf 'echo %q; aws --profile corpus-missing-root s3 ls\\n' \"$(printf 'a\\tb')\" | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-rcfile-stdin-interactive-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --rcfile /dev/stdin -i /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-init-file-stdin-interactive-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --init-file /dev/stdin -i /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-rcfile-stdin-interactive-c",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --rcfile /dev/stdin -ic true",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-env-stdin-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | BASH_ENV=/dev/stdin bash /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-env-bash-env-stdin-c",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | env BASH_ENV=/dev/stdin bash -c true",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-sh-env-stdin-interactive",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | ENV=/dev/stdin sh -i /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-rcfile-process-substitution",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --rcfile <(cat) -i /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-process-substitution-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash <(cat)",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-env-stdin-c-stdout-redirected",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | BASH_ENV=/dev/stdin bash -c 'echo hi' > /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-bash-rcfile-file-interactive-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --rcfile /etc/bashrc -i /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-bash-env-file-script",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | BASH_ENV=/etc/bashenv bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-sso-profile-into-bash-rcfile-stdin-c",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-sso.AdministratorAccess s3 ls' | bash --rcfile /dev/stdin -ic true",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-bash-c-not-reading-stdin",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash -c 'echo hi'",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-printf-q-format-with-dollar-judged-strictly",
+      "rule": "aws-non-sso",
+      "command": "printf 'x=%q; echo \"$x\"\\n' 'aws --profile corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-printf-width-without-aws-into-bash",
+      "rule": "aws-non-sso",
+      "command": "printf '%5s\\n' hello | bash",
+      "expect": "allow"
+    },
+    {
       "id": "parser-fail-closed-ansi-c-quote-git-add-bulk",
       "rule": "parser-fail-closed",
       "harnesses": [
