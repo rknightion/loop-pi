@@ -4,7 +4,7 @@
 // The choice lives in `<run dir>/speed.json`, which the lanes read (loop-guard/lane.ts); without a run
 // dir only the root's own tier applies.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { formatSpeed, parseTier, readSpeed, shortSpeed, STANDARD, TIERS, withTier, writeSpeed, type Speed, type Tier } from "./tier.ts";
+import { formatSpeed, parseTier, readSpeed, shortSpeed, STANDARD, TIERS, tierHook, writeSpeed, type Speed, type Tier } from "./tier.ts";
 
 /** loop-status asks for the tiers to show; the reply is `{root, lanes}` short names, or null without a run dir. */
 export const QUERY_CHANNEL = "speed:query";
@@ -28,6 +28,9 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
   const runDir = deps.runDir ?? (() => process.env.LOOP_PI_RUN_DIR || undefined);
   let speed: Speed = { ...STANDARD };
   let ui: Ctx | null = null;
+  const noteLanes = () => {
+    if (runDir() && speed.lanes === "ultrafast") ui?.ui.notify("Astra lanes will use Standard instead of Ultrafast.", "warning");
+  };
 
   const show = () => {
     try {
@@ -49,6 +52,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     speed = next;
     const dir = runDir();
     if (dir) writeSpeed(dir, speed);
+    noteLanes();
     try {
       pi.appendEntry(ENTRY_TYPE, { root: speed.root, lanes: speed.lanes });
     } catch {
@@ -75,6 +79,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     const saved = readSpeed(runDir());
     if (saved) {
       speed = saved;
+      noteLanes();
       show();
       return;
     }
@@ -86,7 +91,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     }
   });
 
-  pi.on("before_provider_request", (event) => withTier(event.payload, speed.root));
+  pi.on("before_provider_request", tierHook("root", () => speed.root));
 
   pi.registerCommand("speed", {
     description: "Set the OpenAI speed tier for the root or the lanes: /speed [root|lanes|both] [standard|fast|ultrafast]",

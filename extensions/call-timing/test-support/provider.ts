@@ -11,7 +11,7 @@ export default function (pi: ExtensionAPI) {
     void (async () => {
       const script = JSON.parse(readFileSync(process.env.LOOP_PI_TIMING_SCRIPT!, "utf8"));
       const message = { ...fauxAssistantMessage(""), provider: model.provider, model: model.id, api: model.api, timestamp: Date.now() };
-      const payload = await options?.onPayload?.({ fixture: true }, model) as { service_tier?: string } | undefined;
+      const payload = await options?.onPayload?.({ fixture: true, model: script.wireModel ?? model.id }, model) as { service_tier?: string } | undefined;
       for (const headers of script.responses ?? []) await options?.onResponse?.({ status: 200, headers }, model);
       output.push({ type: "start", partial: message });
       const kind = script.kind ?? "text";

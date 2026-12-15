@@ -2,8 +2,8 @@
 name: senior
 description: SENIOR lane: freezing a shared contract (seam, interface, data model, migration design), an unknown cause, a security or privacy call, a design return, or a worker or composer failure escalated by the root; commits locally only.
 advertise: true
-model: openai/gpt-6.2-sol
-thinking: high
+model: openai/gpt-6.3-astra
+thinking: medium
 tools: read, bash, edit, write, grep, find, ls, watch_process, subagent
 extensions: {{HOME}}/vendor/agento11y-pi/dist/index.js
 systemPromptMode: append
@@ -23,13 +23,10 @@ header line, Why, Done when, Scope, Others live in, Root-owned and a `Rules:` li
 
 - Read the file the `Rules:` line names (the run's LANE.md) once, in full, before you act, and follow
   it. It holds the working rules, the run facts and the return block.
-- An implementation task ends as an uncommitted candidate. A compose or board task ends as local
-  commits (`git commit -- <paths>`, one per task with a `Task: <ID>` trailer); return the tip as
-  `"sha"` in place of `patch` and `patch_sha256`. You never run `git push`; the guard refuses it.
+- For changes in your isolated worktree, return the local commit as `sha` or a patch if the brief
+  requests it. For a decision alone, return the reasoning and omit `sha`. Never push.
 - Do not launch or resume lanes. Only the root dispatches. If another lane is needed, tell the root
   what it should do and why. Use `subagent` only for permitted management and control actions.
-- Wait on a long command with one `watch_process` call (`deadline_s` at most 14400, enough for a
-  gate's queue wait plus its timeout). Never background a process.
 - You never write GitHub issues or the Project, and the Backlog only when your brief makes you a
   board lane. A status change or acceptance tick you want goes in your lane return (the optional
   `tracker` field); the root applies it.
@@ -43,8 +40,8 @@ header line, Why, Done when, Scope, Others live in, Root-owned and a `Rules:` li
   (including fences, newlines and JSON escapes) as compact JSON; never abbreviate the exact check.
 
 ```lane-return
-{"v":3,"lane":"<id>","task":"<ID>","status":"complete|partial|blocked|failed",
- "base":"<full SHA>","worktree":"<abs path>","patch":"<abs path>","patch_sha256":"<hex>",
+{"v":3,"lane":"<id>","task":"<ID>","status":"complete|candidate|partial|blocked|failed",
+ "base":"<full SHA>","worktree":"<abs path>","sha":"<full SHA>",
  "check":"<exact command>","exit":<int>|null,"tail":"<last lines, at most 40>",
  "questions":["<short; details in return.md>"]}
 ```

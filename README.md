@@ -105,7 +105,9 @@ The pi extensions, a home template and the CLI tools:
 - `extensions/speed` sets the OpenAI speed (Standard, Fast or Ultrafast) for the root and for the lanes.
   A terminal launch asks for both (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
   `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
-  the run dir before every request.
+  the run dir before every request. On `gpt-6.3-astra` an Ultrafast selection produces a warning
+  and uses Standard for that request. This also applies after resume. Other models keep the
+  selected speed. Fast still requests `priority`.
 - `extensions/plan-usage` (off by default) shows the ChatGPT plan usage on the loop panel's `plan` line,
   such as `82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`, or `codex ?` when it cannot be read. pi's own
   ChatGPT sign-in exposes no usage, so it reads the Codex CLI's sign-in (`auth.json` in `$CODEX_HOME`,
@@ -174,14 +176,16 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra)$", "name": "gpt-6"}` | the only models the root and lanes may run |
+| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra\|gpt-6-luna)$", "name": "gpt-6"}` | the only models the root and lanes may run |
 | `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model, and the fallback when a session selects one outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
 | `planUsage` | `{"enabled": false, "minIntervalMs": 300000}` | show the ChatGPT plan usage in the root's loop panel and let a quota failure wait for a used-up window's reset; at most one status read per `minIntervalMs` (floor 60000); see `extensions/SEAMS.md` "Plan usage" |
 | `telemetry` | `{"exportTimeoutMs": 2000}` | the request timeout (500 to 2000 ms) the launcher gives the telemetry extension, so a session's exit flush (about twice it) stays under pi-subagents' 5 s child shutdown bound; see `extensions/SEAMS.md` "Telemetry" |
 
-The agent files name `openai/gpt-6.2-sol` and `openai/gpt-6.3-astra`; the default family still admits `openai/gpt-6.1-terra` so a home installed before the lanes moved to `gpt-6.2-sol` keeps running. If you use another family, replace the agent files
+The default family retains `openai/gpt-6.1-terra` for existing homes. If an overlay pins the family
+or enabled models, include `openai/gpt-6-luna` for the new scout before upgrading.
+If you use another family, replace the agent files
 through the overlay and set `modelFamily` and `rootRoute` to match; the installer refuses a build
 where they disagree.
 
@@ -189,12 +193,12 @@ where they disagree.
 
 | Agent | Model / thinking | Writes | Job |
 |---|---|---|---|
-| `worker` | `gpt-6.2-sol` / medium | yes | the default route for every task, guarded paths included; one task in its own worktree, handed back as an uncommitted candidate |
-| `composer` | `gpt-6.2-sol` / medium | yes | composes reviewed candidates into a landing batch, or writes a board batch; commits locally only and returns the commit SHA; spawns nothing |
-| `senior` | `gpt-6.2-sol` / high | yes | freezing a shared contract, an unknown cause, a security or privacy call, a design return, or a worker or composer failure escalated by the root |
-| `senior-escalation` | `gpt-6.3-astra` / high | yes | the same work after repair rounds failed, or when the owner names it |
+| `worker` | `gpt-6.2-sol` / high | yes | routine implementation and repairs with a clear check |
+| `composer` | `gpt-6.2-sol` / high | yes | composes reviewed candidates into a landing batch or writes a board batch |
+| `senior` | `gpt-6.3-astra` / medium | yes | shared contracts, unexplained failures, security or privacy decisions and mistakes a check might miss |
+| `senior-escalation` | `gpt-6.3-astra` / medium | yes | the same work after repair rounds failed, or when the owner names it |
 | `reviewer` | `gpt-6.2-sol` / high | no | reads a diff or patch and returns PASS or FAIL with findings by severity |
-| `scout` | `gpt-6.2-sol` / medium | no | read-only mapping, sweeps, wave drafts, CI or log reduction |
+| `scout` | `gpt-6-luna` / high | no | a bounded lookup, CI or log reduction, or a single timed wait |
 
 Only the root launches or resumes lanes. For writing lanes (`worker`, `composer`, `senior`,
 `senior-escalation`), dispatch async `subagent {agent, task, worktree: true}` with a
@@ -212,8 +216,10 @@ working rules and the `lane-return` block. The installer appends `home/lane-poli
 lane rules, to every agent file that sets `inheritGlobalContext: false`.
 
 No lane pushes: the lane guard refuses `git push` and its wrappers whatever the agent, and every agent
-runs behind the `nopush` launcher as a second fence. Implementation lanes hand back an uncommitted
-candidate; compose and board lanes commit locally. When an install ships a different agent set, the
+runs behind the `nopush` launcher as a second fence. Writers return a full local commit `sha` from
+their own isolated tree. The root verifies the commit against the agreed base and owned paths.
+For a patch workflow, explicitly ask for `patch` and `patch_sha256` instead. A `candidate` means
+the change still needs hosted proof. When an install ships a different agent set, the
 installer moves any `agents/*.md` file in the home that the build no longer ships into
 `<home>/backups/agents-<timestamp>/` instead of deleting it, and `--check` reports it as `STALE`.
 

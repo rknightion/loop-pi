@@ -423,6 +423,8 @@ The installer's `DEFAULT_ROOT_ROUTE` is
 `{provider: "openai", model: "gpt-6.2-sol", thinking: "high"}`. Settings
 `loopPi.rootRoute` override those defaults. The generated model-root launcher places caller
 arguments last, after its provider, model and thinking flags, so explicit caller flags win.
+The default family also admits `gpt-6-luna` for scouts, `gpt-6.3-astra` for senior work and
+`gpt-6.1-terra` for existing homes. Agent files pin the route. Model overrides on a dispatch stay blocked.
 
 ## Recorded timing seam
 
@@ -889,9 +891,10 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   uploads are not serialised across processes.
   Ignore failures. The installer lays the script out only when an overlay provides it.
 - The agent set (the only names the root may spawn): `worker`, `composer`, `senior`,
-  `senior-escalation`, `reviewer`, `scout`. `composer` is a leaf with the lane capabilities of a
-  `senior` compose or board lane: its own worktree, a local commit and a `"sha"` return. It has no
-  `subagent` tool and is not in `senior`'s `allowedAgents`. The installer moves any other agent file in an installed home to
+  `senior-escalation`, `reviewer`, `scout`. Only the root launches or resumes lanes. Writers commit
+  locally in isolated worktrees and return a full `sha`. An explicit patch brief uses `patch` and
+  `patch_sha256` instead. Readers return neither. A `candidate` needs hosted proof before acceptance.
+  `complete`, `partial`, `blocked` and `failed` retain their meanings. The installer moves any other agent file in an installed home to
   `<home>/backups/agents-<UTC>/`.
 - Every agent file sets `inheritGlobalContext: false`; the installer appends the home's
   `lane-policy.md` after a `<!-- lane-policy -->` marker instead. An overlay may replace
@@ -1509,8 +1512,10 @@ off no file outside settings is read and nothing is fetched.
 `extensions/speed/` is a root-only extension (the installer's root extension set; it does nothing in a
 `PI_SUBAGENT_CHILD=1` process) that sets the OpenAI service tier the owner chose for the root and for
 the lanes. Tiers: `standard` (no `service_tier` is sent, so the provider's default applies), `fast`
-(`"priority"`) and `ultrafast` (`"ultrafast"`). Which tiers a model and account accept is the
-provider's business; nothing here checks it.
+(`"priority"`) and `ultrafast` (`"ultrafast"`). When either the request or the active model identifies
+`gpt-6.3-astra`, Ultrafast falls back to Standard and omits `service_tier`, even on a resumed run.
+The owner sees the exception on selecting Ultrafast for lanes. Affected sessions warn on the first
+request in a run of affected calls. The saved choice and panel still describe the requested tiers.
 
 - **State.** `<run dir>/speed.json`, `{root, lanes, at}`, replaced whole by rename (`speed/tier.ts`).
   The root writes it; the model cannot, as everything under the run dir outside a lane worktree is

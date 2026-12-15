@@ -28,6 +28,14 @@ test("normal and default mean standard; anything else is not a tier", () => {
   assert.equal(parseTier(undefined), undefined);
 });
 
+test("Astra drops Ultrafast including stale wire values but keeps Fast", () => {
+  const payload = { model: "gpt-6.3-astra", input: [], service_tier: "ultrafast" };
+  assert.deepEqual(withTier(payload, "ultrafast"), { model: payload.model, input: [] });
+  assert.deepEqual(withTier(payload, "fast"), { ...payload, service_tier: "priority" });
+  assert.equal(withTier(payload, "standard"), undefined);
+  assert.equal(payload.service_tier, "ultrafast");
+});
+
 test("the run file round-trips, is replaced whole and reads as nothing when absent or malformed", () => {
   const dir = fresh();
   assert.equal(readSpeed(dir), undefined);

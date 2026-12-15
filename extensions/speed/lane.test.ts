@@ -47,3 +47,20 @@ test("a lane asks for the run's lane tier at every request, and follows a change
   writeSpeed(runDir, { root: "ultrafast", lanes: "standard" });
   assert.deepEqual(send(), { model: "gpt-6.2-sol", input: [] }, "the root's tier never reaches a lane");
 });
+
+test("fresh and resumed Astra lanes warn and fall back on the first request, then follow Fast", () => {
+  writeSpeed(runDir, { root: "standard", lanes: "ultrafast" });
+  const notes: string[] = [];
+  const model = "gpt-6.3-astra";
+  const ctx = { model: { provider: "openai", id: model }, ui: { notify: (note: string) => notes.push(note) } };
+  const send = (hooks: ReturnType<typeof loadLane>) =>
+    hooks.reduce<unknown>((payload, h) => h({ payload }, ctx) ?? payload, { model });
+  const first = loadLane();
+  assert.deepEqual(send(first), { model });
+  assert.deepEqual(send(first), { model });
+  const resumed = loadLane();
+  assert.deepEqual(send(resumed), { model });
+  assert.equal(notes.filter((n) => /Astra.*Standard/.test(n)).length, 2);
+  writeSpeed(runDir, { root: "standard", lanes: "fast" });
+  assert.deepEqual(send(resumed), { model, service_tier: "priority" });
+});

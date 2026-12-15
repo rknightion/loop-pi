@@ -18,7 +18,7 @@ import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
 import { awsProfileIsSso, bashProtectedPath, isLoopControlToolPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { laneIdFromBrief, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush } from "./push-log.ts";
 import { capLaneAssistantMessage } from "../loop-state/return-cap.ts";
-import { readSpeed, withTier } from "../speed/tier.ts";
+import { readSpeed, tierHook } from "../speed/tier.ts";
 import { guardBlock } from "./guard-tag.ts";
 
 export { isLoopControlToolPath };
@@ -192,10 +192,7 @@ export default function (pi: ExtensionAPI) {
   installModelFamily(pi);
   // The owner's lane speed (SEAMS "Speed"), read before every request so a /speed change in the root
   // applies from this lane's next request. No run dir or no file: the provider's default tier.
-  pi.on("before_provider_request", (event) => {
-    const speed = readSpeed(runDir);
-    return speed ? withTier(event.payload, speed.lanes) : undefined;
-  });
+  pi.on("before_provider_request", tierHook("lane", () => readSpeed(runDir)?.lanes ?? "standard"));
   installRequestCeiling(pi);
   installRetryBackoff(pi);
 }

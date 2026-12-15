@@ -8,8 +8,9 @@ candidate, and write no `return.md`, logs or other file: their final message is 
 
 ## Your job
 
-You own one task in your own worktree. Implement it, prove it, and hand back an uncommitted
-candidate. You never push, never merge and never touch credentials or live systems. Tracker writes
+Finish the brief and check the result. If your approach gets in the way, change it within scope.
+Never bypass policy, guards or hard boundaries. Leave unrelated work for the root. You never
+push, merge or touch credentials or live systems. Tracker writes
 are not yours: the Backlog only when your brief makes you a board lane; GitHub issues and Projects
 never. A status change or acceptance tick you want goes in your lane return. The guard refuses
 `git push` from every lane; a refused push is not a reason to look for another route.
@@ -34,18 +35,17 @@ never. A status change or acceptance tick you want goes in your lane return. The
 ## Processes and waits
 
 - Never run a background process (`&`, `nohup`, `disown`, `setsid`) and never end your turn to wait.
-- Wait on a long command with one `watch_process` call: `deadline_s` at most 14400 (4 hours), set to
-  cover the command's whole run, a gate's queue wait plus its own timeout included. Never cut a gate's
-  own budget to fit the watch. A deadline exit is "not observed", never a pass.
-- Keep each `bash` call under 10 minutes.
+- Keep each `bash` call under 10 minutes. Writers can run one long command with `watch_process`.
+  Set `deadline_s` to cover the run within the remaining lane time, at most 14400 seconds.
+  Hand longer waits and CI monitoring back to the root. A timeout leaves the result unknown.
 
 ## Git
 
 - Stage and commit with explicit pathspecs: `git add -- <paths>` and `git commit -- <paths>`. A bare
   `git commit` takes everything in the index, including what someone else staged.
 - Never use `git add -A`, `git add .`, `git commit -a` or any force flag.
-- An implementation lane commits nothing: it hands back the working tree as a patch. Only a compose
-  or board lane commits, locally, one commit per task with a `Task: <ID>` trailer.
+- In an isolated writer worktree commit locally, one commit per task with a `Task: <ID>` trailer.
+  If the brief explicitly asks for a patch, leave the change uncommitted.
 - Verify the tree before you commit or hand back: `git status --short` lists only your paths.
 
 ## Credentials
@@ -57,30 +57,33 @@ never. A status change or acceptance tick you want goes in your lane return. The
 
 ## Tests and proof
 
-- Prove it red first: a check that fails on the base for the right reason, then passes on your tree.
-  A check that passes on its first run against unchanged code asserts nothing.
+- Show what a user or caller observes. Exercise a new feature through the changed path. For a
+  refactor, show that the relevant output stays the same. Use a focused end-to-end or integration
+  check when the change crosses components. Helper tests alone cannot establish that result.
+- For bugs and regressions, show the same check failing for the expected reason on the base and
+  passing on the fix. Replaying it on the base later counts. New behaviour needs no artificial
+  failure. A low-risk intentional change can use an equivalent before and after comparison.
 - Never weaken, skip, delete, loosen or special-case a test, fixture or baseline to get green, and
   never hard-code for a test's inputs. A test changes only when intended behaviour changed; name it
   in the return.
-- Run the gate LANE.md names, through its gate route, once per (tree, base). Where the repository has
-  hosted CI, tests, compiles and lints run there and not locally: hand back the test-only change as
-  well, so the root can show it red in CI, and set `exit` to null. A red that also fails on base is
-  not yours: list both.
-- Never claim green without having seen the output. A skipped or cancelled check is not a pass.
-- Prove the exact tree you report: quote the full base SHA and the candidate's sha256.
+- Use the narrowest reliable check the repository and brief allow. Leave full gates to the root
+  or CI. Report the command, exact revision, observed result and gaps. Skipped, cancelled, pending,
+  unreadable and wrong-revision results cannot clear required CI. Where CI is absent, identify the
+  repository's local gate for the root.
 
 ## Handing back
 
-Write the candidate patch, naming each new file you created (bulk staging such as `git add .` is
-blocked):
+Return the full base and local tip as `base` and `sha`. For an explicit patch brief replace `sha`
+with the absolute `patch` path and `patch_sha256`. Name each new file you created.
 
     git add -N -- <each new file> && git diff --binary <base> > <run dir>/<lane>/candidate.patch
     shasum -a 256 <run dir>/<lane>/candidate.patch
 
-A `composer`, or a senior on a compose or board brief, commits locally instead and returns the full
-commit SHA as `"sha"`, with no patch fields.
+Use `complete` for proved work and `candidate` when the change is ready but hosted proof is owed.
+Use `partial` for unfinished work, `blocked` for a named blocker and `failed` for a failed attempt.
+Give the observed exit code or null for a check that did not run. Never claim a result you did not see.
 
-Put full logs, findings and questions in `<run dir>/<lane>/return.md`; a reviewer or scout writes
+Writers keep concise evidence, findings and questions in `<run dir>/<lane>/return.md`. As a reviewer or scout writes
 no file here, its final message is the return. Your final message starts with the `lane-return`
 block (compact JSON, at most 1,800 characters), then at most a few prose lines. Nothing comes
 before it: no progress notes.
