@@ -978,8 +978,8 @@ function hasDashC(tokens: string[]): number {
       continue;
     }
     const flags = t.slice(1);
-    if (sign === "-" && flags.includes("c")) {
-      // `+c` is not a real bash option; only `-c` runs a command string.
+    if (flags.includes("c")) {
+      // bash reads `+c` as `-c`: either runs a command string.
       commandFlag = true;
     }
     let extra = 0;
@@ -1117,6 +1117,31 @@ interface StdinInput {
   text: string;
   /** Unquoted-delimiter heredoc: the outer shell expands the body. */
   expandable: boolean;
+  /** What an `echo` or `printf` printed: its exact output when certain, and its strict readings. */
+  printed?: PrintedOutput;
+  /** Set on the copy the next pipeline stage reads straight from a lone producer run as itself. */
+  direct?: boolean;
+}
+
+/** `input` as a stage past the next one, or a nested command, reads it: never as exact output. */
+function indirect(input: StdinInput): StdinInput {
+  return input.direct ? { ...input, direct: false } : input;
+}
+
+/** True when a segment's `words` run `head` as itself: only NAME=value assignments before it. */
+function runsBare(words: string[], head: string | undefined): boolean {
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i += 1;
+  return head !== undefined && words[i] === head;
+}
+
+/** The scripts a shell reading `input` runs: an `echo` or `printf` output is its exact output only
+ *  when it came `direct` into a shell run bare (`bare`), else all its strict readings. */
+function stdinScripts(input: StdinInput, bare: boolean): string[] {
+  if (input.printed) {
+    return bare && input.direct && input.printed.exact !== null ? [input.printed.exact] : input.printed.strict;
+  }
+  return [input.expandable ? unescapeHeredocBody(input.text) : input.text];
 }
 
 /** True when `tokens` (wrapper-stripped) is a shell or shell builtin that
@@ -1184,8 +1209,13 @@ function shellReadsStdin(args: string[]): boolean {
     }
     if (arg[0] !== "-" && arg[0] !== "+") break;
     const letters = arg.slice(1);
-    if (arg[0] === "-" && letters.includes("c")) return false;
-    if (arg[0] === "-" && letters.includes("s")) fromStdin = true;
+    // bash reads `+c` and `+s` as `-c` and `-s`. A `-c` with no command string here gets it from a
+    // wrapper such as xargs, which builds it from stdin.
+    if (letters.includes("c")) {
+      const rest = args.slice(i + 1 + [...letters].filter((ch) => ch === "o" || ch === "O").length);
+      return rest.slice(rest[0] === "--" ? 1 : 0).length === 0;
+    }
+    if (letters.includes("s")) fromStdin = true;
     i += 1 + [...letters].filter((ch) => ch === "o" || ch === "O").length;
   }
   return fromStdin || i >= args.length || scriptWordReadsStdin(args[i]);
@@ -1395,23 +1425,40 @@ function printfExact(argv: string[]): string | null {
   }
 }
 
-/** The text `echo`/`printf` (given these arguments) would print, as the scripts a shell reading it
- *  may run: `echo` joins its arguments with spaces (bash prints backslashes as written; sh, zsh and
- *  `echo -e` decode them, so both are kept); `printf` gives its exact output when printfExact knows
- *  it, else every reading of it (the raw format view, the verbatim fill and the bash and zsh guesses),
- *  and PRINTF_UNKNOWN_AWS when it mentions AWS. */
-function printedScripts(producer: string, args: string[]): string[] {
+/** A word whose value may differ from what the shell passes at run time (an expansion or quoting kept
+ *  as written, a glob, a brace or a tilde), or holds a quote or backslash: echo and printf output is
+ *  exact only without these. A printf format may hold quotes and backslashes, which printf reads. */
+const LITERAL_UNSAFE = /[$`\\'"*?[\]{}~\x00-\x1f\x7f]/;
+const FORMAT_UNSAFE = /[$`*?[\]{}~\x00-\x1f\x7f]/;
+
+interface PrintedOutput {
+  exact: string | null;
+  strict: string[];
+}
+
+/** What `echo`/`printf` (given these arguments) prints. The output is certain (`exact`) only for
+ *  literal words (none matches LITERAL_UNSAFE, nor a printf format FORMAT_UNSAFE) and, for printf, a
+ *  format printfExact renders. The strict readings are every reading of it (for printf the raw format
+ *  view, the verbatim fill and the bash and zsh guesses; for echo the text as written and decoded,
+ *  since bash prints backslashes and sh, zsh and `echo -e` decode them), plus PRINTF_UNKNOWN_AWS when
+ *  the words mention AWS. */
+function printedOutput(producer: string, args: string[]): PrintedOutput {
+  let exact: string | null;
+  let strict: string[];
   if (producer === "echo") {
     let words = args;
     while (words.length > 0 && /^-[neE]+$/.test(words[0])) words = words.slice(1);
     const echoed = words.join(" ");
-    return [...new Set([echoed, printfUnescape(echoed, true).text])];
+    exact = words.some((word) => LITERAL_UNSAFE.test(word)) ? null : echoed;
+    strict = [...new Set([args.join(" "), echoed, printfUnescape(echoed, true).text])];
+  } else {
+    const body = args[0] === "--" ? args.slice(1) : args;
+    const literal = !(body.length > 0 && FORMAT_UNSAFE.test(body[0])) && !body.slice(1).some((arg) => LITERAL_UNSAFE.test(arg));
+    exact = literal ? printfExact(args) : null;
+    strict = [...new Set([printfCodeView(args), printfVerbatim(args), printfOutput(args), printfOutput(args, true)])];
   }
-  const exact = printfExact(args);
-  if (exact !== null) return [exact];
-  const readings = [...new Set([printfCodeView(args), printfVerbatim(args), printfOutput(args), printfOutput(args, true)])];
-  if ([...args, ...readings].some((text) => text.toLowerCase().includes("aws"))) readings.push(PRINTF_UNKNOWN_AWS);
-  return readings;
+  if ([...args, ...strict].some((text) => text.toLowerCase().includes("aws"))) strict.push(PRINTF_UNKNOWN_AWS);
+  return { exact, strict };
 }
 
 export function parseCommand(
@@ -1546,7 +1593,7 @@ export function parseCommand(
         const failed = dedupeDirs([...parent.fail, ...parent.cdFail]);
         if (failed.length) seed = failed;
       }
-      const childStdin = ev.opBefore === "|" ? [...pipelineStdin] : [...parent.stdin];
+      const childStdin = (ev.opBefore === "|" ? pipelineStdin : parent.stdin).map(indirect);
       pipelineStdin = [];
       scopeStack.push(makeFrame([...seed], childStdin));
       continue;
@@ -1636,14 +1683,14 @@ export function parseCommand(
     if (inner !== null) {
       let childDir = entering[0] ?? initialDir;
       for (const chdir of wrapperChdirs(segment)) childDir = applyDirStep(childDir, chdir);
-      const nested = parseCommand(inner, role, depth + 1, ctx, childDir, effectiveStdinForSegment);
+      const nested = parseCommand(inner, role, depth + 1, ctx, childDir, effectiveStdinForSegment.map(indirect));
       if (!nested) return null;
       absorb(nested);
     }
     if (stripped.length > 1 && basename(stripped[0]) === "eval") {
       // `eval` joins its arguments with spaces and runs the result as a
       // script: evaluate it with the same rules.
-      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx, entering[0] ?? initialDir, effectiveStdinForSegment);
+      const nested = parseCommand(stripped.slice(1).join(" "), role, depth + 1, ctx, entering[0] ?? initialDir, effectiveStdinForSegment.map(indirect));
       if (!nested) return null;
       absorb(nested);
     }
@@ -1651,16 +1698,17 @@ export function parseCommand(
     if (!ownStdin && effectiveStdinForSegment.length > 0) {
       if (readsScriptFromStdin(stripped, true)) {
         for (const input of effectiveStdinForSegment) {
-          const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
-          interpreterScripts.push(script);
+          interpreterScripts.push(...stdinScripts(input, false), ...(input.printed?.exact != null ? [input.printed.exact] : []));
         }
       }
       if (runsStdinAsScript(stripped, segment)) {
+        const bare = runsBare(segment, stripped[0]);
         for (const input of effectiveStdinForSegment) {
-          const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
-          const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
-          if (!nested) return null;
-          absorb(nested);
+          for (const script of stdinScripts(input, bare)) {
+            const nested = parseCommand(script, role, depth + 1, ctx, entering[0] ?? initialDir);
+            if (!nested) return null;
+            absorb(nested);
+          }
         }
       }
     }
@@ -1699,15 +1747,17 @@ export function parseCommand(
 
     // What an `echo` or `printf` prints reaches the next command's stdin just as a heredoc body
     // does, so a shell reading it (or an `eval` or `bash -c` whose text runs one) is judged on it.
+    // Only the next stage, when this one runs the producer as itself, may read its exact output.
     // Text only printed stays inert.
     const producer = stripped.length > 1 ? basename(stripped[0]) : "";
-    const printed: StdinInput[] =
-      !stdoutRedirected[s] && (producer === "echo" || producer === "printf")
-        ? printedScripts(producer, stripped.slice(1)).map((text) => ({ text, expandable: false }))
-        : [];
-    const output = [...effectiveStdinForSegment, ...printed];
+    const printed: StdinInput[] = [];
+    if (!stdoutRedirected[s] && (producer === "echo" || producer === "printf")) {
+      const out = printedOutput(producer, stripped.slice(1));
+      printed.push({ text: out.exact ?? out.strict[0], expandable: false, printed: out, direct: runsBare(segment, stripped[0]) });
+    }
+    const output = [...effectiveStdinForSegment.map(indirect), ...printed];
     if (!stdoutRedirected[s] && output.length > 0) {
-      frame.outStdin = output;
+      frame.outStdin = output.map(indirect);
     }
     pipelineStdin = pipesToNext[s] && !stdoutRedirected[s] ? output : [];
     if (pipesToNext[s] && printed.length > 0 && readsScriptFromStdin(stripWrappers(cleaned[s + 1] ?? []), true)) {
