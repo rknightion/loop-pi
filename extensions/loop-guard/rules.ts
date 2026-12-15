@@ -1127,8 +1127,9 @@ function runsStdinAsScript(tokens: string[], rawSegment: string[]): boolean {
   if (tokens.length === 0) {
     return rawSegment.length > 0 && WRAPPER_COMMANDS.has(basename(rawSegment[0]));
   }
-  if (unwrapShellC(tokens) !== null) return false;
   const head = basename(tokens[0]);
+  if (SHELL_BINARIES.has(head) && shellStartupReadsStdin(tokens.slice(1), rawSegment)) return true;
+  if (unwrapShellC(tokens) !== null) return false;
   // `eval` is not here: its text is parsed with this stdin, so it counts only when that text runs it.
   if (head === "source" || head === ".") return tokens.slice(1).some(scriptWordReadsStdin);
   return SHELL_BINARIES.has(head) && shellReadsStdin(tokens.slice(1));
@@ -1137,6 +1138,24 @@ function runsStdinAsScript(tokens: string[], rawSegment: string[]): boolean {
 /** A script operand a shell reads from stdin: stdin's own paths, or one only known when it runs. */
 const STDIN_SCRIPT_PATH = /(?:^|\/)(?:dev\/stdin|dev\/fd\/0|proc\/(?:self|thread-self|[0-9]+)\/fd\/0)$/;
 const SHELL_VALUE_OPTIONS = new Set(["-o", "+o", "-O", "+O", ...SHELL_LONG_VALUE_OPTIONS]);
+/** A startup file a shell runs before its commands, even with -c: named by these options or variables. */
+const SHELL_STARTUP_OPTIONS = SHELL_LONG_VALUE_OPTIONS;
+const SHELL_STARTUP_VARIABLES = new Set(["BASH_ENV", "ENV"]);
+
+/** True when a shell runs a startup file read from stdin, which it does even with -c: `--rcfile` or
+ *  `--init-file` naming stdin, or BASH_ENV or ENV set to it before the command in `rawSegment`. */
+function shellStartupReadsStdin(args: string[], rawSegment: string[]): boolean {
+  for (const word of rawSegment) {
+    if (SHELL_BINARIES.has(basename(word))) break;
+    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(word);
+    if (assignment && SHELL_STARTUP_VARIABLES.has(assignment[1]) && scriptWordReadsStdin(assignment[2])) return true;
+  }
+  return args.some((arg, i) => {
+    const equals = arg.indexOf("=");
+    const option = equals < 0 ? arg : arg.slice(0, equals);
+    return SHELL_STARTUP_OPTIONS.has(option) && scriptWordReadsStdin(equals < 0 ? (args[i + 1] ?? "") : arg.slice(equals + 1));
+  });
+}
 
 /** True when a shell's script operand is stdin itself, or a word only known when it runs (a
  *  variable, a substitution placeholder or a process substitution). */
@@ -1213,8 +1232,8 @@ function printfUnescape(text: string, inArgument = false): { text: string; stopp
   return { text: out, stopped: false };
 }
 
-/** What `printf args...` writes: escapes decoded and conversions filled, the format reused while
- *  arguments remain, as the shell does; `%q` shell-quotes its argument and `%b` decodes it. Any other
+/** A best guess at what `printf args...` writes, for when the exact output is unknown: escapes
+ *  decoded and conversions filled, the format reused while arguments remain; `%q` shell-quotes its argument and `%b` decodes it. Any other
  *  conversion is filled with its argument as written, which holds all the text printf could print.
  *  With `echoEscapes` the format's escapes are read as zsh's printf reads them (`\0NNN` is octal there). */
 function printfOutput(argv: string[], echoEscapes = false): string {
@@ -1262,10 +1281,125 @@ function printfOutput(argv: string[], echoEscapes = false): string {
   }
 }
 
+/** printf's output as the first shell-stdin check read it: `\n` decoded and every conversion filled
+ *  with its argument as written, the format reused while arguments remain. */
+function printfVerbatim(args: string[]): string {
+  if (args.length === 0) return "";
+  const format = args[0].replace(/\\n/g, "\n");
+  const conversion = /%(%|[-+ #0-9.]*[a-zA-Z])/g;
+  const used = format.match(conversion)?.filter((c) => c !== "%%").length ?? 0;
+  const rest = args.slice(1);
+  let out = "";
+  let next = 0;
+  do {
+    out += format.replace(conversion, (all) => (all === "%%" ? "%" : (rest[next++] ?? "")));
+  } while (used > 0 && next < rest.length);
+  return out;
+}
+
+/** printf's raw format, the format filled with its arguments and the arguments, one per line: what
+ *  the estate guards' first shell-stdin check read. */
+function printfCodeView(args: string[]): string {
+  if (args.length === 0 || !args[0].includes("%")) return args.join(" ");
+  const rest = args.slice(1);
+  let next = 0;
+  const filled = args[0].replace(/%[-+ #0]*[0-9]*(?:\.[0-9]+)?[a-zA-Z]/g, () =>
+    rest.length === 0 ? "" : (rest[next++] ?? rest[rest.length - 1]),
+  );
+  return [args[0], filled, ...rest].join("\n");
+}
+
+/** What a shell reading printf output that is not known exactly runs when that printf mentions AWS:
+ *  an AWS call through a profile no one can name, which aws-non-sso denies. */
+const PRINTF_UNKNOWN_AWS = "aws --profile '(printf output not known)' sts get-caller-identity";
+
+/** The escapes bash and zsh print alike in a printf format. */
+const PRINTF_EXACT_ESCAPES: Record<string, string> = { n: "\n", t: "\t", "\\": "\\" };
+
+/** True when printf output after `prefix` starts a plain shell word: after a separator and outside
+ *  quotes, comments, backticks, `$'...'`, heredocs and arithmetic, where any quoting of one word reads
+ *  the same. */
+function printfQWordSafe(prefix: string): boolean {
+  if (["<<", "$'", '$"', "((", "`"].some((mark) => prefix.includes(mark))) return false;
+  if (prefix.length > 0 && !" \t\n;&|(=".includes(prefix[prefix.length - 1])) return false;
+  let quote = "";
+  let comment = false;
+  let escaped = false;
+  let prev = "\n";
+  for (const char of prefix) {
+    if (comment) comment = char !== "\n";
+    else if (escaped) escaped = false;
+    else if (quote === "'") quote = char === "'" ? "" : quote;
+    else if (char === "\\") escaped = true;
+    else if (quote === '"') quote = char === '"' ? "" : quote;
+    else if (char === "'" || char === '"') quote = char;
+    else if (char === "#" && " \t\n;&|()".includes(prev)) comment = true;
+    prev = char;
+  }
+  return !quote && !comment && !escaped;
+}
+
+/** What `printf args...` writes, when that is certain, else null. Certain means the format holds only
+ *  `\n`, `\t` and `\\` escapes, `%%`, `%s` and `%q`, with each `%q` given an argument without control
+ *  characters where it starts a plain word (there a single-quoted copy reads as bash's and zsh's own
+ *  quoting does). Anything else (`%c`, `%b`, flags, widths, precisions, other escapes) prints what this
+ *  does not model. */
+function printfExact(argv: string[]): string | null {
+  let args = argv;
+  if (args[0] === "--") args = args.slice(1);
+  if (args.length === 0 || args[0] === "-v") return "";
+  const [format, ...rest] = args;
+  const pieces: { kind: "text" | "conversion"; value: string }[] = [];
+  let last = 0;
+  const matches = [...format.matchAll(/%([-+ #0']*)(\*|[0-9]*)(?:\.(\*|[0-9]*))?([a-zA-Z%]?)/g)];
+  for (const match of [...matches, null]) {
+    const literal = format.slice(last, match ? (match.index ?? 0) : format.length);
+    let text = "";
+    for (let i = 0; i < literal.length; i++) {
+      if (literal[i] !== "\\") {
+        text += literal[i];
+        continue;
+      }
+      const decoded = PRINTF_EXACT_ESCAPES[literal[i + 1] ?? ""];
+      if (decoded === undefined || !Object.hasOwn(PRINTF_EXACT_ESCAPES, literal[i + 1])) return null;
+      text += decoded;
+      i += 1;
+    }
+    pieces.push({ kind: "text", value: text });
+    if (match) {
+      if (match[0] !== "%%" && match[0] !== "%s" && match[0] !== "%q") return null;
+      pieces.push({ kind: "conversion", value: match[0][1] });
+      last = (match.index ?? 0) + match[0].length;
+    }
+  }
+  let out = "";
+  let pos = 0;
+  for (;;) {
+    const start = pos;
+    for (const { kind, value } of pieces) {
+      if (kind === "text" || value === "%") {
+        out += value;
+        continue;
+      }
+      const argument = rest[pos];
+      pos += 1;
+      if (value === "s") {
+        out += argument ?? "";
+      } else if (argument === undefined || /[\x00-\x1f\x7f]/.test(argument) || !printfQWordSafe(out)) {
+        return null;
+      } else {
+        out += `'${argument.replaceAll("'", "'\\''")}'`;
+      }
+    }
+    if (pos === start || pos >= rest.length) return out;
+  }
+}
+
 /** The text `echo`/`printf` (given these arguments) would print, as the scripts a shell reading it
- *  runs: `echo` joins its arguments with spaces (bash prints backslashes as written; sh, zsh and
- *  `echo -e` decode them, so both are kept); `printf` is rendered by printfOutput, once with bash's
- *  format escapes and once with zsh's. */
+ *  may run: `echo` joins its arguments with spaces (bash prints backslashes as written; sh, zsh and
+ *  `echo -e` decode them, so both are kept); `printf` gives its exact output when printfExact knows
+ *  it, else every reading of it (the raw format view, the verbatim fill and the bash and zsh guesses),
+ *  and PRINTF_UNKNOWN_AWS when it mentions AWS. */
 function printedScripts(producer: string, args: string[]): string[] {
   if (producer === "echo") {
     let words = args;
@@ -1273,7 +1407,11 @@ function printedScripts(producer: string, args: string[]): string[] {
     const echoed = words.join(" ");
     return [...new Set([echoed, printfUnescape(echoed, true).text])];
   }
-  return [...new Set([printfOutput(args), printfOutput(args, true)])];
+  const exact = printfExact(args);
+  if (exact !== null) return [exact];
+  const readings = [...new Set([printfCodeView(args), printfVerbatim(args), printfOutput(args), printfOutput(args, true)])];
+  if ([...args, ...readings].some((text) => text.toLowerCase().includes("aws"))) readings.push(PRINTF_UNKNOWN_AWS);
+  return readings;
 }
 
 export function parseCommand(
