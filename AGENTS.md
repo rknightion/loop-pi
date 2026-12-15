@@ -74,9 +74,11 @@ id into a file, commit message or pull request.
 
 This repository is public and must never carry a private hostname, address, tenant or account id,
 person's name or email, customer or organisation name, internal task id, credential or credential
-path. `bin/leak-scan` enforces that against two lists: the committed generic shapes in
-`leak-patterns.public.txt`, and a private term list that is never committed (locally at
-`~/.config/leak-scan/loop-pi.txt`, in CI the `LEAK_TERMS` secret, hashed).
+path. `bin/leak-scan` enforces that against up to three lists: the committed generic shapes in
+`leak-patterns.public.txt`, a private term list that is never committed (locally at
+`~/.config/leak-scan/loop-pi.txt`, in CI the `LEAK_TERMS` secret, hashed), and an optional
+machine-wide shared list at `~/.config/leak-scan/shared.txt` (same format; read beside the private
+list, never instead of it). A missing shared file is fine; a present one that is empty or unreadable exits 2.
 
 - Never commit with `--no-verify` and never push with `--no-verify`. The `pre-commit`,
   `commit-msg` and `pre-push` hooks are the gate, and `just check` fails when any of them is
@@ -85,10 +87,16 @@ path. `bin/leak-scan` enforces that against two lists: the committed generic sha
 - A scan with no term source, an empty list or a shallow clone exits 2. That is the gate working:
   fix the source, never bypass it. `--public-only` exists for fork pull requests in CI only.
 - A finding prints only `path:line: label`. Remove the text; never add an exemption for a real
-  identifier, and never loosen a pattern in `leak-patterns.public.txt` to get green.
+  identifier (the one exception is `leak-scan.history-allow`, below), and never loosen a pattern in
+  `leak-patterns.public.txt` to get green.
 - Build secret-shaped test strings at run time (see `bin/test_leak_scan.py`) rather than writing
   them into a file.
 - Binary files are refused unless `leak-scan.binary-allow` names them. Keep that list short.
+- `leak-scan.history-allow` lists findings accepted in already published history, one per line as
+  `<sha12> <path>:<line> <label>` (the blob or commit, where in it, the label the scan prints; never the
+  matched text). Only `--history` reads it, a finding not listed still fails, and an entry that matches
+  nothing is counted on stderr but never fails, because CI holds fewer terms than a machine with the
+  shared list. Add an entry only for a finding in commits already pushed; never for current files.
 
 ## Tests
 
