@@ -3,6 +3,7 @@
 // each lane reads the file before every request, so a change applies to running lanes from their next one.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export const TIERS = ["standard", "fast", "ultrafast"] as const;
 export type Tier = (typeof TIERS)[number];
@@ -25,10 +26,29 @@ export function parseTier(raw: string | undefined): Tier | undefined {
 
 /** The payload with the tier's `service_tier`, or undefined (unchanged) for standard or a payload
  *  that is not a plain object. */
-export function withTier(payload: unknown, tier: Tier): unknown {
+export function withTier(payload: unknown, tier: Tier, model?: string, onFallback?: () => void): unknown {
   const wire = WIRE[tier];
   if (!wire || !payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const body = payload as Record<string, unknown>;
+  if (tier === "ultrafast" && [model, body.model].some((id) => id === "gpt-6.3-astra" || id === "openai/gpt-6.3-astra")) {
+    const standard = { ...body };
+    delete standard.service_tier;
+    onFallback?.();
+    return standard;
+  }
   return { ...(payload as object), service_tier: wire };
+}
+
+/** Resolve per request, including resumed sessions and model switches. Warn once per fallback. */
+export function tierHook(who: "root" | "lane", selected: () => Tier) {
+  let warned = false;
+  return ({ payload }: { payload: unknown }, ctx: ExtensionContext) => {
+    let fallback = false;
+    const next = withTier(payload, selected(), ctx.model?.id, () => { fallback = true; });
+    if (fallback && !warned) ctx.ui.notify(`Astra uses Standard instead of Ultrafast for this ${who}.`, "warning");
+    warned = fallback;
+    return next;
+  };
 }
 
 /** The run's speed, or undefined when there is no run dir, no file or it does not parse. */

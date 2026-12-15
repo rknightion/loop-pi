@@ -19,6 +19,8 @@ function setup(script: object) {
   writeFileSync(path, JSON.stringify({ ...script, trace }));
   writeFileSync(join(home, "settings.json"), JSON.stringify({
     defaultProjectTrust: "never", packages: [PI_SUBAGENTS_PACKAGE_DIR],
+    // Keep the real child family guard active without rewriting the fixture's wire model.
+    loopPi: { modelFamily: { provider: "timing-fixture", pattern: "^fixture$" } },
     subagents: { agentExcludeDirs: ["~/.agents"] },
   }));
   return { home, cwd, path, trace };
@@ -92,8 +94,9 @@ test("root persists the provider request tier across /speed changes", async () =
     env: { LOOP_PI_TIMING_SCRIPT: f.path },
   });
   try {
-    const changes = [["fast", "priority"], ["ultrafast", "ultrafast"], ["standard", undefined]];
-    for (const [index, [speed, tier]] of changes.entries()) {
+    const changes = [["fast", "priority"], ["ultrafast", "ultrafast"], ["ultrafast", undefined, "gpt-6.3-astra"], ["standard", undefined]];
+    for (const [index, [speed, tier, wireModel]] of changes.entries()) {
+      writeFileSync(f.path, JSON.stringify({ trace: f.trace, wireModel, responses: [{ "service-tier": "default" }] }));
       const id = `speed-${index}`;
       session.send({ id, type: "prompt", message: `/speed root ${speed}` });
       const response = await session.waitFor((event) => event.type === "response" && event.id === id);
@@ -119,9 +122,9 @@ test("empty stream has null first token and absent/invalid metadata is not inven
   assert.deepEqual(f.message?.loopPiTiming, { firstTokenAt: null, attempts: null, processingMs: null, headers: {} });
 });
 
-{
+for (const wireModel of ["fixture", "gpt-6.3-astra"]) {
   const host = ROOT_EXTENSION;
-  test("required timing extension reaches a real child from root", async (t) => {
+  test(`required timing extension reaches a real child from root (${wireModel})`, async (t) => {
     // Keep native lightweight attestation enabled: the scripted final text must satisfy it.
     const report = {
       criteriaSatisfied: [{ id: "criterion-1", status: "satisfied", evidence: "Returned the scripted timing stream and its residual limitations." }],
@@ -131,6 +134,7 @@ test("empty stream has null first token and absent/invalid metadata is not inven
       manualNotes: "Timing stream fixture only; no tools invoked or workspace files changed.",
     };
     const f = setup({
+      wireModel,
       responses: [{ "x-request-id": "child-request", "openai-processing-ms": "7" }],
       secondDelta: `second\n\`\`\`acceptance-report\n${JSON.stringify(report)}\n\`\`\``,
     });
@@ -181,7 +185,7 @@ test("empty stream has null first token and absent/invalid metadata is not inven
         return { terminal, status };
       }, 30_000);
       assert.equal(completed.status.state, "complete", `timing child must finish successfully before parent teardown: ${JSON.stringify({ error: completed.status.error, steps: completed.status.steps, stderr: session.stderr.join("") })}`);
-      assert.equal(trace.serviceTier, "ultrafast", "fixture child provider sees the lane tier");
+      assert.equal(trace.serviceTier, wireModel === "fixture" ? "ultrafast" : undefined, "fixture child provider sees the effective lane tier");
       assert.equal(message.loopPiTiming.requestedServiceTier, trace.serviceTier);
       assert.equal(completed.status.runId, runId);
       assert.equal(completed.status.steps.length, 1);

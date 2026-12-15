@@ -2228,15 +2228,17 @@ class InstallerTests(unittest.TestCase):
         apply(prefix, tgt)
         # SEAMS S4: model and thinking per role, in the source file and in the installed copy.
         for name, model, thinking in (
-            ("worker", "gpt-6.2-sol", "medium"),
-            ("composer", "gpt-6.2-sol", "medium"),
-            ("senior", "gpt-6.2-sol", "high"),
-            ("senior-escalation", "gpt-6.3-astra", "high"),
+            ("worker", "gpt-6.2-sol", "high"),
+            ("composer", "gpt-6.2-sol", "high"),
+            ("senior", "gpt-6.3-astra", "medium"),
+            ("senior-escalation", "gpt-6.3-astra", "medium"),
             ("reviewer", "gpt-6.2-sol", "high"),
-            ("scout", "gpt-6.2-sol", "medium"),
+            ("scout", "gpt-6-luna", "high"),
         ):
             source = (m.SRC / "home/agents" / f"{name}.md").read_text()
             installed = (tgt.home / "agents" / f"{name}.md").read_text()
+            settings = json.loads((m.SRC / "home/settings.json").read_text())
+            self.assertIn(f"openai/{model}", settings["enabledModels"])
             for text in (source, installed):
                 front = text.split("---", 2)[1].splitlines()
                 self.assertIn(f"model: openai/{model}", front, name)
@@ -2476,7 +2478,11 @@ class InstallerTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(m.InstallError, "scout"):
             m.check_model_family(prefix)
-        for refused in ("gpt-6-luna", "gpt-6-sol"):
+        (prefix / "home/agents/scout.md").write_text(
+            "---\nname: scout\nmodel: openai/gpt-6-luna\n---\n"
+        )
+        m.check_model_family(prefix)
+        for refused in ("gpt-6-luna-extra", "gpt-6-sol"):
             (prefix / "home/agents/scout.md").write_text(
                 f"---\nname: scout\nmodel: openai/{refused}\n---\n"
             )
@@ -2729,14 +2735,14 @@ class LauncherTests(unittest.TestCase):
 
 
 LANE_RETURN_V3 = """```lane-return
-{"v":3,"lane":"<id>","task":"<ID>","status":"complete|partial|blocked|failed",
- "base":"<full SHA>","worktree":"<abs path>","patch":"<abs path>","patch_sha256":"<hex>",
+{"v":3,"lane":"<id>","task":"<ID>","status":"complete|candidate|partial|blocked|failed",
+ "base":"<full SHA>","worktree":"<abs path>","patch":null,"patch_sha256":null,
  "check":"<exact command>","exit":<int>|null,"tail":"<last lines, at most 40>",
  "questions":["<short; details in return.md>"]}
 ```"""
-# A composer always returns its local commit, so its block carries "sha" in place of the patch fields.
+# Writers use a local commit by default. Read-only examples never imply a patch.
 LANE_RETURN_V3_SHA = LANE_RETURN_V3.replace(
-    '"patch":"<abs path>","patch_sha256":"<hex>",', '"sha":"<full SHA>",'
+    '"patch":null,"patch_sha256":null,', '"sha":"<full SHA>",'
 )
 
 
@@ -2751,7 +2757,7 @@ class AgentReturnContractTests(unittest.TestCase):
         for path in agents:
             text = path.read_text()
             self.assertNotIn("Return exactly:", text, path.name)
-            block = LANE_RETURN_V3_SHA if path.stem == "composer" else LANE_RETURN_V3
+            block = LANE_RETURN_V3 if path.stem in ("scout", "reviewer") else LANE_RETURN_V3_SHA
             self.assertEqual(
                 text.count(block), 1, f"{path.name} lacks the exact lane-return v3 block"
             )

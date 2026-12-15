@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isAllowedModel, modelFamilyConfig, refusedPayload, subagentModelOverrides, subagentOverrideBlock } from "./model-family.ts";
 
-test("only gpt-6.2-sol, gpt-6.1-terra and gpt-6.3-astra on openai are allowed", () => {
-  for (const id of ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra"]) assert.ok(isAllowedModel("openai", id), id);
+test("only the four exact family members on openai are allowed", () => {
+  for (const id of ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6-luna"]) assert.ok(isAllowedModel("openai", id), id);
   for (const id of [
-    "gpt-6-luna",
+    "gpt-6-luna-extra",
     "gpt-6-sol",
     "gpt-5.6-sol",
     "gpt-5.6-luna",
@@ -22,15 +22,15 @@ test("only gpt-6.2-sol, gpt-6.1-terra and gpt-6.3-astra on openai are allowed", 
   assert.ok(isAllowedModel("faux", "faux-1"), "test-only provider");
 });
 
-test("gpt-6-luna is refused by the default family: no switch, no request, no override", () => {
+test("Luna is allowed for a pinned scout but still cannot override a dispatch", () => {
   const defaults = modelFamilyConfig({});
-  assert.ok(!isAllowedModel("openai", "gpt-6-luna", defaults));
-  assert.ok(!defaults.members.includes("gpt-6-luna"));
-  assert.deepEqual(defaults.members, ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra"]);
-  assert.deepEqual(refusedPayload({ provider: "openai", id: "gpt-6-luna" }, { model: "gpt-6-luna", input: [] }), {
-    model: "loop-pi-refused:gpt-6-luna",
-    input: [],
-  });
+  assert.deepEqual(defaults.members, ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6-luna"]);
+  const model = { provider: "openai", id: "gpt-6-luna" };
+  assert.equal(refusedPayload(model, { model: model.id }), undefined);
+  assert.ok(subagentOverrideBlock({ agent: "scout", model: model.id })?.block);
+  assert.ok(!isAllowedModel("other", model.id));
+  const narrowed = modelFamilyConfig({ loopPi: { modelFamily: { pattern: "^gpt-6\\.2-sol$" } } });
+  assert.deepEqual(refusedPayload(model, { model: model.id }, narrowed), { model: "loop-pi-refused:gpt-6-luna" });
 });
 
 test("any subagent model override is found wherever it sits: agent files pin the route", () => {

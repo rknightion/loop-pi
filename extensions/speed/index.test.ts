@@ -150,3 +150,17 @@ test("a lane process registers nothing", () => {
   assert.equal(h.handlers.size, 0);
   assert.equal(h.commands.size, 0);
 });
+
+test("a resumed root warns once for Astra without changing other models or saved choices", async () => {
+  const h = load();
+  writeSpeed(h.runDir!, { root: "ultrafast", lanes: "ultrafast" });
+  await h.start("resume");
+  const request = h.handlers.get("before_provider_request")!;
+  const send = () => request({ payload: { input: [] } }, { ...h.ctx, model: { id: "gpt-6.3-astra" } });
+  assert.deepEqual(send(), { input: [] });
+  assert.deepEqual(send(), { input: [] });
+  assert.equal(h.notes.filter((n) => /Astra.*Standard/.test(n) && /root/.test(n)).length, 1);
+  assert.ok(h.notes.some((n) => /Astra.*Standard/.test(n) && /lanes/.test(n)));
+  assert.deepEqual(h.request(), { model: "m", input: [], service_tier: "ultrafast" });
+  assert.deepEqual(readSpeed(h.runDir), { root: "ultrafast", lanes: "ultrafast" });
+});

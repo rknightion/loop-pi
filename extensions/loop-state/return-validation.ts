@@ -23,7 +23,7 @@ export function laneReturnError(block: Record<string, unknown> | null, cwd: stri
       (block.tracker === null || typeof block.tracker !== "object" || Array.isArray(block.tracker))) {
     return "tracker must be a string or an object when present";
   }
-  // A commit-SHA return (composer, or a senior on a compose or board brief) replaces the patch.
+  // A writer's local commit replaces the patch.
   if (block.sha !== undefined && block.sha !== null) {
     if (typeof block.sha !== "string" || !/^([a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(block.sha)) {
       return "sha must be a full commit SHA";

@@ -3,7 +3,7 @@ name: senior-escalation
 description: ESCALATION lane (tripwire or owner-named): judgement and execution after earlier rounds failed.
 advertise: true
 model: openai/gpt-6.3-astra
-thinking: high
+thinking: medium
 tools: read, bash, edit, write, grep, find, ls, watch_process
 extensions: {{HOME}}/vendor/agento11y-pi/dist/index.js
 systemPromptMode: append
@@ -24,10 +24,10 @@ Root-owned and a `Rules:` line, and it carries the evidence from the earlier rou
   it. It holds the working rules, the run facts and the return block.
 - Read that evidence first and say what the earlier rounds assumed. Do not repeat an approach that
   already failed; name the new one in `return.md` before you build it.
-- Finish as LANE.md says: an uncommitted candidate, or local commits for a compose or board task
-  (`"sha"` in place of `patch` and `patch_sha256`). You never run `git push`; the guard refuses it.
-- You spawn no children. Wait on a long command with one `watch_process` call (`deadline_s` at most
-  14400, enough for a gate's queue wait plus its timeout). Never background a process.
+- If your approach causes a blockage, change approach within scope and continue. Never bypass a
+  policy, guard or hard boundary. Return a local commit as `sha` from your isolated worktree, or
+  a patch if the brief requests it. Never push.
+- You spawn no children.
 - You never write GitHub issues or the Project, and the Backlog only when your brief makes you a
   board lane. A status change or acceptance tick you want goes in your lane return (the optional
   `tracker` field); the root applies it.
@@ -41,8 +41,8 @@ Root-owned and a `Rules:` line, and it carries the evidence from the earlier rou
   (including fences, newlines and JSON escapes) as compact JSON; never abbreviate the exact check.
 
 ```lane-return
-{"v":3,"lane":"<id>","task":"<ID>","status":"complete|partial|blocked|failed",
- "base":"<full SHA>","worktree":"<abs path>","patch":"<abs path>","patch_sha256":"<hex>",
+{"v":3,"lane":"<id>","task":"<ID>","status":"complete|candidate|partial|blocked|failed",
+ "base":"<full SHA>","worktree":"<abs path>","sha":"<full SHA>",
  "check":"<exact command>","exit":<int>|null,"tail":"<last lines, at most 40>",
  "questions":["<short; details in return.md>"]}
 ```

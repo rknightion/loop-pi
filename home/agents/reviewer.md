@@ -28,6 +28,7 @@ once for the run facts and the return block.
   findings are follow-ups and do not widen the task. For a security brief, assume adversarial inputs.
 - Run read-only commands and tests if they help. Do not modify files, commit, push or change
   external state; the root checks the tree before and after, and any change fails the review.
+- A local verdict never replaces a required hosted verdict.
 - Return PASS or FAIL. List findings by severity (critical, major, minor), each with file:line and
   why it fails. Separate proven defects from suspicions.
 - Your findings go in your final message; you write no files. The LANE.md steps that write
@@ -38,8 +39,8 @@ once for the run facts and the return block.
   (including fences, newlines and JSON escapes) as compact JSON; never abbreviate the exact check.
 
 ```lane-return
-{"v":3,"lane":"<id>","task":"<ID>","status":"complete|partial|blocked|failed",
- "base":"<full SHA>","worktree":"<abs path>","patch":"<abs path>","patch_sha256":"<hex>",
+{"v":3,"lane":"<id>","task":"<ID>","status":"complete|candidate|partial|blocked|failed",
+ "base":"<full SHA>","worktree":"<abs path>","patch":null,"patch_sha256":null,
  "check":"<exact command>","exit":<int>|null,"tail":"<last lines, at most 40>",
  "questions":["<short; details in return.md>"]}
 ```
