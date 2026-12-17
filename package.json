@@ -30,6 +30,6 @@
     "@types/node": "26.6.12",
     "fast-check": "5.0.1",
     "knip": "6.56.2",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }
