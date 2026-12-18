@@ -1250,7 +1250,8 @@ source sends a `loop-*` custom message type the set does not name.
   - The Claude Code and Codex stop hook applies the same rule from the same files; the two
     implementations must stay in step.
 - **Closeout**: `/loop-closeout` (loop-wait) emits `pi.events.emit("loop-closeout", {lines, pending})`
-  after its sweep; loop-continuation runs
+  after its sweep and waits for the registered worktree cleanup before returning. With historical
+  protocol evidence, loop-continuation runs
   `loop-pi-audit closeout --run-dir <rd> --push-log <rd>/push-log.jsonl` plus, for a root armed with a
   charter, `--charter <path> --charter-sha256 <digest frozen at arm>` (`rootContext.goalPath` and
   `goalSha256`); lane-worktrees adds its sweep, and the root gets one `loop-closeout-audit` custom message (a push
@@ -1259,7 +1260,8 @@ source sends a `loop-*` custom message type the set does not name.
   `{v, session, class: loop-root-context-overflow, at, home, cwd, live_runs, detail}`, once per
   overflow episode while a lane is live. `loopPi.onIncident` (argv list, `{file}` replaced) runs
   detached for root incidents; failures are ignored.
-- **Lane worktrees** (`lane-worktrees/`): in the root, named single-agent `subagent` launches requesting
+- **Lane worktrees** (`lane-worktrees/`): the root uses `LOOP_PI_RUN_DIR` for retention, including
+  runs without the historical `loop-pi-proto` marker. Named single-agent `subagent` launches requesting
   `isolation: "worktree"` or `worktree: true` with `Landing: returns candidate`, `pushes branch` or
   `lands-after-green` use root-owned retention. Allocation binds the retained cwd and explicitly
   sets `worktree: false` to suppress native package allocation. Before a fresh retained allocation,
@@ -1278,8 +1280,10 @@ source sends a `loop-*` custom message type the set does not name.
   Missing or unparseable blocks still use the existing root recovery. Valid statuses are
   `complete`, `candidate` (proof owed), `partial` (list unfinished work), `blocked` and `failed`.
   The return journal keeps `candidate` distinct and does not re-admit it for implementation.
-  Checkpoint returns do not release the tree; same-protocol resume uses the existing run/context
-  in that cwd. State records each run's relative cwd; resume (including after reload) requires a
+  Every return keeps the worktree and branch. For repairs, the owning session calls
+  `subagent({action: "resume", id: "<latest run id>", message: "<repair brief path>"})`.
+  This continues the original child session in that cwd and yields a new run id.
+  State records each run's relative cwd. Resume (including after reload) requires a
   unique run match, the original allocation and a directory-only, symlink-free walk of that cwd
   inside the worktree. Missing cwd evidence or an ambiguous prefix refuses resume.
   When the original allocation cannot be verified (ownership or confinement unknown), it is never
@@ -1296,8 +1300,8 @@ source sends a `loop-*` custom message type the set does not name.
   closeout reports it, and later resumes of the lane are refused, naming it, instead of rebuilding
   again. Once its path is gone and git lists neither that path nor its branch in any worktree, the
   next resume drops the record, deletes the branch only if still at its base, and rebuilds.
-  A root `land` or `park`, or explicit root closeout, may release a clean terminal
-  tree; session quit/reload alone never releases candidates. Live, unknown and dirty trees remain
+  At explicit `/loop-closeout` the root sweeps its clean terminal trees. Historical runs also
+  release on root `land` or `park` events. Quit and reload retain candidates. Live, unknown and dirty trees remain
   kept. Branch/path components use neutral stable opaque run/lane identifiers, not brief text,
   tracker IDs or private labels; extension state keeps the original lane-to-allocation mapping.
   Gitdir pointers become equivalent relative targets after canonical target and HEAD verification.
@@ -1306,7 +1310,7 @@ source sends a `loop-*` custom message type the set does not name.
   the recorded allocation base. After session start, earlier runs remain live
   until their async `status.json` is terminal; absent status keeps them. Merged branches may be
   removed on authorised release, unmerged branches retained. State entry: `lane-worktrees-state`.
-  While the marker exists, a new governed (header-parsed) single-agent launch of `worker`, `composer`, `senior` or
+  With a run directory, a new governed (header-parsed) single-agent launch of `worker`, `composer`, `senior` or
   `senior-escalation` is refused unless it is retained: `worktree: true` (or `isolation: "worktree"`,
   with no conflicting `worktree: false` or other isolation) together with a parseable `Landing:` line,
   or an explicit `cwd` that is, or is inside, the tree retained for that lane id and task (checked first;
@@ -1316,7 +1320,7 @@ source sends a `loop-*` custom message type the set does not name.
   says to add `worktree: true` and `Landing: returns candidate`, and is evaluated before the
   conflicting-shape and shared-cwd passes below, so those shapes no longer reach native allocation
   for implementation agents. `scout` and `reviewer` launches, briefs with no header, workflows and
-  multi-agent shapes, `action` calls (resume, status, ...) and runs with no protocol marker are not
+  multi-agent shapes, `action` calls (resume, status, ...) and sessions without a run directory are not
   subject to it.
   Governed named single-agent tool launches not intercepted for root-owned
   retention (including omitted worktree flags resolved by package defaults and missing or

@@ -97,7 +97,7 @@ The pi extensions, a home template and the CLI tools:
   nested runs, timers, watchers or a scheduled resume, reports each live lane as a child row
   (`working` while running, `clear` when ended) for the sidebar, and rewrites resting `done`,
   `error` and `blocked` reports to `idle` so Orca raises no notifications.
-- `extensions/lane-worktrees` retains lane worktrees when `loop-pi-proto` is present, tracks
+- `extensions/lane-worktrees` retains lane worktrees when `LOOP_PI_RUN_DIR` is set, tracks
   `scratch_register(path, kind, keep?, disposable?)` entries for `/loop-closeout` teardown when
   `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.
 - `extensions/loop-state` caps oversized lane returns at 16 KB, and when armed also records
@@ -201,15 +201,19 @@ where they disagree.
 | `scout` | `gpt-6-luna` / high | no | a bounded lookup, CI or log reduction, or a single timed wait |
 
 Only the root launches or resumes lanes. For writing lanes (`worker`, `composer`, `senior`,
-`senior-escalation`), dispatch async `subagent {agent, task, worktree: true}` with a
-`Landing: returns candidate` line in the brief; `scout` and `reviewer` lanes run as
-`subagent {agent, task}`. In a historical run where `loop-pi-proto` is present, `lane-worktrees`
-refuses governed launches (header `Lane: <id> · Task: <ID> (<title>) · Tier: ...`) of writing
-agents without both `worktree: true` and `Landing:`, and retains the worktree until the root lands,
-parks or closes out (pass a `cwd` inside that retained tree to reuse it; resumes, workflows and
-briefs with no header are unaffected). Without `loop-pi-proto` (such as a v5 run), `pi-subagents`
-manages the worktree directly while `lane-worktrees` still captures durable patches under
-`<run dir>/lane-patches/` and runs `scratch_register` teardown on `/loop-closeout`.
+`senior-escalation`), dispatch async `subagent {agent, task, worktree: true}`. Start the task with
+`Lane: <id> · Task: <ID> (<title>) · Tier: routine` (or `guarded`), then a separate
+`Landing: returns candidate` line and the path to the brief. Use `subagent {agent, task}` for
+`scout` and `reviewer`.
+
+With `LOOP_PI_RUN_DIR` set, the root creates the writer's worktree before launch and keeps it
+and its branch after every return. This works without the historical `loop-pi-proto` marker.
+A writer with a lane header must request this allocation or name a `cwd` inside its retained
+tree. Workflows and tasks without the header keep their native handling. For a repair, use
+`subagent {action: "resume", id: "<latest run id>", message: "<repair brief path>"}` in the
+owning session. Keep the new run id for the next repair. Run `/loop-closeout` when finished.
+It removes clean terminal worktrees, keeps unmerged branches and lists dirty or live trees
+in `<run dir>/teardown.json`. Historical runs can also release trees on root land or park.
 
 Each body is short and points at the run's `LANE.md`, which the brief's `Rules:` line names, for the
 working rules and the `lane-return` block. The installer appends `home/lane-policy.md`, the generic

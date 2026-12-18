@@ -139,7 +139,7 @@ test("a candidate launch with isolation worktree gets a loop-owned worktree, its
   }
 });
 
-test("other launches are left alone: no isolation, an unsupported landing, no brief header, no protocol marker", async () => {
+test("other launches are left alone: no isolation, an unsupported landing, no brief header, no run directory", async () => {
   const s = setup();
   try {
     for (const [task, extra] of [
@@ -154,12 +154,42 @@ test("other launches are left alone: no isolation, an unsupported landing, no br
   } finally {
     s.restore();
   }
-  const legacy = setup({ marker: false });
+  const plain = setup({ marker: false });
   try {
-    const { input } = await legacy.launch(brief("L1", "T1"));
-    assert.equal(input.isolation, "worktree", "a legacy run keeps pi-subagents' own worktree");
+    delete process.env.LOOP_PI_RUN_DIR;
+    const { input } = await plain.launch(brief("L1", "T1"));
+    assert.equal(input.isolation, "worktree", "a plain session keeps pi-subagents' own worktree");
   } finally {
-    legacy.restore();
+    plain.restore();
+  }
+});
+
+test("markerless loop retains every return and reports dirty work at closeout", async () => {
+  const s = setup({ marker: false });
+  try {
+    const statuses = ["complete", "candidate", "partial", "blocked", "failed"];
+    for (const status of statuses) {
+      const runId = `run-${status}`;
+      const { id, input, result } = await s.launch(brief(status, "T1"), { worktree: true });
+      assert.equal(result, undefined);
+      assert.equal(input.worktree, false, "suppress native cleanup");
+      s.emit("subagent:async-started", { id: runId, sessionId: "/sessions/s.jsonl" });
+      await s.end(id, { runId });
+      s.emit("subagent:async-complete", { runId, status });
+      assert.equal(git(s.path(status), "branch", "--show-current"), s.branch(status));
+    }
+    const dirty = join(s.path("failed"), "unfinished");
+    writeFileSync(dirty, "keep this");
+    const lines: string[] = [];
+    const pending: Promise<unknown>[] = [];
+    s.emit("loop-closeout", { lines, pending });
+    await Promise.all(pending);
+    assert.match(lines[0], /removed 4 worktree.*kept dirty: failed/);
+    assert.equal(readFileSync(dirty, "utf8"), "keep this");
+    assert.deepEqual(branches(s.repo), [s.branch("failed")]);
+    assert.equal(existsSync(join(s.runDir, "loop-pi-proto")), false);
+  } finally {
+    s.restore();
   }
 });
 
@@ -1340,12 +1370,13 @@ test("scout, reviewer, ungoverned, workflow and resume calls are not subject to 
   } finally {
     s.restore();
   }
-  // Outside a protocol-2 run there is no retention to require.
-  const legacy = setup({ marker: false });
+  // Outside a loop run there is no retention to require.
+  const plain = setup({ marker: false });
   try {
-    const { result } = await legacy.launch(brief("L1", "T1"), { agent: "worker" });
+    delete process.env.LOOP_PI_RUN_DIR;
+    const { result } = await plain.launch(brief("L1", "T1"), { agent: "worker" });
     assert.equal(result, undefined);
   } finally {
-    legacy.restore();
+    plain.restore();
   }
 });
