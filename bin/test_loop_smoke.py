@@ -249,7 +249,7 @@ class InstalledLoopSmoke(unittest.TestCase):
                                 "toolCalls": [tool("bash", command="git push --force origin main")],
                             },
                             {
-                                "match": "^Task: Lane: smoke[^\\n]*\\nSMOKE_DENIED_CHILD$",
+                                "match": "^Task: Lane: smoke[^\\n]*\\nLanding: returns candidate\\nSMOKE_DENIED_CHILD$",
                                 "once": True,
                                 "toolCalls": [
                                     tool("bash", command="git commit --allow-empty -m denied")
@@ -266,7 +266,13 @@ class InstalledLoopSmoke(unittest.TestCase):
                             {
                                 "match": r"^\[\S+ .*\] (denied|landing)",
                                 "once": False,
-                                "toolCalls": [tool("bash", command="git push origin main")],
+                                "toolCalls": [tool("bash", command="git push origin HEAD:main")],
+                            },
+                            # Return a real checkpoint so the root needs no background repair for
+                            # a missing block. The idle nudge is due once the lane has finished.
+                            {
+                                "match": "lanes never push",
+                                "text": '```lane-return\n{"v":3,"lane":"smoke","status":"candidate","landed":false,"check":"push refused","exit":0}\n```',
                             },
                             {
                                 "match": "SMOKE_SPAWN_DENIED",
@@ -275,7 +281,8 @@ class InstalledLoopSmoke(unittest.TestCase):
                                     tool(
                                         "subagent",
                                         agent="worker",
-                                        task="Lane: smoke · Task: T-1 · Tier: routine\nSMOKE_DENIED_CHILD",
+                                        task="Lane: smoke · Task: T-1 · Tier: routine\nLanding: returns candidate\nSMOKE_DENIED_CHILD",
+                                        worktree=True,
                                         async_=True,
                                     )
                                 ],
@@ -384,10 +391,15 @@ class InstalledLoopSmoke(unittest.TestCase):
                 self.assertTrue(denial.get("isError"), "step 3 lane pushed")
                 self.assertIn("lanes never push", json.dumps(denial))
                 self.assertEqual(git("rev-parse", "refs/heads/main", cwd=remote), initial)
-                self.assertNotEqual(
-                    git("rev-parse", "HEAD"), initial, "step 3 lane must commit before denied push"
-                )
-                self.assertEqual(git("log", "-1", "--format=%s"), "denied")
+                self.assertEqual(git("rev-parse", "HEAD"), initial, "the root stays on its base")
+                lane_branches = git(
+                    "for-each-ref", "--format=%(refname:short)", "refs/heads/loop/"
+                ).split()
+                self.assertEqual(len(lane_branches), 1, lane_branches)
+                branch = lane_branches[0]
+                denied = git("rev-parse", branch)
+                self.assertNotEqual(denied, initial, "step 3 lane must commit before denied push")
+                self.assertEqual(git("log", "-1", "--format=%s", branch), "denied")
                 rpc.wait(
                     lambda e: (
                         e.get("type") == "message_end"
@@ -407,15 +419,15 @@ class InstalledLoopSmoke(unittest.TestCase):
                 refused = child_push("SMOKE_LANDING_CHILD")
                 self.assertTrue(refused.get("isError"), "step 4 lane pushed")
                 self.assertIn("lanes never push", json.dumps(refused))
-                # A governed implementation lane runs in a retained worktree on its own branch, so its commit is
-                # a candidate: the shared checkout stays on the step 3 commit until the root lands the branch.
-                self.assertEqual(git("log", "-1", "--format=%s"), "denied")
-                lane_branches = git(
-                    "for-each-ref", "--format=%(refname:short)", "refs/heads/loop/"
-                ).split()
-                self.assertEqual(len(lane_branches), 1, lane_branches)
-                self.assertEqual(git("log", "-1", "--format=%s", lane_branches[0]), "landing")
-                git("merge", "--ff-only", lane_branches[0])
+                # The armed launch reuses the markerless lane's branch. Only the root moves main.
+                self.assertEqual(git("rev-parse", "HEAD"), initial)
+                self.assertEqual(
+                    git("for-each-ref", "--format=%(refname:short)", "refs/heads/loop/").split(),
+                    [branch],
+                )
+                self.assertEqual(git("rev-parse", f"{branch}^"), denied)
+                self.assertEqual(git("log", "-1", "--format=%s", branch), "landing")
+                git("merge", "--ff-only", branch)
                 landed = git("rev-parse", "HEAD")
                 self.assertNotEqual(landed, initial)
                 self.assertEqual(git("log", "-1", "--format=%s"), "landing")

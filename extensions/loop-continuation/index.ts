@@ -755,6 +755,10 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
           const active = runs ? activeOwnRunRecords(runs, [sessionId, sessionKey]).length : 0;
           closeOut = { digest: { live_lanes: active }, queryWatchers, liveRuns: liveRuns.size };
         } else {
+          // Read after dispatches and returns already observed by loop-state have been recorded.
+          const pending: Promise<unknown>[] = [];
+          pi.events.emit("loop-state:before-digest", { pending });
+          await Promise.all(pending);
           const digest = await readDigest({
             agentDir: getAgentDir(),
             reportPath: resolveReportPath(state.launch.report, cwd),

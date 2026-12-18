@@ -123,6 +123,12 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     return chain;
   }
 
+  // A completion notice can wake the root before the corresponding return reaches the log.
+  pi.events.on("loop-state:before-digest", (raw) => {
+    const request = raw as { pending: Promise<unknown>[] };
+    request.pending.push(chain);
+  });
+
   // No timer: these hooks observe actual root work, not an idle session or receipt polls.
   // The CLI's locked, persisted throttle is authoritative across root lifetimes.
   function rootActivity() {

@@ -5,16 +5,17 @@ export const REFILL_IDLE_LIMIT = 3;
 export type RefillInput = {
   /** A fresh coordinator kick. */
   manual: boolean;
-  /** Lanes still needed to reach the target minimum. */
-  deficit: number;
+  /** Unknown counts allow only an explicit queue check. */
+  freeSlots: number | null;
+  runnable: number | null;
   now: number;
   lastRefill: number;
   /** Automatic refills sent in a row with no lane started since the first of them. */
   idleNudges: number;
 };
 
-/** A kick always passes. Otherwise a deficit, the cooldown and the idle limit must all allow it. */
-export function refillAllowed({ manual, deficit, now, lastRefill, idleNudges }: RefillInput): boolean {
+export function refillAllowed({ manual, freeSlots, runnable, now, lastRefill, idleNudges }: RefillInput): boolean {
+  if (freeSlots === 0 || runnable === 0) return false;
   if (manual) return true;
-  return deficit > 0 && now - lastRefill >= REFILL_COOLDOWN_MS && idleNudges < REFILL_IDLE_LIMIT;
+  return freeSlots !== null && runnable !== null && now - lastRefill >= REFILL_COOLDOWN_MS && idleNudges < REFILL_IDLE_LIMIT;
 }

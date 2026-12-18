@@ -983,7 +983,10 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   `loop-wait` watcher or a live lane releases the turn. Each wakes the root through its usual
   event. A lane counts if this process saw it start and has yet to see it complete, or if
   the session's native index shows it queued or running (run folders), or
-  `loop-state digest --json` reports positive `live_lanes` (charters). An unreadable digest or missing
+  `loop-state digest --json` reports positive `live_lanes` (charters). Before that read,
+  loop-continuation emits `loop-state:before-digest` with `{pending}`. Loop-state adds its
+  current write queue promise synchronously. The reader waits for those writes so a finished
+  lane cannot appear live while its return is still queued. An unreadable digest or missing
   provider reply leaves that source unknown. With no confirmed wake, the root gets one nudge
   per stop. Its reason is `idle` when all sources are known empty and `unmarked` otherwise.
   The stop after three consecutive nudges releases with one `loop-continuation-chain-exhausted`
@@ -1570,23 +1573,29 @@ files in that existing run folder:
 
 The coordinator owns the separate input `lane-control.json`, atomically replaced with
 `{target: {min, max} | null, kick?: integer}`. The bounds are non-negative safe integers, with
-`min <= max`. Missing or invalid input disables automatic refill. No slot cap is enforced.
-`kick` is a strictly increasing positive safe integer, for example epoch milliseconds. A fresh
-observed kick requests a queue check even without a deficit; keep the target when issuing a kick.
-Only the latest request in the file matters. There is no free-text input.
+`min <= max`. The ledger preserves `min` for compatibility. Only `max` affects refill. Missing
+or invalid input disables automatic refill. `kick` is a strictly increasing positive safe integer,
+for example epoch milliseconds. Keep the target when issuing a kick. Only the latest request in
+the file matters. There is no free-text input.
 
 The root checks the control file and native state in-session (two-second poll). Once the root
-has received a prompt, it can send an idle `loop-lane-refill` turn below the minimum, at most
-once per fifteen minutes. After three automatic refills in a row with no lane started, it sends no
-more until a lane starts or the owner prompts; the third says so. A fresh kick uses the same
-delivery path, bypasses the automatic cooldown and that limit once, does not count towards the
-limit, and is acknowledged in the session only when sent. The prompt honours the root's queue and
-authority rules; it never asks for additional lanes at or above the minimum. Busy roots defer
-delivery and recheck the conditions when idle. Either path requires a clean final assistant stop
-on the active branch, not a failed, truncated, or `PAUSED:` reply. A closed run or a pending
-continuation resume also blocks both paths. An operator abort suspends delivery until the owner
-prompts again and the root settles cleanly. The refill notice is marked as harness-origin in the
-model request. Orca mail remains the fallback when the hook is unavailable.
+has received a prompt, it can send an idle `loop-lane-refill` turn when the live count is below
+`max` and the run's `status.json` reports a positive integer `runnable` count. The notice asks
+the root to check eligibility live before dispatch and leave slots empty when no work qualifies.
+After three automatic checks in a row with no lane started, it sends no more until a lane starts
+or the owner prompts. The third says so. A fresh kick requests a queue check even without a
+target or runnable count. It bypasses the fifteen-minute automatic cooldown and the three-check
+limit once, does not count towards the limit, and is acknowledged in the session only when sent.
+A known empty queue or full target suppresses both routes.
+
+Busy roots defer delivery and recheck the conditions when idle. Either path requires a clean final
+assistant stop on the active branch. A failed, truncated or `PAUSED:` reply blocks delivery. For a
+folder launch, loop-status reads `status.json` beside the report returned by
+`loop-continuation:query-launch`. Other launches use the ledger folder. As soon as `CLOSEOUT.md`
+exists in either folder, both routes stop, even while the report is incomplete. A closed run or
+a pending continuation resume also blocks both paths. An operator abort suspends delivery until
+the owner prompts again and the root settles cleanly. The refill notice is marked as harness-origin
+in the model request. Orca mail remains the fallback when the hook is unavailable.
 
 ## Loop status line
 
