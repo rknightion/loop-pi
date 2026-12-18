@@ -7,9 +7,23 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { parseLaunch } from "./launch-detect.ts";
+import { folderLaunch, parseLaunch } from "./launch-detect.ts";
 
 const AFTER = "2026-09-25T00:00:00Z";
+
+test("a run-folder launch requires exactly one folder in this repository", () => {
+  const folder = "codex/run-20261001-2";
+  const read = (text: string) => folderLaunch(text, "/repo", AFTER);
+  const launch = read(`Run protocol v5: read /repo/${folder}/ and use ${folder}.`);
+  assert.equal(launch?.report, `/repo/${folder}/CLOSEOUT.md`);
+  for (const text of [
+    `Discuss Run protocol v5: read ${folder}`,
+    `Run protocol v5: read /elsewhere/${folder}`,
+    `Run protocol v5: read ${folder}.backup`,
+    `Run protocol v5: read ${folder} and codex/run-20261001-3/`,
+    "Run protocol v5: summarise the plan.",
+  ]) assert.equal(read(text), null, text);
+});
 
 describe("parseLaunch: pasted marker launches", () => {
   let tmp: string;

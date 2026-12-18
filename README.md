@@ -14,9 +14,9 @@ The loop contract itself lives in the [v5 run brief](https://rob-knight.com/loop
 a v5 run starts in the operator's session inside the repository (via the installed `loop-pi`
 launcher, which creates `LOOP_PI_RUN_DIR`, runs preflight and snapshots remote state; pass
 `--plain` for an ordinary session without those) with a plain-text prompt opening
-`Run protocol v5: ...` and naming the run brief, the pi appendix and the goal. Run files live in
-`codex/run-<YYYYMMDD>-<n>/` (`AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`, `FOLLOWUPS.md`,
-`CLOSEOUT.md`), with no charter or launch file.
+`Run protocol v5: ...` and naming the run brief, the pi appendix, the goal and one run folder.
+Use `codex/run-<YYYYMMDD>-<n>/` for `AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`,
+`FOLLOWUPS.md` and `CLOSEOUT.md`. No charter or launch file is needed.
 
 ## What is in it
 
@@ -42,17 +42,18 @@ The pi extensions, a home template and the CLI tools:
 - The root also gets pi's built-in `codemode` tool: one script can make many tool calls at once
   in a single turn. Each call the script makes passes the same loop-guard checks as a direct one.
   Lanes do not get it, and it has no timers, so waits still go through loop-wait.
-- **Launch arming and turn-end nudges (historical launch form only):** `extensions/loop-continuation`
-  arms turn-end nudges only on the earlier charter-era launch form ("You are the root" plus one
-  `codex/closeout-<name>-loop<N>.md` path, or a bare `launch-*` file path). When that form is
-  used, it checks the launch against the run's `codex/charter-*` file and optional `Standing:`
-  line, writes `$LOOP_PI_RUN_DIR/loop-pi-proto`, appends the state log's `open` event itself, and
-  re-prompts a root that stops before the loop is finished (a counted closeout or `PAUSED:` ends
-  that; under a charter that says `protocol: v4` and not `loop-land: off` a closeout counts only
-  once the run's `landings.jsonl` ledger is settled and its last `closeout-check` is `ok`; a root
-  with no live lane and nothing armed to wake it is told to dispatch ready work or close out).
-  Plain-text v5 launches have no charter or closeout/launch file, so they do not arm turn-end nudges
-  or write `loop-pi-proto`. `loop-continuation` also triggers an optional transcript sync script and
+- **Turn endings.** With a named run folder, `extensions/loop-continuation` lets the root
+  end a turn silently while a timer, watcher or lane will wake it. Use `wake_at` to set a timer.
+  A written deadline has no effect. With no wake source the root gets a reminder to dispatch
+  ready work or close out. A matching `CLOSEOUT.md` or a deliberate `PAUSED:` reply releases
+  the root. A launch without a run folder keeps its earlier behaviour and sends no reminders.
+- **Charter launches.** The earlier form ("You are the root" plus one
+  `codex/closeout-<name>-loop<N>.md` path, or a bare `launch-*` file path) also gets these
+  reminders. Only this form checks the launch against the run's `codex/charter-*` file and
+  optional `Standing:` line, writes `$LOOP_PI_RUN_DIR/loop-pi-proto` and appends the state
+  log's `open` event. For `protocol: v4` with landing enabled, a closeout counts only once
+  `landings.jsonl` is settled and its last `closeout-check` is `ok`.
+  `loop-continuation` also triggers an optional transcript sync script and
   runs the closeout audit on `/loop-closeout` when protocol evidence (`loop-pi-proto` or
   `audit-before.json` `protocol: 2`) is present.
 - **Automatic root error recovery (separate, covers v5 roots too):** Recovery is automatic for every

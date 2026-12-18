@@ -2,6 +2,7 @@
 // runtime imports here, so this module (and its reducer) is unit-testable without a live session.
 
 import type { LaunchInfo } from "./launch-detect.ts";
+import type { FinalMarker } from "./report-status.ts";
 import { continuationClockStopped } from "./stop-controls.ts";
 
 export const STATE_CUSTOM_TYPE = "loop-continuation-state";
@@ -42,19 +43,10 @@ export const isParentWake = (event: { source?: string; text?: string }): boolean
 
 export const MAX_NUDGES = 3;
 
-/**
- * A WAITING deadline at or before now (minus this tolerance) is stale, not current: it can only
- * have survived from a stop that predates this settle boundary (a hung timer, a resumed session,
- * clock drift), never a deadline the root just wrote for the future. The tolerance absorbs the
- * ordinary gap between the root composing the line and this boundary evaluating it, so a
- * deadline that is merely imminent (or a few seconds overdue) still counts as current.
- */
-export const WAITING_STALE_TOLERANCE_MS = 5000;
-
 /** Why a "nudge" decision was reached, for wording the nudge text. */
-export type NudgeReason = "unmarked" | "stale-waiting" | "idle" | "expired-park";
+export type NudgeReason = "unmarked" | "idle" | "expired-park";
 
-/** The reason on the loop-wait timer this extension arms to back a WAITING deadline. */
+/** Retained only to cancel timers persisted by previous builds. */
 export const AUTO_ARM_REASON = "loop-continuation auto-arm for WAITING deadline";
 export const TIME_PARK_ARM_REASON = "loop-continuation time-gated park deadline";
 
@@ -210,10 +202,8 @@ export interface SettleInput {
   /** True when this turn was started by a push message (resets the strike count). */
   pushDetected: boolean;
   reportCounted: boolean;
-  marker: "paused" | "waiting" | null;
-  /** The WAITING line's deadline (ISO), present only when marker === "waiting". */
-  waitingDeadline: string | null;
-  /** Current time (ISO), for staleness checks against `waitingDeadline`. Defaults to Date.now(). */
+  marker: FinalMarker;
+  /** Current time for checking a recorded evidence park. */
   now?: string;
   /** Every armed, unfired, uncancelled loop-wait timer, or null when loop-wait did not reply. */
   queryTimers: () => ArmedTimer[] | null;
@@ -243,33 +233,7 @@ function released(state: ContinuationState): ContinuationState {
   return { ...state, nudgeCount: 0, chainIncidentWritten: false };
 }
 
-/** True when a WAITING deadline is stale: at or before `nowIso`, past the clock-skew tolerance. */
-function isStaleWaitingDeadline(deadlineIso: string, nowIso: string): boolean {
-  const deadlineEpoch = Date.parse(deadlineIso);
-  const nowEpoch = Date.parse(nowIso);
-  if (Number.isNaN(deadlineEpoch) || Number.isNaN(nowEpoch)) return false;
-  return deadlineEpoch <= nowEpoch - WAITING_STALE_TOLERANCE_MS;
-}
-
-/**
- * Evaluate one `agent_before_settle` boundary against the C7 contract:
- *   - skip on an aborted or error outcome, or when not armed;
- *   - release when the report counts, the last line is a current PAUSED:, or the last line is a
- *     current (non-stale) WAITING: backed by an armed timer at or before its deadline (auto-arming
- *     one when none covers it, provided loop-wait replies at all);
- *   - a WAITING: line whose deadline is already at or before now (past the clock-skew tolerance) is
- *     NOT current: it is never queried or auto-armed, and falls straight into the same nudge path as
- *     an unmarked stop below, with `reason: "stale-waiting"` so the nudge text tells the root its
- *     deadline has passed and it must reconcile;
- *   - recorded evidence-later parks with a future clock get one covering timer; expired clocks
- *     nudge the root to reconcile without automatically readmitting the task;
- *   - before the WAITING check, nudge as idle (`reason: "idle"`) when the state log shows no live
- *     lane (and this process tracks none), no active time-gated evidence park, and nothing but the
- *     auto-arm is armed: a WAITING on nothing is not a wait;
- *   - otherwise nudge (`reason: "unmarked"`), up to MAX_NUDGES per chain; the next stop after that
- *     is allowed (release-exhausted) and, the first time in the chain, calls for an incident file.
- * A push-started turn resets the chain before any of the above is evaluated.
- */
+/** Release a completed turn on a real wake source. A push starts a fresh nudge chain. */
 export function evaluateSettle(input: SettleInput): SettleDecision {
   if (input.outcome !== "completed") return { action: "skip" };
   const lifecycle = toLifecycle(input.state);
@@ -285,11 +249,6 @@ export function evaluateSettle(input: SettleInput): SettleDecision {
   }
 
   const nowIso = input.now ?? new Date().toISOString();
-  const stale =
-    input.marker === "waiting" && input.waitingDeadline
-      ? isStaleWaitingDeadline(input.waitingDeadline, nowIso)
-      : false;
-
   // A clock-gated evidence park is work owed, even though digest --json lists it as parked rather
   // than admissible. Back its clock with the existing loop-wait transport, including an unmarked
   // stop. Never readmit the task here: a wake gives the root a turn to reevaluate its evidence.
@@ -297,57 +256,23 @@ export function evaluateSettle(input: SettleInput): SettleDecision {
   const parkDeadline = input.closeOut?.digest?.timeParkDeadline;
   const parkEpoch = parkDeadline ? Date.parse(parkDeadline) : NaN;
   const expiredPark = Number.isFinite(parkEpoch) && parkEpoch <= Date.parse(nowIso);
-  if (parkDeadline && Number.isFinite(parkEpoch) && !expiredPark) {
+  let reason: NudgeReason = expiredPark ? "expired-park" : "unmarked";
+  if (!expiredPark) {
     const timers = input.queryTimers();
-    if (timers !== null) {
-      const waitingEpoch = input.marker === "waiting" && !stale && input.waitingDeadline
-        ? Date.parse(input.waitingDeadline) : NaN;
-      const at = Number.isFinite(waitingEpoch) && waitingEpoch < parkEpoch ? input.waitingDeadline! : parkDeadline;
-      const covered = timers.some((timer) => Date.parse(timer.at) <= Date.parse(at));
-      if (covered || input.armTimer(at, TIME_PARK_ARM_REASON)) {
+    if (parkDeadline && Number.isFinite(parkEpoch)) {
+      // A later timer or a different wake source might miss the park's deadline.
+      if (timers && (timers.some((t) => Date.parse(t.at) <= parkEpoch) || input.armTimer(parkDeadline, TIME_PARK_ARM_REASON))) {
         return { action: "release", newState: released(state) };
       }
-    }
-    // Missing wait provider falls through to bounded nudging, never an idle release on trust.
-  }
-
-  // Idle: a WAITING that would be released, or a plain stop that would be nudged, gets the idle
-  // nudge instead when no lane is live (the automatic dispatch/return events and this process's
-  // async runs) and nothing but this extension's own auto-arm is armed to wake the session. It
-  // still counts as a nudge, so the strike cap bounds it.
-  if (input.closeOut && state.nudgeCount < MAX_NUDGES && digestIsDrained(input.closeOut.digest) && !(input.closeOut.liveRuns ?? 0)) {
-    const timers = input.queryTimers();
-    const watchers = input.closeOut.queryWatchers();
-    if (timers !== null && watchers !== null && watchers.length === 0 && timers.every((t) => t.reason === AUTO_ARM_REASON)) {
-      return { action: "nudge", newState: { ...state, nudgeCount: state.nudgeCount + 1 }, reason: "idle" };
-    }
-  }
-
-  if (input.marker === "waiting" && input.waitingDeadline && !stale && !expiredPark) {
-    const timers = input.queryTimers();
-    if (timers !== null) {
-      const deadlineEpoch = Date.parse(input.waitingDeadline);
-      const covered = timers.some((t) => {
-        const atEpoch = Date.parse(t.at);
-        return !Number.isNaN(atEpoch) && !Number.isNaN(deadlineEpoch) && atEpoch <= deadlineEpoch;
-      });
-      if (covered) {
+    } else {
+      const { digest, liveRuns, queryWatchers } = input.closeOut ?? {};
+      const watchers = queryWatchers?.();
+      if (timers?.length || watchers?.length || (liveRuns ?? 0) > 0 || (digest?.live_lanes ?? 0) > 0) {
         return { action: "release", newState: released(state) };
       }
-      const armed = input.armTimer(input.waitingDeadline, AUTO_ARM_REASON);
-      if (armed) {
-        return { action: "release", newState: released(state) };
-      }
-      // loop-wait replied to the query but not to arm-timer: fall through to nudge rather than
-      // release a WAITING turn with nothing actually armed to wake it.
+      if (timers?.length === 0 && watchers?.length === 0 && digestIsDrained(digest ?? null)) reason = "idle";
     }
-    // timers === null: loop-wait did not reply to the query at all (not loaded). Do not release
-    // a WAITING turn on trust alone; fall through to nudge.
   }
-  // A stale WAITING deadline falls straight through to here without ever querying or arming a
-  // timer for a deadline that has already passed.
-
-  const reason: NudgeReason = expiredPark ? "expired-park" : stale ? "stale-waiting" : "unmarked";
 
   if (state.nudgeCount >= MAX_NUDGES) {
     return {

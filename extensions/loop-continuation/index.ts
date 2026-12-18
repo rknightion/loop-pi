@@ -25,7 +25,7 @@ import type {
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { QUOTA_RETRY_ENTRY, quotaRetriesFromBranch, boundedQuotaRecovery } from "./root-recovery.ts";
-import { type ParsedLaunch, parseLaunch } from "./launch-detect.ts";
+import { folderLaunch, type ParsedLaunch, parseLaunch } from "./launch-detect.ts";
 import {
   ARM_REFUSED_CLASS,
   checkArm,
@@ -42,7 +42,7 @@ import {
 } from "./arm.ts";
 import { appendFact, isQuotaError } from "./harness-facts.ts";
 import { auditBinary, CLOSEOUT_MESSAGE_TYPE, closeoutArgs, closeoutMessage, runCloseoutAudit } from "./closeout-audit.ts";
-import { finalMarker, reportCounts, resolveReportPath, waitingDeadline } from "./report-status.ts";
+import { finalMarker, reportCounts, resolveReportPath } from "./report-status.ts";
 import {
   type ArmedTimer,
   type ContinuationState,
@@ -66,6 +66,7 @@ import {
 import { nudgeTextFor } from "./nudge-text.ts";
 import { createTranscriptSync } from "./transcript-sync.ts";
 import { CONTEXT_OVERFLOW_CLASS, incidentStamp, runOnIncident, writeIncident, writeRootIncident } from "./incident.ts";
+import { activeOwnRunRecords, asyncRunsDir } from "../loop-status/descendants.ts";
 import { loopStateBinary, readDigest, stateLogPath } from "./close-out.ts";
 import { freezeStanding, STANDING_REJECTED_CLASS } from "./standing.ts";
 import { lastAssistantText } from "./stop-controls.ts";
@@ -146,7 +147,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
   let protocolSeen = false;
   const protocolRequired = (): boolean => {
     const dir = runDir();
-    return state.armed || (protocolSeen ||= dir !== undefined &&
+    return (state.armed && state.launch?.mode !== "folder") || (protocolSeen ||= dir !== undefined &&
       (existsSync(join(dir, PROTO_FILE)) || snapshotProtocolRetained(dir)));
   };
 
@@ -164,15 +165,13 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
   }
 
   function queryTimers(): ArmedTimer[] | null {
-    let replied = false;
-    let timers: ArmedTimer[] = [];
+    let timers: ArmedTimer[] | null = null;
     pi.events.emit("loop-wait:query-timers", {
       reply: (t: ArmedTimer[]) => {
-        replied = true;
-        timers = t;
+        timers = Array.isArray(t) ? t : null;
       },
     });
-    return replied ? timers : null;
+    return timers;
   }
 
   function armTimer(at: string, reason: string): { id: string; at: string } | null {
@@ -686,6 +685,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
         }).state;
       }
     }
+    if (state.launch?.mode === "folder" && (!runDir() || isLane)) state = INITIAL_STATE;
     protocolRequired();
   });
 
@@ -745,16 +745,22 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       const reportCounted = state.armed && state.launch ? reportCounts(state.launch, cwd) : false;
       const lastText = reportCounted ? null : lastAssistantText(event.context.contextMessages as never[]);
       const marker = reportCounted ? null : finalMarker(lastText);
-      const deadline = marker === "waiting" ? waitingDeadline(lastText) : null;
 
-      // Read the digest only when a WAITING would be released or a plain stop nudged.
+      // A completed turn outside a pause or closeout needs a wake source.
       let closeOut: { digest: CloseOutDigest | null; queryWatchers: () => unknown[] | null; liveRuns: number } | undefined;
       if (event.outcome === "completed" && state.armed && state.launch && !reportCounted && marker !== "paused") {
-        const digest = await readDigest({
-          agentDir: getAgentDir(),
-          reportPath: resolveReportPath(state.launch.report, cwd),
-        });
-        closeOut = { digest, queryWatchers, liveRuns: liveRuns.size };
+        if (state.launch.mode === "folder") {
+          // A resumed session can have running lanes whose start event predates this process.
+          const runs = asyncRunsDir();
+          const active = runs ? activeOwnRunRecords(runs, [sessionId, sessionKey]).length : 0;
+          closeOut = { digest: { live_lanes: active }, queryWatchers, liveRuns: liveRuns.size };
+        } else {
+          const digest = await readDigest({
+            agentDir: getAgentDir(),
+            reportPath: resolveReportPath(state.launch.report, cwd),
+          });
+          closeOut = { digest, queryWatchers, liveRuns: liveRuns.size };
+        }
       }
 
       const settled = transitionContinuation(state, {
@@ -764,7 +770,6 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
           pushDetected: wasPushed,
           reportCounted,
           marker,
-          waitingDeadline: deadline,
           now: new Date().toISOString(),
           queryTimers,
           armTimer,
@@ -816,8 +821,16 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     }
     const first = !sawInput;
     sawInput = true;
-    const parsed = parseLaunch(event.text, ctx.cwd, new Date().toISOString());
+    const now = new Date().toISOString();
+    const parsed = parseLaunch(event.text, ctx.cwd, now);
     if (!parsed) {
+      if (!isLane && runDir() && event.source !== "extension" && (!state.armed || state.launch?.mode === "folder")) {
+        const launch = folderLaunch(event.text, process.env.LOOP_PI_REPO || ctx.cwd, now);
+        if (launch) {
+          state = { ...INITIAL_STATE, armed: true, launch };
+          persist();
+        }
+      }
       if (first && !state.armed && namesCharterPath(event.text)) notify(ctx, NOT_ARMED_WARNING, "warning");
       return { action: "continue" as const };
     }

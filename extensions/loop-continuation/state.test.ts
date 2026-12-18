@@ -1,10 +1,8 @@
-// Unit tests for the C7 decision function. WAITING-path cases
-// stub the pi.events replies per the brief: loop-wait is being built in parallel and this module
-// has no dependency on it beyond the queryTimers/armTimer callback shapes SEAMS.md fixes.
-
+// The settle boundary reads wake sources from the loop-wait event replies.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { AUTO_ARM_REASON, evaluateSettle, INITIAL_STATE, MAX_NUDGES, type ContinuationState } from "./state.ts";
+import { finalMarker } from "./report-status.ts";
 import type { LaunchInfo } from "./launch-detect.ts";
 
 const LAUNCH: LaunchInfo = { report: "codex/closeout-x-loop1.md", loop: 1, launchTs: "2026-09-25T00:00:00Z" };
@@ -24,7 +22,6 @@ describe("evaluateSettle: skip conditions", () => {
       pushDetected: false,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -38,7 +35,6 @@ describe("evaluateSettle: skip conditions", () => {
       pushDetected: false,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -52,7 +48,6 @@ describe("evaluateSettle: skip conditions", () => {
       pushDetected: false,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -68,7 +63,6 @@ describe("evaluateSettle: release conditions", () => {
       pushDetected: false,
       reportCounted: true,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -83,21 +77,19 @@ describe("evaluateSettle: release conditions", () => {
       pushDetected: false,
       reportCounted: false,
       marker: "paused",
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
     assert.equal(decision.action, "release");
   });
 
-  test("releases on WAITING when an existing timer already covers the deadline", () => {
+  test("releases without a marker and resets the chain when a timer is armed", () => {
     const decision = evaluateSettle({
       outcome: "completed",
       state: armedState({ nudgeCount: 1 }),
       pushDetected: false,
       reportCounted: false,
-      marker: "waiting",
-      waitingDeadline: "2026-09-27T12:00:00Z",
+      marker: null,
       now: "2026-09-27T10:00:00Z",
       queryTimers: () => [{ id: "t1", at: "2026-09-27T11:00:00Z", reason: "lane 3" }],
       armTimer: () => {
@@ -108,116 +100,38 @@ describe("evaluateSettle: release conditions", () => {
     assert.equal((decision as { newState: ContinuationState }).newState.nudgeCount, 0);
   });
 
-  test("releases on WAITING and auto-arms a timer when none covers the deadline (future deadline still auto-arms as before)", () => {
-    let armedAt: string | null = null;
+  test("a timer remains a wake source when the watcher provider is absent or the chain is exhausted", () => {
     const decision = evaluateSettle({
-      outcome: "completed",
-      state: armedState(),
-      pushDetected: false,
-      reportCounted: false,
-      marker: "waiting",
-      waitingDeadline: "2026-09-27T12:00:00Z",
-      now: "2026-09-27T10:00:00Z",
-      queryTimers: () => [{ id: "t1", at: "2026-09-28T00:00:00Z", reason: "unrelated, too late" }],
-      armTimer: (at) => {
-        armedAt = at;
-        return { id: "t2", at };
-      },
+      outcome: "completed", state: armedState({ nudgeCount: MAX_NUDGES, chainIncidentWritten: true }),
+      pushDetected: false, reportCounted: false, marker: null,
+      queryTimers: () => [{ id: "t", at: "2099-01-01T00:00:00Z", reason: "root wake" }],
+      closeOut: { digest: null, queryWatchers: () => null },
+      armTimer: () => assert.fail("an armed timer needs no replacement"),
     });
-    assert.equal(decision.action, "release");
-    assert.equal(armedAt, "2026-09-27T12:00:00Z");
-  });
-
-  test("does not release a WAITING turn when loop-wait does not reply to the query (nudges instead)", () => {
-    const decision = evaluateSettle({
-      outcome: "completed",
-      state: armedState(),
-      pushDetected: false,
-      reportCounted: false,
-      marker: "waiting",
-      waitingDeadline: "2026-09-27T12:00:00Z",
-      now: "2026-09-27T10:00:00Z",
-      queryTimers: () => null, // loop-wait not loaded
-      armTimer: () => {
-        throw new Error("must not attempt to arm when the query itself did not reply");
-      },
-    });
-    assert.equal(decision.action, "nudge");
-  });
-
-  test("does not release a WAITING turn when arm-timer does not reply either (nudges instead)", () => {
-    const decision = evaluateSettle({
-      outcome: "completed",
-      state: armedState(),
-      pushDetected: false,
-      reportCounted: false,
-      marker: "waiting",
-      waitingDeadline: "2026-09-27T12:00:00Z",
-      now: "2026-09-27T10:00:00Z",
-      queryTimers: () => [],
-      armTimer: () => null,
-    });
-    assert.equal(decision.action, "nudge");
+    assert.deepEqual(decision, { action: "release", newState: armedState() });
   });
 });
 
-describe("evaluateSettle: stale WAITING deadline", () => {
-  test("a WAITING deadline already past (beyond the clock-skew tolerance) is treated as an unmarked stop: nudges, does not query or arm a timer", () => {
-    const decision = evaluateSettle({
-      outcome: "completed",
-      state: armedState(),
-      pushDetected: false,
-      reportCounted: false,
-      marker: "waiting",
-      waitingDeadline: "2026-09-27T11:59:00Z",
-      now: "2026-09-27T12:00:00Z", // 60s past the deadline, well beyond the 5s tolerance
-      queryTimers: () => {
-        throw new Error("must not query loop-wait timers for a stale WAITING deadline");
-      },
-      armTimer: () => {
-        throw new Error("must not auto-arm a timer at a stale WAITING deadline");
-      },
+describe("evaluateSettle: written deadlines do not control timers", () => {
+  for (const deadline of ["2026-09-27T11:59:00Z", "2026-09-27T11:59:58Z", "2026-09-27T12:30:00Z"]) {
+    test(`deadline ${deadline} with no timer cannot release the root or arm a wake`, () => {
+      const input = {
+        outcome: "completed" as const, state: armedState(), pushDetected: false, reportCounted: false,
+        marker: finalMarker(`WAITING: lanes until ${deadline}`), now: "2026-09-27T12:00:00Z",
+        armTimer: () => assert.fail("text cannot arm a timer"),
+      };
+      for (const queryTimers of [() => [], () => null]) {
+        assert.deepEqual(evaluateSettle({ ...input, queryTimers }), {
+          action: "nudge", reason: "unmarked", newState: armedState({ nudgeCount: 1 }),
+        });
+      }
+      const exhausted = evaluateSettle({ ...input, state: armedState({ nudgeCount: MAX_NUDGES }), queryTimers: noTimers });
+      assert.equal(exhausted.action, "release-exhausted");
+      assert.equal(exhausted.writeIncident, true);
+      const timer = { id: "t", at: "2026-09-28T00:00:00Z", reason: "root wake" };
+      assert.equal(evaluateSettle({ ...input, queryTimers: () => [timer] }).action, "release");
     });
-    assert.equal(decision.action, "nudge");
-    assert.equal((decision as { newState: ContinuationState }).newState.nudgeCount, 1);
-    assert.equal((decision as { reason: string }).reason, "stale-waiting");
-  });
-
-  test("a WAITING deadline within the clock-skew tolerance is still current and auto-arms normally", () => {
-    let armedAt: string | null = null;
-    const decision = evaluateSettle({
-      outcome: "completed",
-      state: armedState(),
-      pushDetected: false,
-      reportCounted: false,
-      marker: "waiting",
-      waitingDeadline: "2026-09-27T11:59:58Z",
-      now: "2026-09-27T12:00:00Z", // 2s past the deadline, inside the 5s tolerance
-      queryTimers: () => [],
-      armTimer: (at) => {
-        armedAt = at;
-        return { id: "t1", at };
-      },
-    });
-    assert.equal(decision.action, "release");
-    assert.equal(armedAt, "2026-09-27T11:59:58Z");
-  });
-
-  test("three consecutive stale WAITING stops hit the three-strike cap and write the incident", () => {
-    const decision = evaluateSettle({
-      outcome: "completed",
-      state: armedState({ nudgeCount: MAX_NUDGES }),
-      pushDetected: false,
-      reportCounted: false,
-      marker: "waiting",
-      waitingDeadline: "2026-09-27T11:00:00Z",
-      now: "2026-09-27T12:00:00Z",
-      queryTimers: noTimers,
-      armTimer: noArm,
-    });
-    assert.equal(decision.action, "release-exhausted");
-    assert.equal((decision as { writeIncident: boolean }).writeIncident, true);
-  });
+  }
 });
 
 describe("evaluateSettle: nudge and strike cap", () => {
@@ -228,7 +142,6 @@ describe("evaluateSettle: nudge and strike cap", () => {
       pushDetected: false,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -244,7 +157,6 @@ describe("evaluateSettle: nudge and strike cap", () => {
         pushDetected: false,
         reportCounted: false,
         marker: null,
-        waitingDeadline: null,
         queryTimers: noTimers,
         armTimer: noArm,
       });
@@ -260,7 +172,6 @@ describe("evaluateSettle: nudge and strike cap", () => {
       pushDetected: false,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -275,7 +186,6 @@ describe("evaluateSettle: nudge and strike cap", () => {
       pushDetected: false,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -290,7 +200,6 @@ describe("evaluateSettle: nudge and strike cap", () => {
       pushDetected: true,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -306,7 +215,6 @@ describe("evaluateSettle: nudge and strike cap", () => {
       pushDetected: true,
       reportCounted: false,
       marker: null,
-      waitingDeadline: null,
       queryTimers: noTimers,
       armTimer: noArm,
     });
@@ -325,13 +233,12 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
     now: "2026-10-01T00:00:00Z",
   };
 
-  test("no live lane with nothing armed turns a WAITING release into an idle nudge", () => {
+  test("nothing armed means one idle nudge even with a future deadline in prose", () => {
     let armed = 0;
     const decision = evaluateSettle({
       ...base,
       state: armedState(),
-      marker: "waiting",
-      waitingDeadline: FUTURE,
+      marker: finalMarker(`WAITING: work until ${FUTURE}`),
       queryTimers: () => [],
       armTimer: () => {
         armed += 1;
@@ -350,7 +257,6 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
       ...base,
       state: armedState(),
       marker: null,
-      waitingDeadline: null,
       queryTimers: () => [],
       armTimer: noArm,
       closeOut: { digest: drained, queryWatchers: () => [] },
@@ -358,25 +264,23 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
     assert.equal((decision as { reason: string }).reason, "idle");
   });
 
-  test("the continuation's own auto-arm does not block the idle nudge", () => {
+  test("a still-armed legacy timer can wake a resumed session", () => {
     const decision = evaluateSettle({
       ...base,
       state: armedState(),
-      marker: "waiting",
-      waitingDeadline: FUTURE,
+      marker: null,
       queryTimers: () => [{ id: "t", at: FUTURE, reason: AUTO_ARM_REASON }],
       armTimer: noArm,
       closeOut: { digest: drained, queryWatchers: () => [] },
     });
-    assert.equal((decision as { reason: string }).reason, "idle");
+    assert.equal(decision.action, "release");
   });
 
-  test("a timer the root armed blocks the idle nudge and the WAITING releases as before", () => {
+  test("a timer the root armed releases a plain stop", () => {
     const decision = evaluateSettle({
       ...base,
       state: armedState(),
-      marker: "waiting",
-      waitingDeadline: FUTURE,
+      marker: null,
       queryTimers: () => [{ id: "t", at: FUTURE, reason: "root wake" }],
       armTimer: noArm,
       closeOut: { digest: drained, queryWatchers: () => [] },
@@ -388,10 +292,9 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
     const decision = evaluateSettle({
       ...base,
       state: armedState(),
-      marker: "waiting",
-      waitingDeadline: FUTURE,
+      marker: null,
       queryTimers: () => [],
-      armTimer: () => ({ id: "t", at: FUTURE }),
+      armTimer: () => assert.fail("no timer should be armed"),
       closeOut: { digest: drained, queryWatchers: () => [{ id: "w" }] },
     });
     assert.equal(decision.action, "release");
@@ -403,12 +306,11 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
         ...base,
         state: armedState(),
         marker: null,
-        waitingDeadline: null,
         queryTimers: () => [],
         armTimer: noArm,
         closeOut: { digest, queryWatchers: () => [], liveRuns },
       });
-      assert.equal((decision as { reason: string }).reason, "unmarked", JSON.stringify({ digest, liveRuns }));
+      assert.equal(decision.action, "release", JSON.stringify({ digest, liveRuns }));
     }
   });
 
@@ -417,7 +319,6 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
       ...base,
       state: armedState(),
       marker: null,
-      waitingDeadline: null,
       queryTimers: () => [],
       armTimer: noArm,
       closeOut: { digest: { live_lanes: 0, admissible: ["T-1"] } as never, queryWatchers: () => [], liveRuns: 0 },
@@ -425,17 +326,17 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
     assert.equal((decision as { reason: string }).reason, "idle");
   });
 
-  test("no digest (missing binary or log) keeps today's behaviour", () => {
+  test("a missing digest cannot confirm an idle stop or a live lane", () => {
     const decision = evaluateSettle({
       ...base,
       state: armedState(),
-      marker: "waiting",
-      waitingDeadline: FUTURE,
+      marker: null,
       queryTimers: () => [],
-      armTimer: () => ({ id: "t", at: FUTURE }),
+      armTimer: () => assert.fail("no timer should be armed"),
       closeOut: { digest: null, queryWatchers: () => [] },
     });
-    assert.equal(decision.action, "release");
+    assert.equal(decision.action, "nudge");
+    assert.equal(decision.reason, "unmarked");
   });
 
   test("loop-wait not replying keeps today's behaviour", () => {
@@ -443,7 +344,6 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
       ...base,
       state: armedState(),
       marker: null,
-      waitingDeadline: null,
       queryTimers: () => null,
       armTimer: noArm,
       closeOut: { digest: drained, queryWatchers: () => null },
@@ -454,11 +354,11 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
   test("a PAUSED stop and a counted closeout still release without an idle nudge", () => {
     const closeOut = { digest: drained, queryWatchers: () => [] };
     const paused = evaluateSettle({
-      ...base, state: armedState(), marker: "paused", waitingDeadline: null, queryTimers: () => [], armTimer: noArm, closeOut,
+      ...base, state: armedState(), marker: "paused", queryTimers: () => [], armTimer: noArm, closeOut,
     });
     assert.equal(paused.action, "release");
     const counted = evaluateSettle({
-      ...base, state: armedState(), reportCounted: true, marker: null, waitingDeadline: null, queryTimers: () => [], armTimer: noArm, closeOut,
+      ...base, state: armedState(), reportCounted: true, marker: null, queryTimers: () => [], armTimer: noArm, closeOut,
     });
     assert.equal(counted.action, "release");
   });
@@ -468,7 +368,6 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
       ...base,
       state: armedState({ nudgeCount: MAX_NUDGES }),
       marker: null,
-      waitingDeadline: null,
       queryTimers: () => [],
       armTimer: noArm,
       closeOut: { digest: drained, queryWatchers: () => [] },
@@ -480,8 +379,7 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
     const decision = evaluateSettle({
       ...base,
       state: armedState(),
-      marker: "waiting",
-      waitingDeadline: "2026-09-01T00:00:00Z",
+      marker: finalMarker("WAITING: work until 2026-09-01T00:00:00Z"),
       queryTimers: () => [],
       armTimer: noArm,
       closeOut: { digest: drained, queryWatchers: () => [] },

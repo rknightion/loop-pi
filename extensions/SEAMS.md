@@ -825,8 +825,8 @@ before any `await`. A missing reply means the provider extension is not loaded; 
 - `loop-wait:query-watchers` `{ reply(ws: { id: string; label: string; pid: number; phase: string }[]) }`
 - `loop-continuation:query-launch` `{ cwd?: string; closed?: boolean; reply(r: { reportPath: string | null; standingPath: string | null; standingSha256: string | null; rootContext?: object; concurrency?: number; launchedAt?: string; closed?: boolean; resumeDueAt?: string }) }`
   - loop-continuation answers from its frozen launch state. `reportPath` is the launch's closeout
-    path (`codex/closeout-<name>-loop<N>.md`, v3 seam S1; the key is named for the persisted launch
-    state). The state log is derived from it (S3): `closeout-` becomes `state-` and `.md` becomes
+    path (`codex/closeout-<name>-loop<N>.md` for a charter or `codex/run-<date>-<number>/CLOSEOUT.md`
+    for a run folder). The state log is derived from it (S3): `closeout-` becomes `state-` and `.md` becomes
     `.jsonl` (`loop-state/core.ts` `deriveLogPath`, the one implementation; any other name derives
     none).
   - The reply may also carry `concurrency: number`, the charter's `lanes:` value: a bare
@@ -974,18 +974,24 @@ before any `await`. A missing reply means the provider extension is not loaded; 
 - Lane timers: loop-wait root arms a timer on `subagent:async-started` for this session (brief
   `Deadline:`, else `deadlineAt`, else `timeoutMs`) and cancels it on `subagent:async-complete` by
   run id.
-- Idle nudge: at settle, loop-continuation reads `loop-state digest --json` for `live_lanes` only (v3
-  roots write no `admit` events, so `admissible` is never read and need not be present). With no live
-  lane in the log, no async subagent run this process saw start and not complete, no active
-  time-gated evidence park, no `loop-wait` watcher and no timer but its own WAITING auto-arm, a
-  WAITING or unmarked stop gets one `idle` nudge (`details.reason: "idle"`) telling the root to
-  dispatch ready work from the board or close out per the contract, instead of a release. An
-  unreadable digest or a missing loop-wait reply is unknown, never idle: the WAITING release and
-  `unmarked` nudge apply as before. The idle nudge counts toward `MAX_NUDGES` (3); the stop after
-  the third is released with one `loop-continuation-chain-exhausted` incident, as before. A counted
-  closeout or `PAUSED:` releases. The nudge text never leads with an owner control phrase.
-  WAITING and PAUSED lines are matched after stripping leading `[\s*_`>-]` and trailing
-  `[\s.!*_`)]` decoration.
+- A root started with `LOOP_PI_RUN_DIR` can opt into turn continuation with an owner prompt
+  starting `Run protocol v5:`. Name the repository's `codex/run-<YYYYMMDD>-<n>/` in the prompt
+  to bind its closeout. The binding survives a session restart. The closeout must postdate
+  launch and its title and protocol must match that run. It supplies no charter, standing
+  authority or legacy state log. Plain sessions and children stay outside this path.
+- At settle, an armed root can end its turn without a status line. A timer, an active
+  `loop-wait` watcher or a live lane releases the turn. Each wakes the root through its usual
+  event. A lane counts if this process saw it start and has yet to see it complete, or if
+  the session's native index shows it queued or running (run folders), or
+  `loop-state digest --json` reports positive `live_lanes` (charters). An unreadable digest or missing
+  provider reply leaves that source unknown. With no confirmed wake, the root gets one nudge
+  per stop. Its reason is `idle` when all sources are known empty and `unmarked` otherwise.
+  The stop after three consecutive nudges releases with one `loop-continuation-chain-exhausted`
+  incident. The nudge text never leads with an owner control phrase.
+- A counted closeout or an explicit `PAUSED:` last line still releases. A future evidence park
+  needs a timer covering its deadline. An expired park requests reconciliation. Writing a
+  `WAITING:` line has no effect. To schedule a timed wake, use `wake_at`. Older sessions can
+  still carry continuation timers, which keep their cancellation rules on pause and closeout.
 - Loop control files: every lane is refused writes to `codex/state-*`, `codex/charter-*`,
   `codex/launch-*` and `codex/closeout-*` (exact for edit/write, best effort for bash).
 - `loop-state` records a failed run's return as failed but keeps the block's `landed`, `sha` and
@@ -996,7 +1002,7 @@ before any `await`. A missing reply means the provider extension is not loaded; 
 
 ## Launch arming
 
-A root armed by this build writes the run marker `$LOOP_PI_RUN_DIR/loop-pi-proto` (`2\n`; the
+A root armed from a charter writes the run marker `$LOOP_PI_RUN_DIR/loop-pi-proto` (`2\n`; the
 content is a format version). Pre-execution refusals remain marker-gated; a lane that observed the
 marker retains that decision for its session. Arming also retains the marker's evidence
 (`protocol: 2`) in the existing audit snapshot without resnapshotting remote refs.
@@ -1217,7 +1223,9 @@ source sends a `loop-*` custom message type the set does not name.
   a counted closeout as the end of the run). This was a frozen v3 seam; the landing-ledger rule below
   is a deliberate, additive change to it, and a charter that does not say `protocol: v4` is still
   judged by the v3 rules alone.
-  - v3 rules, every run: the closeout is a regular file (not a link) written after the launch, line 1
+  - For a named run folder, the closeout is a regular file written after launch. Its first line is
+    `# Closeout: <repo> <run folder name>` and its second line is `protocol: <launched version>`.
+  - For a charter, the closeout is a regular file (not a link) written after the launch. Line 1
     is `# Closeout: <repo> loop<N> · Charter: <64 hex>` with the launch's loop number, and each of
     `## Landed`, `## Parked`, `## For ratification` and `## Notes` is a line of its own.
   - v4 ledger rule, applied only after those pass. From the closeout's path by the contract's file
