@@ -3,7 +3,7 @@
 // the scripted faux provider.
 
 import assert from "node:assert/strict";
-import { chmodSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanupAll, FAUX_EXTENSION, ROOT_EXTENSION, startPiRpc, writeFauxScript } from "../loop-wait/test-helpers.ts";
@@ -114,7 +114,7 @@ function fakeLoopState(agentDir: string, digest: string): void {
   chmodSync(fake, 0o755);
 }
 
-test("a watcher reply that is not an array counts as no reply, so the idle check falls back to the WAITING release", async () => {
+test("a malformed watcher reply leaves the wait unknown and a written deadline cannot arm it", async () => {
   for (const reply of [undefined, { length: 0 }, null, "none"]) {
     const f = loopFixture();
     fakeLoopState(f.agentDir, '{"live_lanes":0,"parked":[]}');
@@ -122,7 +122,8 @@ test("a watcher reply that is not an array counts as no reply, so the idle check
     const pi = await fakePi({ agentDir: f.agentDir, cwd: f.repo, runDir: f.runDir });
     try {
       pi.bus.set("loop-wait:query-timers", [(d: any) => d.reply([])]);
-      pi.bus.set("loop-wait:arm-timer", [(d: any) => d.reply({ id: "t1", at: d.at })]);
+      let arms = 0;
+      pi.bus.set("loop-wait:arm-timer", [() => arms++]);
       pi.bus.set("loop-wait:query-watchers", [(d: any) => d.reply(reply)]);
       assert.deepEqual(await pi.input(f.launch), { action: "continue" });
       const future = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d+Z$/, "Z");
@@ -130,7 +131,9 @@ test("a watcher reply that is not an array counts as no reply, so the idle check
         { outcome: "completed", entries: [], context: { contextMessages: [{ role: "assistant", content: `WAITING: lanes until ${future}` }] } },
         pi.ctx(),
       );
-      assert.deepEqual(result, {}, `reply ${JSON.stringify(reply)}: released, not nudged as idle`);
+      assert.equal(arms, 0, "written deadlines cannot create timers");
+      assert.equal(result.continue, true);
+      assert.equal(result.entries[0].details.reason, "unmarked", JSON.stringify(reply));
     } finally {
       pi.restore();
     }
@@ -138,15 +141,13 @@ test("a watcher reply that is not an array counts as no reply, so the idle check
 });
 
 // End to end on the faux provider: loop-wait and loop-continuation loaded, a fake loop-state in
-// the home's bin/, a state log beside the closeout. A WAITING stop with no live lane and nothing
-// armed gets the idle nudge instead of a release; with a live lane it is released as before.
+// the home's bin/, a state log beside the closeout. No status line is needed for either outcome.
 function runIdle(digestJson: string) {
   const f = loopFixture();
   fakeLoopState(f.agentDir, digestJson);
   writeFileSync(f.log, "");
-  const future = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d+Z$/, "Z");
   const script = writeFauxScript([
-    { match: "You are the root", once: true, text: `Waiting on lanes.\nWAITING: lanes until ${future}`, stopReason: "stop" },
+    { match: "You are the root", once: true, text: "Dispatched.", stopReason: "stop" },
     { match: "No lane is live", text: "PAUSED: nothing is ready", stopReason: "stop" },
     { match: "Turn endings", text: "PAUSED: nothing else", stopReason: "stop" },
   ]);
@@ -160,7 +161,7 @@ function runIdle(digestJson: string) {
   return { rpc, launch: f.launch };
 }
 
-test("a WAITING stop with no live lane and nothing armed but the auto-arm gets the idle nudge", async () => {
+test("a plain stop with no live lane and nothing armed gets one idle nudge", async () => {
   // v3 digest: no admit events, so nothing is ever admissible; only live lanes decide.
   const { rpc, launch } = runIdle('{"live_lanes":0,"open_tasks":0,"admissible":[],"parked":[]}');
   try {
@@ -178,13 +179,102 @@ test("a WAITING stop with no live lane and nothing armed but the auto-arm gets t
   }
 });
 
-test("a WAITING stop with a live lane is released as before", async () => {
+test("a plain stop with a live lane is released without a nudge", async () => {
   const { rpc, launch } = runIdle('{"live_lanes":1,"open_tasks":1,"admissible":[],"parked":[]}');
   try {
     rpc.send({ id: "launch", type: "prompt", message: launch });
     await rpc.waitFor((e) => e.type === "agent_settled", 30_000);
     const nudges = rpc.events.filter((e: any) => e.type === "entry_appended" && e.entry?.customType === "loop-continuation");
     assert.equal(nudges.length, 0);
+  } finally {
+    await rpc.close();
+  }
+});
+
+const folder = "codex/run-20261001-1";
+const launchFolder = `Run protocol v5: use ${folder}/ for this run.`;
+
+test("a plain session cannot enable turn continuation with a run-folder prompt", async () => {
+  const f = loopFixture();
+  const pi = await fakePi({ agentDir: f.agentDir, cwd: f.repo });
+  try {
+    await pi.input(launchFolder);
+    assert.equal(pi.query().reportPath, null);
+  } finally {
+    pi.restore();
+  }
+});
+
+test("a run folder releases for timers and lanes, nudges on idle and stops on its own closeout", async () => {
+  const f = loopFixture();
+  const pi = await fakePi({ agentDir: f.agentDir, cwd: f.repo, runDir: f.runDir });
+  const stop = (text = "") => pi.handlers.get("agent_before_settle")!(
+    { outcome: "completed", entries: [], context: { contextMessages: [{ role: "assistant", content: text }] } }, pi.ctx(),
+  );
+  try {
+    let timers: unknown[] = [];
+    pi.bus.set("loop-wait:query-timers", [(d: any) => d.reply(timers)]);
+    pi.bus.set("loop-wait:query-watchers", [(d: any) => d.reply([])]);
+    await pi.input("Read the repository.");
+    assert.deepEqual(await stop(), {}, "ordinary prompts have no turn-end controls");
+    await pi.input(launchFolder);
+    const report = join(f.repo, folder, "CLOSEOUT.md");
+    assert.equal(pi.query().reportPath, report);
+    const saved = pi.entries.at(-1)!;
+    timers = [{ id: "t", at: "2099-01-01T00:00:00Z", reason: "check CI" }];
+    assert.deepEqual(await stop(), {});
+    timers = [];
+    pi.emit("subagent:async-started", { id: "lane1", sessionId: pi.ctx().sessionManager.getSessionFile() });
+    assert.deepEqual(await stop(), {});
+    pi.emit("subagent:async-complete", { runId: "lane1" });
+    const idle = await stop();
+    assert.equal(idle.continue, true);
+    assert.equal(idle.entries.length, 1);
+    assert.equal(idle.entries[0].details.reason, "idle");
+    assert.deepEqual(await stop("PAUSED: owner decision"), {});
+    pi.handlers.get("session_start")!({}, pi.ctx([{ type: "custom", ...saved }]));
+    assert.equal(pi.query().reportPath, report, "the session restores the bound path");
+    mkdirSync(join(f.repo, folder));
+    writeFileSync(report, "# Closeout: example run-20261001-2\nprotocol: v5\n");
+    // The launch and the test's write can fall within one filesystem timestamp tick.
+    const later = new Date(Date.now() + 1_000);
+    utimesSync(report, later, later);
+    assert.equal((await stop()).entries[0].details.reason, "idle", "another run cannot close this one");
+    writeFileSync(report, "# Closeout: example run-20261001-1\nprotocol: v4\n");
+    utimesSync(report, later, later);
+    assert.equal((await stop()).entries[0].details.reason, "idle", "the launched protocol must match");
+    writeFileSync(report, "# Closeout: example run-20261001-1\nprotocol: v5\n");
+    utimesSync(report, later, later);
+    assert.deepEqual(await stop(), {}, "the matching closeout releases the turn");
+  } finally {
+    pi.restore();
+  }
+});
+
+test("a run-folder watcher wakes a silent root once after it settles", { timeout: 45_000 }, async () => {
+  const f = loopFixture();
+  const rpc = startPiRpc({
+    extensions: [FAUX_EXTENSION, ROOT_EXTENSION, new URL("./index.ts", import.meta.url).pathname],
+    agentDir: f.agentDir, sessionDir: f.repo, extraEnv: { LOOP_PI_RUN_DIR: f.runDir },
+    fauxScriptPath: writeFauxScript([
+      { match: "Run protocol v5", once: true, toolCalls: [{ name: "watch_start", args: {
+        command: "sleep 1", label: "check-ci", deadline_s: 20, interval_s: 1,
+      } }] },
+      { match: "watch-id=", once: true, text: "", stopReason: "stop" },
+      { match: "phase=done", text: "PAUSED: checked" },
+    ]),
+  });
+  try {
+    rpc.send({ id: "launch", type: "prompt", message: launchFolder });
+    await rpc.waitFor((e) => e.type === "agent_settled", 30_000);
+    const settled = rpc.events.findIndex((e) => e.type === "agent_settled");
+    const watch = (e: any) => e.type === "message_start" && e.message?.customType === "loop-watch";
+    const wake = rpc.events.indexOf(await rpc.waitFor(watch, 10_000));
+    assert.ok(wake > settled, "watch delivery starts a new turn");
+    await rpc.waitFor((e) => e.type === "agent_settled" && rpc.events.indexOf(e) > wake);
+    assert.equal(rpc.events.filter(watch).length, 1);
+    assert.equal(rpc.events.filter((e: any) => e.type === "entry_appended" && e.entry?.customType === "loop-continuation").length, 0);
+    assert.ok(rpc.events.some((e: any) => e.type === "entry_appended" && e.entry?.data?.launch?.mode === "folder"));
   } finally {
     await rpc.close();
   }

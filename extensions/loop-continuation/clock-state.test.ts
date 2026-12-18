@@ -15,14 +15,14 @@ function input(overrides: Partial<SettleInput> = {}): SettleInput {
   return {
     outcome: "completed",
     state: { armed: true, launch: { report: "closeout-x-loop1.md", loop: 1, launchTs: NOW }, nudgeCount: 0, chainIncidentWritten: false },
-    pushDetected: false, reportCounted: false, marker: null, waitingDeadline: null, now: NOW,
+    pushDetected: false, reportCounted: false, marker: null, now: NOW,
     queryTimers: () => [], armTimer: () => ({ id: "clock", at: FUTURE }),
     closeOut: { digest: { live_lanes: 0, timeParkDeadline: FUTURE }, queryWatchers: () => [] },
     ...overrides,
   };
 }
 
-test("clock parks arm once across repeated settle boundaries and respect an earlier WAITING deadline", () => {
+test("clock parks arm once across repeated settle boundaries and respect an earlier armed timer", () => {
   const timers: ArmedTimer[] = [];
   let arms = 0;
   const current = input({
@@ -35,13 +35,16 @@ test("clock parks arm once across repeated settle boundaries and respect an earl
   assert.equal(timers[0].reason, TIME_PARK_ARM_REASON);
   timers.length = 0;
   const earlier = "2026-10-01T00:00:30Z";
-  assert.equal(evaluateSettle({ ...current, marker: "waiting", waitingDeadline: earlier }).action, "release");
-  assert.equal(timers[0].at, earlier);
+  timers.push({ id: "t", reason: "earlier wake", at: earlier });
+  assert.equal(evaluateSettle(current).action, "release");
+  assert.equal(arms, 1, "an earlier timer already covers the deadline");
+  timers[0].at = "2026-10-01T00:02:00Z";
+  assert.equal(evaluateSettle(current).action, "release");
+  assert.equal(timers[1].at, FUTURE, "a later timer cannot cover the deadline");
 });
 
 test("expired parks request bounded reconciliation rather than close-out or rearming overdue timers", () => {
   const expired = input({
-    marker: "waiting", waitingDeadline: FUTURE,
     closeOut: { digest: { live_lanes: 0, timeParkDeadline: PAST }, queryWatchers: () => [] },
     queryTimers: () => { throw new Error("expired park should not query timers"); },
     armTimer: () => { throw new Error("expired park must not rearm"); },

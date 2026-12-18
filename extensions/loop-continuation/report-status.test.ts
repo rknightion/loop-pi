@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync }
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { reportCounts, reportStatus, finalMarker, waitingDeadline } from "./report-status.ts";
+import { reportCounts, reportStatus, finalMarker } from "./report-status.ts";
 import type { LaunchInfo } from "./launch-detect.ts";
 
 const CHARTER_SHA = "a".repeat(64);
@@ -603,8 +603,8 @@ describe("finalMarker", () => {
     assert.equal(finalMarker("Some notes.\nPAUSED: waiting on the owner"), "paused");
   });
 
-  test("a current WAITING: … until <deadline> line is the waiting marker", () => {
-    assert.equal(finalMarker("Notes.\nWAITING: lane 3 CI until 2026-09-27T12:00Z"), "waiting");
+  test("a current WAITING: … until <deadline> line is ordinary text", () => {
+    assert.equal(finalMarker("Notes.\nWAITING: lane 3 CI until 2026-09-27T12:00Z"), null);
   });
 
   test("a WAITING: line with no deadline is not a marker", () => {
@@ -623,17 +623,17 @@ describe("finalMarker", () => {
     assert.equal(finalMarker(null), null);
   });
 
-  test("a trailing period after the deadline still reads as WAITING", () => {
-    assert.equal(finalMarker("Notes.\nWAITING: lane 3 CI until 2026-09-27T12:00:30Z."), "waiting");
+  test("a trailing period after the deadline has no effect", () => {
+    assert.equal(finalMarker("Notes.\nWAITING: lane 3 CI until 2026-09-27T12:00:30Z."), null);
   });
 
-  test("a bolded WAITING line reads as WAITING", () => {
-    assert.equal(finalMarker("**WAITING: lane 3 CI until 2026-09-27T12:00Z**"), "waiting");
+  test("a bolded WAITING line is ordinary text", () => {
+    assert.equal(finalMarker("**WAITING: lane 3 CI until 2026-09-27T12:00Z**"), null);
   });
 
-  test("a bulleted or quoted WAITING line reads as WAITING", () => {
-    assert.equal(finalMarker("- WAITING: lane 3 CI until 2026-09-27T12:00Z"), "waiting");
-    assert.equal(finalMarker("> `WAITING: lane 3 CI until 2026-09-27T12:00Z`"), "waiting");
+  test("a bulleted or quoted WAITING line is ordinary text", () => {
+    assert.equal(finalMarker("- WAITING: lane 3 CI until 2026-09-27T12:00Z"), null);
+    assert.equal(finalMarker("> `WAITING: lane 3 CI until 2026-09-27T12:00Z`"), null);
   });
 
   test("a decorated PAUSED line reads as PAUSED", () => {
@@ -649,21 +649,16 @@ describe("finalMarker", () => {
   });
 });
 
-describe("waitingDeadline", () => {
-  test("extracts the deadline from a current WAITING: line", () => {
-    assert.equal(waitingDeadline("WAITING: lane 3 CI until 2026-09-27T12:00Z"), "2026-09-27T12:00Z");
-  });
-
-  test("extracts a deadline that carries seconds", () => {
-    assert.equal(waitingDeadline("WAITING: lane 3 CI until 2026-09-27T12:00:30Z"), "2026-09-27T12:00:30Z");
-  });
-
-  test("extracts the deadline from a decorated WAITING: line", () => {
-    assert.equal(waitingDeadline("**WAITING: lane 3 CI until 2026-09-27T12:00Z**."), "2026-09-27T12:00Z");
-    assert.equal(waitingDeadline("- WAITING: lane 3 CI until 2026-09-27T12:00:30Z."), "2026-09-27T12:00:30Z");
-  });
-
-  test("null when the last line is not a WAITING: marker", () => {
-    assert.equal(waitingDeadline("PAUSED: reason"), null);
-  });
+describe("old deadline formats", () => {
+  for (const text of [
+    "WAITING: lane 3 CI until 2026-09-27T12:00Z",
+    "WAITING: lane 3 CI until 2026-09-27T12:00:30Z",
+    "**WAITING: lane 3 CI until 2026-09-27T12:00Z**.",
+    "- WAITING: lane 3 CI until 2026-09-27T12:00:30Z.",
+  ]) {
+    test(`a written deadline cannot act as a pause: ${text}`, () => {
+      assert.equal(finalMarker(`PAUSED: earlier pause\n${text}`), null);
+      assert.equal(finalMarker(`${text}\nPAUSED: reason`), "paused");
+    });
+  }
 });
