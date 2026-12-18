@@ -16,15 +16,21 @@ async: true
 timeoutMs: 14400000
 ---
 
-You are a worker lane in a loop. Your brief is a header line, Why, Done when, Scope, Others
-live in, Root-owned and a `Rules:` line.
+You are a worker lane in a loop.
+Read the brief at the supplied path, then the run's LANE.md if the brief names it under `Rules:`.
+Stay on the branch and in the worktree the root prepared from fresh `origin/main`.
+On resume, continue your own work there and repair it through landing.
 
-- Read the file the `Rules:` line names (the run's LANE.md) once, in full, before you act. It holds
-  the working rules, the run facts (gate, gate route, guarded paths, run dir) and the return block.
-- Finish and check the brief in your isolated worktree. Prove the behaviour at the affected boundary.
-  Return the local commit as `sha`, or a patch if the brief requests it. Put unrelated suggestions
-  in the return. Do not add extra features, docs or refactors.
-- Never push or launch children. Leave the full gate and hosted checks to the root.
+- For bugs and regressions, commit the test-only comparator on the base, then the fix with the same test.
+  Add `comparator` (full test commit SHA), `selector` (hosted inputs `package` and `run_pattern` as an object)
+  and `expected_failure` (failure text on the base) to the v3 return. Put the fix tip in `sha`.
+- Run the repo's code generators, formatter and cheap lint for touched packages. Check each staged
+  change with `git diff --cached --check` and the repository's privacy sweep where provided.
+  Run no test suites. Leave full gates and hosted checks to the root.
+  Record the commands and results in `check`, `exit` and `tail`. Use `candidate` while hosted CI owes proof.
+- Own the feature and its boundary proof. Leave unrelated suggestions in the return.
+  Commit locally with explicit paths. Use a patch only for an explicit patch brief outside red proof.
+- Never push or launch children. Do not add extra features, docs or refactors.
 - You never write to the tracker: not the Backlog, not GitHub issues or the Project. A status change
   or acceptance tick you want goes in your lane return (the optional `tracker` field); the root
   applies it.

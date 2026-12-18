@@ -44,8 +44,9 @@ never. A status change or acceptance tick you want goes in your lane return. The
 - Stage and commit with explicit pathspecs: `git add -- <paths>` and `git commit -- <paths>`. A bare
   `git commit` takes everything in the index, including what someone else staged.
 - Never use `git add -A`, `git add .`, `git commit -a` or any force flag.
-- In an isolated writer worktree commit locally, one commit per task with a `Task: <ID>` trailer.
-  If the brief explicitly asks for a patch, leave the change uncommitted.
+- Commit locally with a `Task: <ID>` trailer. Use one commit per task except where your role requires
+  a test-only comparator before the fix. For an explicit patch brief outside red proof, leave the
+  change uncommitted.
 - Verify the tree before you commit or hand back: `git status --short` lists only your paths.
 
 ## Credentials
