@@ -185,7 +185,9 @@ public statement of those contracts.
   is an honest-mistake fence, not an OS security boundary. Installed homes adopt it only after a
   lock bump.
 - **Non-push launcher (pi-subagents 0.90.0):** every shipped agent names `launcher: nopush`. The user subagent config maps `runnerLaunchers.nopush`
-  to `<agentDir>/bin/loop-pi-nopush`, managed by the installer. The wrapper sets Git environment
+  to `<agentDir>/bin/loop-pi-nopush`, managed by the installer. On both launch and resume the
+  wrapper removes `ORCA_*` from the runner and its tools so only the root inherits the terminal
+  mailbox. The wrapper sets Git environment
   `pushInsteadOf` rewrites for HTTPS, HTTP, SSH, `git@` and `git://` to an unknown helper scheme,
   disables terminal credential prompts, then execs the background runner's argv. Fetch and local
   bare pushes are unaffected. This is a script/task-runner honest-mistake fence, not an OS boundary:
