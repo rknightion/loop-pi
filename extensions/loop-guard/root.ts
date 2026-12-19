@@ -6,6 +6,7 @@
 // descendant gets fenced regardless of its own `extensions: []`.
 
 import { existsSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, isToolCallEventType } from "@earendil-works/pi-coding-agent";
@@ -221,6 +222,17 @@ export default function (pi: ExtensionAPI) {
     const p2 = proto();
     const gates = loadGateDeclarations(ctx.cwd);
     const decision = evaluateBashCommand(command, "root", 0, {
+      scratchRun: () => {
+        let run: string | undefined;
+        pi.events.emit("loop-continuation:query-launch", {
+          cwd: ctx.cwd,
+          reply: (launch: { reportPath?: unknown } | null) => {
+            const report = launch?.reportPath;
+            if (typeof report === "string" && basename(report) === "CLOSEOUT.md") run = basename(dirname(report));
+          },
+        });
+        return run;
+      },
       gates,
       cwd: ctx.cwd,
       inWorktree: worktreeContains(ctx.cwd),
