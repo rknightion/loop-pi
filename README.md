@@ -5,18 +5,24 @@ with [pi-subagents](https://github.com/nicobailon/pi-subagents). A loop is one r
 plans the job and dispatches lanes (child sessions, each with one agent file and one task), waits
 for them without spending model calls, and closes out with an audit of what changed on the remote.
 
-It exists because the Codex CLI root in the same kind of loop polls while it waits: every status
-check is a model call, and over a long run those calls add up. pi gives an extension API that can
-hold a root idle until something actually happens.
+A pi extension can keep the root idle until a worker returns, a timer fires or a watcher
+reports a change. Waiting for one of those events takes no model calls.
 
-The loop contract itself lives in the [v5 run brief](https://rob-knight.com/loop/protocol/) and its
-[pi appendix](https://rob-knight.com/loop/protocol/pi/). pi has no `/loop` or slash run command:
-a v5 run starts in the operator's session inside the repository (via the installed `loop-pi`
-launcher, which creates `LOOP_PI_RUN_DIR`, runs preflight and snapshots remote state; pass
-`--plain` for an ordinary session without those) with a plain-text prompt opening
-`Run protocol v5: ...` and naming the run brief, the pi appendix, the goal and one run folder.
-Use `codex/run-<YYYYMMDD>-<n>/` for `AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`,
-`FOLLOWUPS.md` and `CLOSEOUT.md`. No charter or launch file is needed.
+Read the [run brief](https://rob-knight.com/loop/protocol/) and its
+[pi appendix](https://rob-knight.com/loop/protocol/pi/). Start `loop-pi` inside the repository.
+The launcher creates `LOOP_PI_RUN_DIR`, runs preflight and snapshots remote state.
+Use `--plain` for an ordinary session without those steps.
+
+pi takes a plain-text prompt. It has no `/loop` command. For a new run, give it one run folder
+with today's date and the first unused number. Replace the example paths and goal as needed.
+
+```text
+Run protocol v5.5: read ./protocol/loop/run.md and ./protocol/loop/run-pi.md, then fix and ship the ready issues in codex/run-20300101-1/.
+```
+
+Use that folder for `AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`, `FOLLOWUPS.md` and
+`CLOSEOUT.md`. Keep the version from the authority through closeout, including when resuming a v5 run.
+No charter or launch file is needed.
 
 ## What is in it
 
@@ -56,9 +62,9 @@ The pi extensions, a home template and the CLI tools:
   `loop-continuation` also triggers an optional transcript sync script and
   runs the closeout audit on `/loop-closeout` when protocol evidence (`loop-pi-proto` or
   `audit-before.json` `protocol: 2`) is present.
-- **Automatic root error recovery (separate, covers v5 roots too):** Recovery is automatic for every
+- **Automatic root error recovery.** Recovery is automatic for every
   root with a run directory (`LOOP_PI_RUN_DIR`), whether or not the earlier launch form armed
-  turn-end nudges - including v5 roots started with the `loop-pi` launcher. When a provider error,
+  turn-end nudges. When a provider error,
   a stalled request or a request-ceiling abort leaves it stopped, loop-continuation resumes it after
   a backoff that starts at 1 minute and doubles to a 15-minute cap, at most 6 times in any rolling
   hour (`loopPi.rootRecovery`). Past that it stops and writes an incident in the run folder. Each
@@ -240,7 +246,7 @@ Samples of both live in `extensions/test-support/hook-scripts/`. List a script i
 ### Closeout audit
 
 The launcher runs `loop-pi-audit begin <repo>` before the root starts (for every loop run in a git
-repository, v5 included), recording every remote's refs, the local tags and the GitHub releases in
+repository), recording every remote's refs, the local tags and the GitHub releases in
 `<run dir>/audit-before.json`; `loop-pi-audit add <repo>` adds another repository for a cross-repo
 run. At closeout, `loop-pi-audit` snapshots the same repositories again and compares:
 
@@ -309,7 +315,7 @@ judges a move of a remote's default branch commit by commit:
 ### State log (`loop-state`, historical charter runs)
 
 `loop-state` manages the `state-<name>-loop<N>.jsonl` log used by charter-era (`v3`/`v4`) runs
-(v5 runs use the `codex/run-<YYYYMMDD>-<n>/` markdown files and `root-recovery.jsonl` instead):
+(v5 and v5.5 runs use the `codex/run-<YYYYMMDD>-<n>/` markdown files and `root-recovery.jsonl` instead):
 `loop-state append <log> <ev> k=v ...` validates every event, and `check` and `digest` read the log.
 The extensions write the run's events themselves: `open` at arm (`charter_sha256`, `root`,
 `root_model`, `first_wave`, and `tier` only when the charter states one), `dispatch` and `return`
