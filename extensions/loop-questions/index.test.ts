@@ -723,3 +723,54 @@ test("overlay viewport bounds height to 80% on 80x24 terminals and scrolls to ke
   assert.equal(h.sentUserMessages.length, 1);
   assert.ok(String(h.sentUserMessages[0].content).includes("[Other] Custom viewport answer"));
 });
+
+test("long multi-question prompt keeps top of question visible initially and supports PgUp/PgDn scrolling", async () => {
+  const h = createHarness({ runDir: "/tmp/run-pgscroll", terminalRows: 24 });
+  await h.fire("session_start");
+
+  const longQuestion = `OPENING_MARKER ${"Background context explaining the trade-off in detail. ".repeat(8).trim()}`;
+  const longDesc = `FIRST_DESC ${"Detailed impact of option one across services. ".repeat(4).trim()}`;
+  await h.callAskUser({
+    questions: [
+      {
+        id: "q1",
+        header: "Rollout",
+        question: longQuestion,
+        options: [
+          { label: "Option A", description: longDesc },
+          { label: "Option B", description: "Shorter fallback option" },
+        ],
+      },
+      {
+        id: "q2",
+        header: "Followup",
+        question: "Confirm timing?",
+        options: [{ label: "Now" }, { label: "Later" }],
+      },
+    ],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  const maxAllowed = Math.floor(24 * 0.8);
+  const initial = h.customCalls[0].render(68);
+  assert.ok(initial.length <= maxAllowed);
+  assert.ok(initial.some((l) => l.includes("OPENING_MARKER")), "top of long question must stay visible on initial render");
+  assert.ok(initial.some((l) => l.includes("PgUp/PgDn scroll")));
+
+  // PageDown scrolls down to reveal later choices; PageUp scrolls back up to OPENING_MARKER.
+  h.customCalls[0].sendKey("\x1b[6~");
+  const pagedDown = h.customCalls[0].render(68);
+  assert.ok(pagedDown.length <= maxAllowed);
+  assert.ok(pagedDown.some((l) => l.includes("Option B") || l.includes("Other (type answer)")));
+
+  h.customCalls[0].sendKey("\x1b[5~");
+  const pagedUp = h.customCalls[0].render(68);
+  assert.ok(pagedUp.length <= maxAllowed);
+  assert.ok(pagedUp.some((l) => l.includes("OPENING_MARKER")), "PgUp must return to the start of the question text");
+
+  // Arrow navigation still resumes focus-following cleanly.
+  h.customCalls[0].sendKey("\x1b[B");
+  const focusedB = h.customCalls[0].render(68);
+  assert.ok(focusedB.some((l) => l.includes("Option B")));
+});

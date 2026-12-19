@@ -164,6 +164,8 @@ export function createQuestionOverlay(
   let currentTab = Math.min(Math.max(0, opts.initialDraft?.currentTab ?? 0), totalTabs - 1);
   let optionIndex = 0;
   let scrollOffset = 0;
+  let manualScroll = false;
+  let lastWindowRows = 6;
   let editingOther = false;
   let validationError: string | null = null;
   let finished = false;
@@ -215,6 +217,7 @@ export function createQuestionOverlay(
     currentTab = ((nextTab % totalTabs) + totalTabs) % totalTabs;
     optionIndex = 0;
     scrollOffset = 0;
+    manualScroll = false;
     validationError = null;
     invalidate();
   };
@@ -222,6 +225,7 @@ export function createQuestionOverlay(
   const enterOtherEdit = (question: QuestionItem) => {
     const existing = answers.get(question.id);
     editingOther = true;
+    manualScroll = false;
     validationError = null;
     editor.focused = true;
     editor.setText(existing?.otherText ?? "");
@@ -443,7 +447,7 @@ export function createQuestionOverlay(
           bodyLines.push(boxLine(`${pointer}${keyHint}${marker}${label}${preview}`, innerWidth, border));
         }
         if (focused && !editingOther) {
-          focusStart = itemStart;
+          focusStart = i === 0 ? 0 : itemStart;
           focusEnd = bodyLines.length;
         }
       }
@@ -477,13 +481,16 @@ export function createQuestionOverlay(
       const maxBodyRows = Math.max(2, maxOverlayRows - headerLines.length - footerLines.length);
       if (bodyLines.length > maxBodyRows) {
         const windowRows = Math.max(1, maxBodyRows - 1);
+        lastWindowRows = windowRows;
         const maxOffset = Math.max(0, bodyLines.length - windowRows);
         scrollOffset = Math.min(Math.max(0, scrollOffset), maxOffset);
-        if (focusEnd > scrollOffset + windowRows) {
-          scrollOffset = Math.min(maxOffset, focusEnd - windowRows);
-        }
-        if (focusStart < scrollOffset) {
-          scrollOffset = Math.max(0, focusStart);
+        if (!manualScroll) {
+          if (focusEnd > scrollOffset + windowRows) {
+            scrollOffset = Math.min(maxOffset, focusEnd - windowRows);
+          }
+          if (focusStart < scrollOffset) {
+            scrollOffset = Math.max(0, focusStart);
+          }
         }
         const slice = bodyLines.slice(scrollOffset, scrollOffset + windowRows);
         const above = scrollOffset;
@@ -491,9 +498,11 @@ export function createQuestionOverlay(
         const hints: string[] = [];
         if (above > 0) hints.push(`↑ ${above} more above`);
         if (below > 0) hints.push(`↓ ${below} more below`);
+        hints.push("PgUp/PgDn scroll");
         visibleBody = [...slice, boxLine(theme.fg("dim", hints.join(" • ")), innerWidth, border)];
       } else {
         scrollOffset = 0;
+        manualScroll = false;
       }
     }
 
@@ -547,6 +556,21 @@ export function createQuestionOverlay(
         return;
       }
 
+      if (matchesKey(data, Key.pageUp)) {
+        manualScroll = true;
+        scrollOffset = Math.max(0, scrollOffset - Math.max(1, lastWindowRows - 1));
+        invalidate();
+        tui.requestRender();
+        return;
+      }
+      if (matchesKey(data, Key.pageDown)) {
+        manualScroll = true;
+        scrollOffset = scrollOffset + Math.max(1, lastWindowRows - 1);
+        invalidate();
+        tui.requestRender();
+        return;
+      }
+
       if (!directSubmit) {
         if (matchesKey(data, Key.tab) || matchesKey(data, Key.right)) {
           moveToTab(currentTab + 1);
@@ -571,12 +595,14 @@ export function createQuestionOverlay(
 
       const totalItems = question.options.length + 1;
       if (matchesKey(data, Key.up)) {
+        manualScroll = false;
         optionIndex = (optionIndex - 1 + totalItems) % totalItems;
         invalidate();
         tui.requestRender();
         return;
       }
       if (matchesKey(data, Key.down)) {
+        manualScroll = false;
         optionIndex = (optionIndex + 1) % totalItems;
         invalidate();
         tui.requestRender();
@@ -585,6 +611,7 @@ export function createQuestionOverlay(
       if (/^[1-7]$/.test(data)) {
         const picked = Number(data) - 1;
         if (picked < totalItems) {
+          manualScroll = false;
           optionIndex = picked;
           activateOption(question, picked);
           tui.requestRender();
@@ -592,6 +619,7 @@ export function createQuestionOverlay(
         return;
       }
       if (matchesKey(data, Key.enter) || matchesKey(data, Key.space)) {
+        manualScroll = false;
         activateOption(question, optionIndex);
         tui.requestRender();
       }
