@@ -714,7 +714,7 @@ on a failed model request, so an owner's "continue" is not needed.
   notice, once per failed message.
 - Judgements go to the v3 state log (by `ext`) when the root has one, else to
   `$LOOP_PI_RUN_DIR/root-recovery.jsonl` `{v: 1, ts, session, ev: "judgement", text}`.
-- The owner's own input cancels a pending resume. Healthy progress (`stop`/`toolUse`) resets the
+- The owner's own input (typed or delivered via `loop-pi:owner-input`) cancels a pending resume. Healthy progress (`stop`/`toolUse`) resets the
   backoff to the base. Session start and shutdown drop a pending resume.
 - Plan window reset wait: only for cause `quota`, only with `rootRecovery` and `loopPi.planUsage`
   enabled. Before the quota decision loop-continuation reads the plan usage fresh ("Plan usage",
@@ -851,6 +851,17 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   its panel on it. No reply.
 - `loop-recovery:request-timeout` `{ limitType: "inactivity" | "absolute" }`: the request ceiling,
   synchronously before its `ctx.abort()`. `limitType` is additive; older readers ignore it.
+- `loop-questions:query` `{ reply(r: { pendingCount: number; batchCount: number; headline: string; asyncOverlayOpen: boolean } | null) }`:
+  loop-questions answers synchronously with the active sync prompt or oldest pending async batch
+  (FIFO headline), plus whether its non-blocking async overlay is currently open, or `null` when
+  nothing is pending.
+- `loop-questions:changed` `{ pendingCount: number; reason: "queued" | "answered" | "dismissed" | "restored" | "sync-start" | "sync-end" }`:
+  loop-questions notifies `loop-status` on every queue or sync-prompt transition. No reply.
+- `loop-pi:owner-input` `{ source: "loop-questions"; batchId: string }`: emitted when an extension
+  delivers genuine owner input through `pi.sendUserMessage()` (whose `input` event carries
+  `source: "extension"`). `loop-continuation` treats it as owner input for recovery, `loop-wait`
+  releases an operator-abort wake hold on the resulting settle, and `loop-status/lane-ledger.ts`
+  clears its abort latch and re-arms automatic refills. No reply.
 - `loop-guard` needs "is any async subagent run active" for its root rule. It owns detecting that
   (pi-subagents public API if one exists, else tracking `subagent` results and `subagent-notify`
   messages). No other extension provides it.
@@ -858,7 +869,7 @@ before any `await`. A missing reply means the provider extension is not loaded; 
 ## Names and paths
 
 - Model-facing tools: `watch_process` (root and lane entries), `watch_start`, `watch_stop`,
-  `wake_at`, `wake_cancel` (root only).
+  `wake_at`, `wake_cancel`, `ask_user` (root only).
 - Custom message types (these start root turns, parsed by `parse_pi.py`): `loop-watch` (watcher
   exit or deadline), `loop-wake` (timer fired), `loop-continuation` (nudge), `loop-request-incident`
   (request ceiling follow-up; also starts lane turns), `loop-root-recovery` (automatic root resume;
@@ -985,8 +996,9 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   launch and its title and protocol must match that run. It supplies no charter, standing
   authority or legacy state log. Plain sessions and children stay outside this path.
 - At settle, an armed root can end its turn without a status line. A timer, an active
-  `loop-wait` watcher or a live lane releases the turn. Each wakes the root through its usual
-  event. A lane counts if this process saw it start and has yet to see it complete, or if
+  `loop-wait` watcher, a live lane or a pending owner question (`loop-questions:query`
+  `pendingCount > 0`) releases the turn. Each wakes the root through its usual
+  event (except a pending question, which waits for the owner's reply). A lane counts if this process saw it start and has yet to see it complete, or if
   the session's native index shows it queued or running (run folders), or
   `loop-state digest --json` reports positive `live_lanes` (charters). Before that read,
   loop-continuation emits `loop-state:before-digest` with `{pending}`. Loop-state adds its
@@ -1603,7 +1615,9 @@ folder launch, loop-status reads `status.json` beside the report returned by
 `loop-continuation:query-launch`. Other launches use the ledger folder. As soon as `CLOSEOUT.md`
 exists in either folder, both routes stop, even while the report is incomplete. A closed run or
 a pending continuation resume also blocks both paths. An operator abort suspends delivery until
-the owner prompts again and the root settles cleanly. The refill notice is marked as harness-origin
+the owner prompts again (typed input or `loop-pi:owner-input`) and the root settles cleanly. A
+blocking UI dialog (`ui_prompt_start`) pauses polls while open, except when `loop-questions:query`
+reports `asyncOverlayOpen: true` so a non-blocking async question overlay never stalls refills. The refill notice is marked as harness-origin
 in the model request. Orca mail remains the fallback when the hook is unavailable.
 
 ## Loop status line
@@ -1705,19 +1719,28 @@ pi joins every extension status on one footer line and cuts it at the terminal w
   therefore wraps `setProgramStatus` on pi's terminal (`ui.terminal` of the TUI, obtained from a
   widget factory; RPC and print modes ignore factories, so nothing is wrapped there) and keeps the
   root quiet while preserving live sidebar status and child lane rows:
-  - Only `working`, `idle` and `clear` are ever sent for the root (`done`, `error` and `blocked` are
-    never emitted, so Orca raises no completion, error or needs-input notifications).
-  - `working` and `clear` pass through. Any other report (`done`, `error`, `blocked`, `idle`) becomes
-    `working` while the loop has live work (any live lanes, nested runs, timers, watchers or a due
-    automatic resume, unless closed) - regardless of protocol version (v3 charter or v5 run folder) -
-    and `idle` otherwise (including when reading facts throws).
+  - Only `working`, `idle`, `clear`, and explicit pending-question `blocked` (`kind=question`) are
+    ever sent for the root (`done`, `error`, and non-question `blocked` such as the startup `speed`
+    selector are never emitted, so Orca raises no completion, error, or startup-prompt notifications).
+  - `clear` passes through. When `!facts.closed` and `loop-questions:query` reports a pending
+    question (`count > 0`), the root is pinned to `{ state: "blocked", kind: "question", app, message }`
+    using the FIFO oldest-batch headline across all root states (`working`, `idle`, `done`, `error`,
+    `blocked`), so wake cycles and additional queued batches emit no duplicate `blocked` reports.
+    Otherwise `working` passes through, and any resting or other dialog report (`done`, `error`,
+    `blocked`, `idle`) becomes `working` while the loop has live work (any live lanes, nested runs,
+    timers, watchers or a due automatic resume, unless closed) - regardless of protocol version
+    (v3 charter or v5 run folder) - and `idle` otherwise (a `facts` read failure preserves `working`
+    and falls back to `idle` for resting reports).
   - Any status pi buffered on the terminal before attach is re-decided immediately so a pre-wrap
     `blocked`, `done` or `error` cannot leak when OSC 7501 support is confirmed, and the installer
-    loads `loop-status/index.ts` before `speed/index.ts` so the startup tier dialog is already wrapped.
-  - A status-line rebuild re-decides pi's last report. A `working` decision is sent at once; leaving
-    `working` waits `REBUILD_HOLD_MS` (3 s) so pi-subagents' lane-completion wake reaches the root
-    without flickering to `idle`. A retry decision is re-checked `RESUME_RECHECK_GRACE_MS` (5 s)
-    after `resumeDueAt`.
+    loads `loop-status/index.ts` before `loop-questions/index.ts` and `speed/index.ts` so startup
+    dialogs are already wrapped.
+  - A status-line rebuild re-decides pi's last report. `working` and `blocked` decisions are sent at
+    once; leaving them for `idle` waits `REBUILD_HOLD_MS` (3 s) so pi-subagents' lane-completion wake
+    or an immediate question reply reaches the root without flickering to `idle`, except on explicit
+    immediate clears (`loop-questions:changed` with reason `"dismissed"` or `"sync-end"`), which
+    latch across coalesced microtasks and clear `recheckTimer` and `holdTimer` immediately. A retry
+    decision is re-checked `RESUME_RECHECK_GRACE_MS` (5 s) after `resumeDueAt`.
   - Each live lane is reported as a child record (`id=<run id, bounded to one 32-character segment>`,
     `title=` the agent): `working` while it runs, `clear` once it has ended (never `done`),
     reconciled on every rebuild and all cleared at `session_shutdown`. Records are written only while
@@ -1782,3 +1805,47 @@ perform its ordinary status reconciliation; this view adds no lifecycle control.
 are bounded and stripped of terminal controls. These fields describe Pi's recorded reply, not
 an undisclosed backend behind a provider route. Package-internal import paths are version-pinned
 compatibility seams; native reply-to-view parity and real root/child tests cover them.
+
+## Loop questions
+
+`extensions/loop-questions/` is a root-only extension (listed in `ROOT_EXTENSIONS` between
+`loop-status/index.ts` and `speed/index.ts`; omitted from `LANE_EXTENSIONS`, and returning early
+when `PI_SUBAGENT_CHILD=1`). It registers one model-facing tool, `ask_user`, with
+`exposure: "model-only"` (so `codemode` scripts never nest-invoke it and transcript renderers always
+run).
+
+- **Modes.** `blocking` defaults to `false` (async) when `LOOP_PI_RUN_DIR` is set and `true` (sync)
+  otherwise (`--plain`). Non-TUI modes (`ctx.mode !== "tui"`) return a structured unavailable result.
+- **UNATTENDED gate.** Before queuing or prompting, `ask_user` queries
+  `loop-continuation:query-launch` with `{ cwd: ctx.cwd, reply }`. It checks
+  `<dirname(reportPath)>/UNATTENDED` only when `basename(reportPath) === "CLOSEOUT.md"` (avoiding
+  shared `codex/` on v3 charter launches) and also checks `$LOOP_PI_RUN_DIR/UNATTENDED` when set,
+  using `lstatSync` (`isFile() && !isSymbolicLink()`). Missing paths (`ENOENT`/`ENOTDIR`) allow
+  prompting; unreadable errors fail closed and refuse prompting with a `status: "unattended"` result
+  directing the root to `PARKED.md`.
+- **Async queue and persistence.** At most `MAX_PENDING_BATCHES` (8) unanswered async batches
+  (`MAX_QUESTIONS_PER_BATCH` 6, `MAX_OPTIONS_PER_QUESTION` 6, plus an always-available `"Other"`
+  free-text choice). Every mutation appends a `loop-questions-state` (`QUESTIONS_ENTRY_TYPE`)
+  entry `{ v: 1, pending }` to the session. In-memory state survives in-process compaction;
+  `session_start` and `session_tree` restore from `ctx.sessionManager.getBranch()` without
+  auto-opening the overlay.
+- **UI and controls.** Owns the above-editor widget key `loop-questions` (`placement: "aboveEditor"`,
+  `ctx.mode === "tui"` only; `loop-status`'s bottom panel is unchanged). Registers shortcut `ctrl+q`
+  and command `/q` (`/q` opens the overlay; `/q dismiss` and `/q dismiss all` dismiss pending
+  batches). When an async batch is queued, one coalesced microtask auto-opens the overlay only if
+  `ctx.mode === "tui"`, no question overlay or sync prompt is active, `ui_prompt_start` is not active,
+  the captured TUI reports `!hasOverlay()`, and the editor is empty. In async mode `Esc` and `Ctrl+C`
+  minimise the overlay back to the banner preserving draft answers; `x` dismisses the batch and
+  sends `customType: "loop-questions-dismissed"` (`triggerTurn: false`, registered in
+  `LOOP_PI_NOTICE_TYPES` in `loop-state/notice-marker.ts`).
+- **Delivery.** Submitted async answers format as
+  `<loop_pi_question_reply batch="<id>">...</loop_pi_question_reply>` (multiline `Other` text
+  indented by two spaces with closing-tag tokens escaped) and queue through `loop-wait/core.ts`'s
+  `DeliveryQueue` across `session_before_compact` / `session_compact` / `session_compact_failed` and
+  `session_before_tree` / `session_tree` (using `FLUSH_RETRY_DELAYS_MS`). On actual delivery, it
+  emits `loop-pi:owner-input` and calls `pi.sendUserMessage(reply, { deliverAs: "followUp" })`.
+- **Sync mode.** Uses an ephemeral in-memory `activeSyncQuestion` slot (never persisted to
+  `loop-questions-state`), included in `loop-questions:query` so OSC 7501 reports `blocked:question`.
+  If an async overlay is open, it is minimised first (keeping its draft). `Esc`/`Ctrl+C`/`x`,
+  `execute()`'s `AbortSignal`, and `session_shutdown` dismiss/close cleanly and clear the slot in
+  `finally`.

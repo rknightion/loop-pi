@@ -89,6 +89,7 @@ export default function (pi: ExtensionAPI): void {
   let heartbeat: { stamp: string; at: number | null } | null = null;
   let lastText: string | undefined;
   let pending = false;
+  let pendingImmediate = false;
   /** Between agent_start and agent_settled: the root is in a run. */
   let running = false;
   let programStatus: ProgramStatusWrapper | null = null;
@@ -221,6 +222,23 @@ export default function (pi: ExtensionAPI): void {
     return new Map([...liveLaneInfo()].map(([id, lane]) => [id, lane.agent ?? undefined]));
   }
 
+  function pendingQuestion(): { count: number; headline: string } | null {
+    let summary: { count: number; headline: string } | null = null;
+    pi.events.emit("loop-questions:query", {
+      reply: (r: { pendingCount?: unknown; headline?: unknown } | null | undefined) => {
+        if (
+          typeof r?.pendingCount === "number" &&
+          r.pendingCount > 0 &&
+          typeof r.headline === "string" &&
+          r.headline !== ""
+        ) {
+          summary = { count: r.pendingCount, headline: r.headline };
+        }
+      },
+    });
+    return summary;
+  }
+
   /** The loop facts behind the panel and program status, read fresh each time (SEAMS.md "Loop status line"). */
   function loopFacts(): LoopFacts {
     let reportPath: unknown;
@@ -244,6 +262,7 @@ export default function (pi: ExtensionAPI): void {
       timers: query<{ at: string }>("loop-wait:query-timers"),
       watchers: query<{ deadline?: string }>("loop-wait:query-watchers"),
       resumeDueAt: Number.isFinite(due) ? due : null,
+      pendingQuestion: pendingQuestion(),
     };
   }
 
@@ -257,14 +276,14 @@ export default function (pi: ExtensionAPI): void {
     }
   }
 
-  function render(): void {
+  function render(immediate = false): void {
     if (programStatus) {
       try {
         programStatus.syncLanes(liveLanes());
       } catch {
         // An unreadable run index leaves the child records as they are.
       }
-      programStatus.refresh();
+      programStatus.refresh(immediate ? { immediate: true } : undefined);
     }
     if (!ctx?.hasUI) return;
     const now = Date.now();
@@ -298,13 +317,16 @@ export default function (pi: ExtensionAPI): void {
 
   // Deferred to a microtask so a handler registered after this one (loop-wait arming a lane
   // deadline timer on the same event) has run before the timers are queried. Coalesces bursts.
-  function refresh(next?: Ctx): void {
+  function refresh(next?: Ctx, options?: { immediate?: boolean }): void {
     remember(next);
+    if (options?.immediate) pendingImmediate = true;
     if (pending) return;
     pending = true;
     queueMicrotask(() => {
       pending = false;
-      render();
+      const immediate = pendingImmediate;
+      pendingImmediate = false;
+      render(immediate);
     });
   }
 
@@ -438,6 +460,11 @@ export default function (pi: ExtensionAPI): void {
   pi.events.on("loop-continuation:resume-changed", () => refresh());
   pi.events.on("speed:changed", () => refresh());
   pi.events.on("plan-usage:changed", () => refresh());
+  pi.events.on("loop-questions:changed", (data) => {
+    const reason = (data as { reason?: unknown } | null)?.reason;
+    const immediate = reason === "dismissed" || reason === "sync-end";
+    refresh(undefined, { immediate });
+  });
   pi.events.on("subagent:async-complete", (data) => {
     const d = data as { runId?: unknown; id?: unknown } | null;
     const id = typeof d?.runId === "string" ? d.runId : typeof d?.id === "string" ? d.id : undefined;

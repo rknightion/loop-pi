@@ -33,6 +33,8 @@ export interface LoopFacts {
   watchers: { deadline?: string }[] | null;
   /** Epoch ms of loop-continuation's pending automatic resume, or null. */
   resumeDueAt: number | null;
+  /** Pending owner question summary from loop-questions:query, or null/absent when none. */
+  pendingQuestion?: { count: number; headline: string } | null;
 }
 
 /** How long after a due automatic resume the loop still counts as retrying; a resume due longer ago than this is stale. */

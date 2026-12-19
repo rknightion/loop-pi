@@ -1,11 +1,14 @@
 """Drive one command on a pseudo-terminal for a test. Not itself a test.
 
 argv[1] is a JSON object: {"argv": [...], "steps": [{"wait": regex|null, "send": text|null,
-"timeout": seconds, "quiet": seconds}], "out": path}. Each step first waits until the output so far matches `wait`
-(a Python regex over the output decoded as UTF-8) and, when `quiet` is set, until the output has
-been silent for that many seconds (a slow host may still be starting up), then types `send`. The whole output is written
-to `out` at the end, and the exit status is 0 only when every wait matched. The device-attributes
-query (CSI c) is answered so a TUI's terminal negotiation completes. The environment is inherited.
+"send_raw": text|null, "timeout": seconds, "quiet": seconds}], "out": path}. Each step first waits
+until the output so far matches `wait` (a Python regex over the output decoded as UTF-8) and, when
+`quiet` is set, until the output has been silent for that many seconds (a slow host may still be
+starting up), then types `send` (character by character) or writes `send_raw` atomically in one
+`os.write` (so multi-byte escape sequences and control keys are never split across TUI timeouts).
+The whole output is written to `out` at the end, and the exit status is 0 only when every wait
+matched. The device-attributes query (CSI c) is answered so a TUI's terminal negotiation completes.
+The environment is inherited.
 """
 
 import json
@@ -69,6 +72,10 @@ for step in config["steps"]:
     if step.get("quiet") is not None and not settle(time.time() + timeout, float(step["quiet"])):
         ok = False
         break
+    raw = step.get("send_raw")
+    if raw:
+        time.sleep(0.3)
+        os.write(fd, raw.encode("utf-8"))
     text = step.get("send")
     if text:
         time.sleep(0.3)

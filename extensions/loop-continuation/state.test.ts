@@ -386,4 +386,35 @@ describe("evaluateSettle: idle (no live lane, nothing armed)", () => {
     });
     assert.equal((decision as { reason: string }).reason, "idle");
   });
+
+  test("pending owner questions release an otherwise-drained settle without nudging", () => {
+    const decision = evaluateSettle({
+      ...base,
+      state: armedState(),
+      marker: null,
+      queryTimers: () => [],
+      armTimer: noArm,
+      closeOut: { digest: drained, queryWatchers: () => [], liveRuns: 0, pendingQuestions: 1 },
+    });
+    assert.equal(decision.action, "release");
+  });
+
+  test("an expired evidence park still nudges even when pending owner questions exist", () => {
+    const decision = evaluateSettle({
+      ...base,
+      state: armedState(),
+      marker: null,
+      now: "2026-09-01T00:05:00Z",
+      queryTimers: () => [],
+      armTimer: noArm,
+      closeOut: {
+        digest: { live_lanes: 0, timeParkDeadline: "2026-09-01T00:00:00Z" },
+        queryWatchers: () => [],
+        liveRuns: 0,
+        pendingQuestions: 2,
+      },
+    });
+    assert.equal(decision.action, "nudge");
+    assert.equal((decision as { reason: string }).reason, "expired-park");
+  });
 });

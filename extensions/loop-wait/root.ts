@@ -504,6 +504,9 @@ export default function (pi: ExtensionAPI): void {
   pi.on("input", (event) => {
     if (holdWakes && event.source !== "extension") ownerInputPending = true;
   });
+  pi.events.on("loop-pi:owner-input", () => {
+    if (holdWakes) ownerInputPending = true;
+  });
 
   pi.on("session_shutdown", async () => {
     teardown("session_shutdown");

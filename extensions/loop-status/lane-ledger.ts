@@ -215,11 +215,22 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     return run;
   }
 
+  function blockedByUI(): boolean {
+    if (!waitingForUI) return false;
+    let asyncOverlayOpen = false;
+    pi.events.emit("loop-questions:query", {
+      reply: (r: { asyncOverlayOpen?: unknown } | null | undefined) => {
+        asyncOverlayOpen = r?.asyncOverlayOpen === true;
+      },
+    });
+    return !asyncOverlayOpen;
+  }
+
   function poll(): void {
     if (!ctx) return;
     reconcile();
     const { target, kick } = readControl(join(folder, "lane-control.json"));
-    if (!publish(target) || !ready || !clean || aborted || waitingForUI || !ctx.isIdle()) return;
+    if (!publish(target) || !ready || !clean || aborted || blockedByUI() || !ctx.isIdle()) return;
     const now = Date.now();
     const manual = kick > lastKick;
     if (!manual && !target) return;
@@ -313,6 +324,12 @@ export function installLaneLedger(pi: ExtensionAPI): void {
       aborted = false;
       rearmRefill();
     }
+  });
+  pi.events.on("loop-pi:owner-input", () => {
+    ready = true;
+    clean = false;
+    aborted = false;
+    rearmRefill();
   });
   pi.on("before_agent_start", () => { clean = false; });
   pi.on("agent_start", () => { clean = false; });

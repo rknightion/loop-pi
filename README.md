@@ -102,8 +102,19 @@ The pi extensions, a home template and the CLI tools:
   only reads timing; no request is blocked or retried. In a terminal that reads OSC 7501 program
   status (Orca, for one), it keeps the root reported as `working` while the loop waits on lanes,
   nested runs, timers, watchers or a scheduled resume, reports each live lane as a child row
-  (`working` while running, `clear` when ended) for the sidebar, and rewrites resting `done`,
-  `error` and `blocked` reports to `idle` so Orca raises no notifications.
+  (`working` while running, `clear` when ended) for the sidebar, pins the root to `blocked`
+  (`kind=question`) while `extensions/loop-questions` holds an open owner question, and rewrites
+  routine resting `done`, `error` and non-question `blocked` reports to `idle` so Orca raises
+  notifications only for real owner questions.
+- `extensions/loop-questions` (root only) gives the root the `ask_user` tool (`exposure: "model-only"`)
+  for structured single-select, multi-select and free-text (`Other`) prompts. In loop runs
+  (`LOOP_PI_RUN_DIR` set) it is non-blocking by default: `ask_user` returns immediately while a
+  compact banner docks above the editor, OSC 7501 stays pinned to `blocked:question`, and
+  background lanes, automatic lane refills and unblocked turns continue. Open or reopen the
+  overlay with `Ctrl+Q` or `/q`, minimise with `Esc` without aborting streaming, or dismiss with
+  `x` or `/q dismiss [all]`. Answers arrive as a `<loop_pi_question_reply>` follow-up message.
+  Pass `blocking: true` (the default in `--plain` sessions) to await the answer in-place. An
+  `UNATTENDED` file in the active run folder refuses prompting and directs the root to `PARKED.md`.
 - `extensions/lane-worktrees` retains lane worktrees when `LOOP_PI_RUN_DIR` is set, tracks
   `scratch_register(path, kind, keep?, disposable?)` entries for `/loop-closeout` teardown when
   `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.

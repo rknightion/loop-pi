@@ -319,3 +319,11 @@ test("scheduling a resume tells loop-status, so the panel shows it", async () =>
   await h.fail();
   assert.equal(due, START + HOUR + MIN);
 });
+
+test("loop-pi:owner-input cancels a pending automatic recovery resume like typed owner input", async () => {
+  const h = await harness(() => body({ used: 100, resetAt: START + DAY }));
+  await h.fail();
+  assert.equal(h.due(), START + DAY + MIN);
+  h.pi.emit("loop-pi:owner-input", { source: "loop-questions", batchId: "q-12345678" });
+  assert.equal(h.due(), null);
+});
