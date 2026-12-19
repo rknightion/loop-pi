@@ -302,3 +302,38 @@ test("text the parser cannot read is judged by the loose scan", () => {
   assertAllowed("aws s3 ls 'unterminated");
   assertAllowed("echo 'AWS_PROFILE=other");
 });
+
+test("brace groups and subshells accumulate multi-command stdout into a shell", () => {
+  assertDenied("{ printf 'aws --profile other s3 ls\\n'; echo hi; } | bash");
+  assertDenied("{ echo hi; printf 'aws --profile other s3 ls\\n'; } | bash");
+  assertDenied("{ echo -n 'a'; echo 'ws --profile other s3 ls'; } | bash");
+  assertDenied("( printf 'aws --profile other s3 ls\\n'; echo hi ) | bash");
+  assertDenied("( echo hi; printf 'aws --profile other s3 ls\\n' ) | bash");
+  assertDenied("( echo -n 'a'; echo 'ws --profile other s3 ls' ) | bash");
+  // Without -n, `echo 'a'` ends with a newline so `a\nws ...` is two separate words, not `aws`.
+  assertAllowed("{ echo 'a'; echo 'ws --profile other s3 ls'; } | bash");
+  assertAllowed("{ echo hi; printf 'aws --profile other s3 ls\\n'; } >/dev/null | bash");
+  assertAllowed("( echo hi; printf 'aws --profile other s3 ls\\n' ) >/dev/null | bash");
+});
+
+test("cross-command BASH_ENV and ENV tracking respects export, declare, set -a, unset, isolation and overrides", () => {
+  assertDenied("export BASH_ENV=/dev/stdin; echo 'aws --profile other s3 ls' | bash /dev/null");
+  assertDenied("export BASH_ENV=/dev/stdin; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertDenied("set -a; BASH_ENV=/dev/stdin; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertDenied("set -o allexport; BASH_ENV=/dev/stdin; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertDenied("declare -x BASH_ENV=/dev/stdin; echo 'aws --profile other s3 ls' | bash /dev/null");
+  assertDenied("{ export BASH_ENV=/dev/stdin; }; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertDenied("eval 'export BASH_ENV=/dev/stdin'; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertDenied("export ENV=/dev/stdin; sh -i /dev/null <<< 'aws --profile other s3 ls'");
+
+  assertAllowed("BASH_ENV=/dev/stdin; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertAllowed("set -a; set +a; BASH_ENV=/dev/stdin; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertAllowed("export BASH_ENV=/dev/stdin; export -n BASH_ENV; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertAllowed("export BASH_ENV=/dev/stdin; declare +x BASH_ENV; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertAllowed("export BASH_ENV=/dev/stdin; unset BASH_ENV; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertAllowed("( export BASH_ENV=/dev/stdin ); bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertAllowed("export BASH_ENV=/dev/stdin | true; bash /dev/null <<< 'aws --profile other s3 ls'");
+  assertAllowed("export BASH_ENV=/dev/stdin; echo 'aws --profile other s3 ls' | env -i bash /dev/null");
+  assertAllowed("export BASH_ENV=/dev/stdin; echo 'aws --profile other s3 ls' | env -u BASH_ENV bash /dev/null");
+  assertAllowed("export BASH_ENV=/dev/stdin; echo 'aws --profile other s3 ls' | BASH_ENV=/etc/bashenv bash /dev/null");
+});
