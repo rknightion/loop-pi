@@ -67,6 +67,7 @@ function createHarness(opts: {
   editorText?: string;
   hasOverlay?: boolean;
   isIdle?: boolean;
+  terminalRows?: number;
   branchEntries?: Array<{ type: string; customType?: string; data?: unknown }>;
   sendUserMessageImpl?: (content: unknown, options?: unknown) => Promise<void>;
 } = {}) {
@@ -93,6 +94,7 @@ function createHarness(opts: {
   const tui = {
     requestRender: () => {},
     hasOverlay: () => hasOverlay,
+    ...(opts.terminalRows !== undefined ? { terminal: { rows: opts.terminalRows, columns: 80 } } : {}),
   } as unknown as TUI;
 
   const theme = makeFakeTheme();
@@ -670,4 +672,54 @@ test("multi-select overlay toggles options, requires all questions answered on S
 
   assert.equal(h.sentUserMessages.length, 1);
   assert.ok(String(h.sentUserMessages[0].content).includes('targets ("Targets"): Staging, Canary'));
+});
+
+test("overlay viewport bounds height to 80% on 80x24 terminals and scrolls to keep focused options and Other editor visible", async () => {
+  const h = createHarness({ runDir: "/tmp/run-scroll", terminalRows: 24 });
+  await h.fire("session_start");
+
+  const longDesc = "Detailed trade-off explanation ".repeat(6).trim(); // ~186 chars each
+  const options = Array.from({ length: 6 }, (_, i) => ({
+    label: `Choice ${i + 1}`,
+    description: `Option ${i + 1}: ${longDesc}`,
+  }));
+
+  await h.callAskUser({
+    questions: [{ id: "big", header: "Big", question: "Pick one of six detailed options?", options }],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  const maxAllowed = Math.floor(24 * 0.8); // 19 rows
+  const initialLines = h.customCalls[0].render(68);
+  assert.ok(initialLines.length <= maxAllowed, `expected <= ${maxAllowed} lines, got ${initialLines.length}`);
+  assert.ok(initialLines.some((l) => l.includes("Choice 1")));
+  assert.ok(initialLines.some((l) => l.includes("more below")));
+  assert.ok(initialLines.some((l) => l.includes("Esc minimise")), "footer help stays inside viewport");
+
+  // Move focus down to Choice 6 (5 Down presses) -> viewport scrolls to show Choice 6.
+  for (let i = 0; i < 5; i++) h.customCalls[0].sendKey("\x1b[B");
+  const atSix = h.customCalls[0].render(68);
+  assert.ok(atSix.length <= maxAllowed);
+  assert.ok(atSix.some((l) => l.includes("Choice 6")), "focused Choice 6 must be visible in viewport");
+  assert.ok(atSix.some((l) => l.includes("more above")));
+
+  // Move down once more to Other and press Enter -> inline editor stays inside viewport.
+  h.customCalls[0].sendKey("\x1b[B");
+  const atOther = h.customCalls[0].render(68);
+  assert.ok(atOther.length <= maxAllowed);
+  assert.ok(atOther.some((l) => l.includes("Other (type answer)")));
+
+  h.customCalls[0].sendKey("\r");
+  for (const ch of "Custom viewport answer") h.customCalls[0].sendKey(ch);
+  const editing = h.customCalls[0].render(68);
+  assert.ok(editing.length <= maxAllowed, `editing viewport exceeded maxHeight: ${editing.length}`);
+  assert.ok(editing.some((l) => l.includes("Type your answer")));
+  assert.ok(editing.some((l) => l.includes("Custom viewport answer")));
+
+  // Submit custom answer directly
+  h.customCalls[0].sendKey("\r");
+  await flushMicrotasks();
+  assert.equal(h.sentUserMessages.length, 1);
+  assert.ok(String(h.sentUserMessages[0].content).includes("[Other] Custom viewport answer"));
 });

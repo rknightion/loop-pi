@@ -163,11 +163,13 @@ export function createQuestionOverlay(
 
   let currentTab = Math.min(Math.max(0, opts.initialDraft?.currentTab ?? 0), totalTabs - 1);
   let optionIndex = 0;
+  let scrollOffset = 0;
   let editingOther = false;
   let validationError: string | null = null;
   let finished = false;
   let cachedLines: string[] | null = null;
   let cachedWidth = -1;
+  let cachedMaxRows = -1;
 
   const editor = new Editor(tui, makeEditorTheme(theme));
   editor.focused = false;
@@ -175,6 +177,7 @@ export function createQuestionOverlay(
   const invalidate = () => {
     cachedLines = null;
     cachedWidth = -1;
+    cachedMaxRows = -1;
   };
 
   const snapshotDraft = (): QuestionDraft => {
@@ -211,6 +214,7 @@ export function createQuestionOverlay(
   const moveToTab = (nextTab: number) => {
     currentTab = ((nextTab % totalTabs) + totalTabs) % totalTabs;
     optionIndex = 0;
+    scrollOffset = 0;
     validationError = null;
     invalidate();
   };
@@ -336,28 +340,38 @@ export function createQuestionOverlay(
     return truncateToWidth(parts.join(" "), innerWidth, "…");
   };
 
-  const renderBody = (width: number): string[] => {
+  const computeMaxOverlayRows = (): number | null => {
+    const rows = (tui as { terminal?: { rows?: unknown } }).terminal?.rows;
+    if (typeof rows !== "number" || !Number.isFinite(rows) || rows <= 0) return null;
+    return Math.max(8, Math.min(Math.floor(rows * 0.8), rows - 2));
+  };
+
+  const renderBody = (width: number, maxOverlayRows: number | null): string[] => {
     const safeWidth = Math.max(20, width);
     const innerWidth = Math.max(10, safeWidth - 4);
     const border = (s: string) => theme.fg("borderAccent", s);
-    const lines: string[] = [];
+    const headerLines: string[] = [];
+    const bodyLines: string[] = [];
+    const footerLines: string[] = [];
 
     const title = opts.mode === "sync"
       ? "Question (blocking)"
       : opts.batchCount > 1
         ? `Pending question (${opts.batchIndex + 1}/${opts.batchCount})`
         : "Pending question";
-    lines.push(boxTop(title, safeWidth, border, (s) => theme.fg("accent", theme.bold(s))));
+    headerLines.push(boxTop(title, safeWidth, border, (s) => theme.fg("accent", theme.bold(s))));
 
     if (!directSubmit) {
-      lines.push(boxLine(renderTabs(innerWidth), innerWidth, border));
-      lines.push(boxDivider(safeWidth, border));
+      headerLines.push(boxLine(renderTabs(innerWidth), innerWidth, border));
+      headerLines.push(boxDivider(safeWidth, border));
     }
 
+    let focusStart = 0;
+    let focusEnd = 1;
     const question = currentQuestion();
     if (!question) {
-      lines.push(boxLine(theme.bold("Review & submit"), innerWidth, border));
-      lines.push(boxLine("", innerWidth, border));
+      bodyLines.push(boxLine(theme.bold("Review & submit"), innerWidth, border));
+      bodyLines.push(boxLine("", innerWidth, border));
       for (const q of batch.questions) {
         const ans = answers.get(q.id);
         const summary = summarizeAnswer(ans);
@@ -365,25 +379,29 @@ export function createQuestionOverlay(
           ? `${theme.fg("accent", "•")} ${theme.bold(q.header)}: ${theme.fg("text", summary)}`
           : `${theme.fg("warning", "•")} ${theme.bold(q.header)}: ${theme.fg("warning", summary)}`;
         for (const wrapped of wrapTextWithAnsi(rendered, innerWidth)) {
-          lines.push(boxLine(wrapped, innerWidth, border));
+          bodyLines.push(boxLine(wrapped, innerWidth, border));
         }
       }
+      focusStart = bodyLines.length;
       if (validationError) {
-        lines.push(boxLine("", innerWidth, border));
+        bodyLines.push(boxLine("", innerWidth, border));
         for (const wrapped of wrapTextWithAnsi(theme.fg("warning", validationError), innerWidth)) {
-          lines.push(boxLine(wrapped, innerWidth, border));
+          bodyLines.push(boxLine(wrapped, innerWidth, border));
         }
       }
-      lines.push(boxLine("", innerWidth, border));
-      lines.push(boxLine(theme.fg("success", "Press Enter to submit answers"), innerWidth, border));
+      bodyLines.push(boxLine("", innerWidth, border));
+      bodyLines.push(boxLine(theme.fg("success", "Press Enter to submit answers"), innerWidth, border));
+      focusEnd = bodyLines.length;
     } else {
       for (const wrapped of wrapTextWithAnsi(theme.bold(question.question), innerWidth)) {
-        lines.push(boxLine(wrapped, innerWidth, border));
+        bodyLines.push(boxLine(wrapped, innerWidth, border));
       }
       if (question.multiSelect) {
-        lines.push(boxLine(theme.fg("muted", "Multi-select: Space/Enter to toggle, Tab/→ to continue"), innerWidth, border));
+        bodyLines.push(
+          boxLine(theme.fg("muted", "Multi-select: Space/Enter to toggle, Tab/→ to continue"), innerWidth, border),
+        );
       }
-      lines.push(boxLine("", innerWidth, border));
+      bodyLines.push(boxLine("", innerWidth, border));
 
       const currentAns = answers.get(question.id);
       const selectedSet = new Set(currentAns?.selected ?? []);
@@ -391,6 +409,7 @@ export function createQuestionOverlay(
 
       for (let i = 0; i < totalItems; i++) {
         const focused = i === optionIndex;
+        const itemStart = bodyLines.length;
         const pointer = focused ? theme.fg("accent", "▸ ") : "  ";
         const keyHint = theme.fg("muted", `${i + 1}. `);
         if (i < question.options.length) {
@@ -403,10 +422,10 @@ export function createQuestionOverlay(
               : "";
           const label = focused ? theme.fg("accent", theme.bold(opt.label)) : theme.fg("text", opt.label);
           const rec = opt.recommended ? ` ${theme.fg("success", "(Recommended)")}` : "";
-          lines.push(boxLine(`${pointer}${keyHint}${marker}${label}${rec}`, innerWidth, border));
+          bodyLines.push(boxLine(`${pointer}${keyHint}${marker}${label}${rec}`, innerWidth, border));
           if (opt.description) {
             for (const descLine of wrapTextWithAnsi(theme.fg("muted", opt.description), Math.max(8, innerWidth - 6))) {
-              lines.push(boxLine(`      ${descLine}`, innerWidth, border));
+              bodyLines.push(boxLine(`      ${descLine}`, innerWidth, border));
             }
           }
         } else {
@@ -421,20 +440,26 @@ export function createQuestionOverlay(
           const preview = hasOther && currentAns?.otherText
             ? ` ${theme.fg("muted", `— ${currentAns.otherText.split(/\r?\n/)[0]}`)}`
             : "";
-          lines.push(boxLine(`${pointer}${keyHint}${marker}${label}${preview}`, innerWidth, border));
+          bodyLines.push(boxLine(`${pointer}${keyHint}${marker}${label}${preview}`, innerWidth, border));
+        }
+        if (focused && !editingOther) {
+          focusStart = itemStart;
+          focusEnd = bodyLines.length;
         }
       }
 
       if (editingOther) {
-        lines.push(boxLine("", innerWidth, border));
-        lines.push(boxLine(theme.fg("accent", "Type your answer (Enter submits, Esc cancels):"), innerWidth, border));
+        bodyLines.push(boxLine("", innerWidth, border));
+        focusStart = bodyLines.length;
+        bodyLines.push(boxLine(theme.fg("accent", "Type your answer (Enter submits, Esc cancels):"), innerWidth, border));
         for (const editorLine of editor.render(innerWidth)) {
-          lines.push(boxLine(editorLine, innerWidth, border));
+          bodyLines.push(boxLine(editorLine, innerWidth, border));
         }
+        focusEnd = bodyLines.length;
       }
     }
 
-    lines.push(boxDivider(safeWidth, border));
+    footerLines.push(boxDivider(safeWidth, border));
     const maxKey = question ? question.options.length + 1 : 0;
     const escAction = opts.mode === "async" ? "Esc minimise" : "Esc dismiss";
     const help = editingOther
@@ -444,16 +469,45 @@ export function createQuestionOverlay(
         : directSubmit
           ? `↑/↓ move • 1-${maxKey}/Enter pick • x dismiss • ${escAction}`
           : `↑/↓ move • 1-${maxKey}/Space/Enter select • ←/→/Tab tabs • x dismiss • ${escAction}`;
-    lines.push(boxLine(theme.fg("dim", help), innerWidth, border));
-    lines.push(boxBottom(safeWidth, border));
-    return lines;
+    footerLines.push(boxLine(theme.fg("dim", help), innerWidth, border));
+    footerLines.push(boxBottom(safeWidth, border));
+
+    let visibleBody = bodyLines;
+    if (maxOverlayRows !== null) {
+      const maxBodyRows = Math.max(2, maxOverlayRows - headerLines.length - footerLines.length);
+      if (bodyLines.length > maxBodyRows) {
+        const windowRows = Math.max(1, maxBodyRows - 1);
+        const maxOffset = Math.max(0, bodyLines.length - windowRows);
+        scrollOffset = Math.min(Math.max(0, scrollOffset), maxOffset);
+        if (focusEnd > scrollOffset + windowRows) {
+          scrollOffset = Math.min(maxOffset, focusEnd - windowRows);
+        }
+        if (focusStart < scrollOffset) {
+          scrollOffset = Math.max(0, focusStart);
+        }
+        const slice = bodyLines.slice(scrollOffset, scrollOffset + windowRows);
+        const above = scrollOffset;
+        const below = Math.max(0, bodyLines.length - (scrollOffset + slice.length));
+        const hints: string[] = [];
+        if (above > 0) hints.push(`↑ ${above} more above`);
+        if (below > 0) hints.push(`↓ ${below} more below`);
+        visibleBody = [...slice, boxLine(theme.fg("dim", hints.join(" • ")), innerWidth, border)];
+      } else {
+        scrollOffset = 0;
+      }
+    }
+
+    return [...headerLines, ...visibleBody, ...footerLines];
   };
 
   return {
     render(width: number): string[] {
-      if (cachedLines && cachedWidth === width) return cachedLines;
-      cachedLines = renderBody(width);
+      const maxRows = computeMaxOverlayRows();
+      const cacheKey = maxRows ?? -1;
+      if (cachedLines && cachedWidth === width && cachedMaxRows === cacheKey) return cachedLines;
+      cachedLines = renderBody(width, maxRows);
       cachedWidth = width;
+      cachedMaxRows = cacheKey;
       return cachedLines;
     },
 
