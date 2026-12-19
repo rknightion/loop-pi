@@ -313,6 +313,8 @@ test("brace groups and subshells accumulate multi-command stdout into a shell", 
   // Without -n, `echo 'a'` ends with a newline so `a\nws ...` is two separate words, not `aws`.
   assertAllowed("{ echo 'a'; echo 'ws --profile other s3 ls'; } | bash");
   assertAllowed("{ echo hi; printf 'aws --profile other s3 ls\\n'; } >/dev/null | bash");
+  assertAllowed("{ echo hi; printf 'aws --profile other s3 ls\\n'; } >/dev/null 2>&1 | bash");
+  assertAllowed("echo 'aws --profile other s3 ls' >/dev/null 2>&1 | bash");
   assertAllowed("( echo hi; printf 'aws --profile other s3 ls\\n' ) >/dev/null | bash");
 });
 

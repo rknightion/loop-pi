@@ -311,6 +311,7 @@ function splitSegments(tokens: Token[]): {
   readTargets: string[];
   scopeEvents: ScopeEvent[];
   segmentSubsts: number[][];
+  segmentInputSubsts: number[][];
 } {
   const segments: string[][] = [];
   const pipesToNext: boolean[] = [];
@@ -320,9 +321,11 @@ function splitSegments(tokens: Token[]): {
   const readTargets: string[] = [];
   const scopeEvents: ScopeEvent[] = [];
   const segmentSubsts: number[][] = [];
+  const segmentInputSubsts: number[][] = [];
   const openScopes: ScopeKind[] = [];
   let current: string[] = [];
   let currentSubsts: number[] = [];
+  let currentInputSubsts: number[] = [];
   let currentInput = false;
   let currentOutput = false;
   let hasBackground = false;
@@ -336,8 +339,10 @@ function splitSegments(tokens: Token[]): {
     stdoutRedirected.push(currentOutput);
     scopeEvents.push({ kind: "seg", index, opBefore: prevOp, opAfter });
     segmentSubsts.push(currentSubsts);
+    segmentInputSubsts.push(currentInputSubsts);
     current = [];
     currentSubsts = [];
+    currentInputSubsts = [];
     currentInput = false;
     currentOutput = false;
   };
@@ -349,7 +354,9 @@ function splitSegments(tokens: Token[]): {
       }
       if (tok.source !== undefined) {
         readTargets.push(tok.source);
-        currentSubsts.push(...extractSubstIndices(tok.source));
+        const sourceSubsts = extractSubstIndices(tok.source);
+        currentSubsts.push(...sourceSubsts);
+        if (tok.input) currentInputSubsts.push(...sourceSubsts);
       }
       if (tok.input) currentInput = true;
       if (tok.stdout) currentOutput = true;
@@ -370,6 +377,7 @@ function splitSegments(tokens: Token[]): {
       scopeEvents.push({ kind: "push", opBefore: prevOp, scopeKind: "brace" });
       current = [];
       currentSubsts = [];
+      currentInputSubsts = [];
       prevOp = "";
     } else if (!isOp(tok) && tok === "}" && !currentInput && !currentOutput && current.length === 0 && openScopes[openScopes.length - 1] === "brace") {
       openScopes.pop();
@@ -381,7 +389,7 @@ function splitSegments(tokens: Token[]): {
     }
   }
   if (current.length || currentInput || currentOutput) emitSegment("");
-  return { segments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, readTargets, scopeEvents, segmentSubsts };
+  return { segments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, readTargets, scopeEvents, segmentSubsts, segmentInputSubsts };
 }
 
 // ---------------------------------------------------------------------------
@@ -862,8 +870,9 @@ const VALUE_FLAGS: Record<string, Set<string>> = {
   time: new Set(["-o", "--output", "-f", "--format"]),
   exec: new Set(["-a"]),
   sudo: new Set([
-    "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
-    "-C", "--close-from", "-D", "--chdir", "-r", "--role", "-t", "--type", "-T", "--timeout",
+    "-u", "--user", "-U", "--other-user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+    "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-r", "--role", "-t", "--type",
+    "-T", "--timeout", "--command-timeout",
   ]),
   doas: new Set(["-u", "-C"]),
   stdbuf: new Set(["-i", "--input", "-o", "--output", "-e", "--error"]),
@@ -904,8 +913,8 @@ function splitEnvString(raw: string): string[] | null {
 }
 
 const SUDO_VALUE_SHORT = new Set(["C", "D", "g", "h", "p", "R", "r", "t", "T", "u", "U"]);
-const SUDO_NON_EXEC_SHORT = new Set(["l", "v", "k", "K", "h", "V"]);
-const SUDO_NON_EXEC_LONG = new Set(["--list", "--validate", "--version", "--help"]);
+const SUDO_NON_EXEC_SHORT = new Set(["K", "l", "v", "V", "e"]);
+const SUDO_NON_EXEC_LONG = new Set(["--remove-timestamp", "--list", "--validate", "--version", "--edit", "--help"]);
 const ENV_VALUE_SHORT = new Set(["u", "C", "a", "f"]);
 
 interface WrapperEffects {
@@ -1019,6 +1028,12 @@ function stripOneWrapper(tokens: string[], effects?: WrapperEffects): string[] |
           idx++;
           continue;
         }
+        if (tok === "-h" && idx + 1 >= tokens.length) {
+          // Bare `sudo -h` with no trailing host/command is `--help` (non-executing).
+          sudoNonExec = true;
+          idx++;
+          continue;
+        }
         if (!tok.startsWith("--")) {
           const letters = tok.slice(1);
           for (let k = 0; k < letters.length; k++) {
@@ -1026,7 +1041,11 @@ function stripOneWrapper(tokens: string[], effects?: WrapperEffects): string[] |
             if (ch === "s" || ch === "i") sudoShell = true;
             else if (SUDO_NON_EXEC_SHORT.has(ch)) sudoNonExec = true;
             else if (SUDO_VALUE_SHORT.has(ch)) {
-              if (k + 1 === letters.length) idx++;
+              if (ch === "h" && k + 1 === letters.length && idx + 1 >= tokens.length) {
+                sudoNonExec = true;
+              } else if (k + 1 === letters.length) {
+                idx++;
+              }
               break;
             }
           }
@@ -1315,9 +1334,7 @@ function scriptWordReadsStdin(word: string): boolean {
   return STDIN_SCRIPT_PATH.test(posix.normalize(word)) || /[$`\x00]/.test(word) || word.startsWith("<(") || word.startsWith(">(");
 }
 
-/** True when a shell given these arguments reads its commands from stdin: no -c, and no script
- *  file unless -s is given or the script is stdin itself. */
-function shellReadsStdin(args: string[]): boolean {
+function shellScriptOperand(args: string[]): { fromStdin: boolean; scriptArg?: string } {
   let i = 0;
   let fromStdin = false;
   while (i < args.length) {
@@ -1340,12 +1357,44 @@ function shellReadsStdin(args: string[]): boolean {
     // wrapper such as xargs, which builds it from stdin.
     if (letters.includes("c")) {
       const rest = args.slice(i + 1 + [...letters].filter((ch) => ch === "o" || ch === "O").length);
-      return rest.slice(rest[0] === "--" ? 1 : 0).length === 0;
+      return { fromStdin: rest.slice(rest[0] === "--" ? 1 : 0).length === 0 };
     }
     if (letters.includes("s")) fromStdin = true;
     i += 1 + [...letters].filter((ch) => ch === "o" || ch === "O").length;
   }
-  return fromStdin || i >= args.length || scriptWordReadsStdin(args[i]);
+  return { fromStdin, scriptArg: args[i] };
+}
+
+/** True when a shell given these arguments reads its commands from stdin: no -c, and no script
+ *  file unless -s is given or the script is stdin itself. */
+function shellReadsStdin(args: string[]): boolean {
+  const { fromStdin, scriptArg } = shellScriptOperand(args);
+  return fromStdin || scriptArg === undefined || scriptWordReadsStdin(scriptArg);
+}
+
+/** Substitution placeholder indices a shell or `source`/`.` command actually executes as a
+ *  script or startup file (ignoring extra positional arguments like `$1`). */
+function shellExecutedSubstIndices(tokens: string[]): number[] {
+  if (tokens.length === 0) return [];
+  const head = basename(tokens[0]);
+  const args = tokens.slice(1);
+  if (head === "source" || head === ".") {
+    const operand = args[0] === "--" ? args[1] : args[0];
+    return operand ? extractSubstIndices(operand) : [];
+  }
+  if (!SHELL_BINARIES.has(head)) return [];
+  const indices: number[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const eq = arg.indexOf("=");
+    const option = eq < 0 ? arg : arg.slice(0, eq);
+    if (SHELL_STARTUP_OPTIONS.has(option)) {
+      indices.push(...extractSubstIndices(eq < 0 ? (args[i + 1] ?? "") : arg.slice(eq + 1)));
+    }
+  }
+  const { fromStdin, scriptArg } = shellScriptOperand(args);
+  if (!fromStdin && scriptArg !== undefined) indices.push(...extractSubstIndices(scriptArg));
+  return indices;
 }
 
 const PRINTF_ESCAPES: Record<string, string> = {
@@ -1837,7 +1886,7 @@ function parseCommandInternal(
   if (role === "lane" && hasUnextractedSubstitution(extracted.text)) return null;
   const tokens = lex(extracted.text);
   if (!tokens) return null;
-  const { segments: rawSegments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, readTargets, scopeEvents, segmentSubsts } = splitSegments(tokens);
+  const { segments: rawSegments, pipesToNext, stdinRedirected, stdoutRedirected, hasBackground, writeTargets, readTargets, scopeEvents, segmentSubsts, segmentInputSubsts } = splitSegments(tokens);
 
   const segments: string[][] = [];
   const stdinRedirectedSegments: string[][] = [];
@@ -2159,10 +2208,12 @@ function parseCommandInternal(
     }
     let segStartup = inPipeline ? enteringStartup : updateStartupState(enteringStartup, segment);
 
-    // Evaluate `<(...)` input process substitutions attached to this segment so their stdout
-    // can feed commands such as `bash <(echo ...)` or `bash < <(echo ...)`.
+    // Evaluate `<(...)` input process substitutions attached to this segment as stdin redirection
+    // or executed script/startup operand so their stdout feeds `bash <(echo ...)` / `bash < <(echo ...)`
+    // without treating extra positional arguments (`$1`) as scripts.
     const procSubStdin: StdinInput[] = [];
-    for (const substIdx of segmentSubsts[s] ?? []) {
+    const executedProcSubsts = new Set<number>([...(segmentInputSubsts[s] ?? []), ...shellExecutedSubstIndices(stripped)]);
+    for (const substIdx of executedProcSubsts) {
       if (extracted.innerKinds[substIdx] !== "proc_in" || evaluatedSubsts.has(substIdx)) continue;
       evaluatedSubsts.add(substIdx);
       for (const substDir of entering) {

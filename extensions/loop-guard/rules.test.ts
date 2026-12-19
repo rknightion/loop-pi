@@ -1368,3 +1368,41 @@ test("bare xargs --max-lines does not swallow the following command", () => {
     }
   }
 });
+
+test("sudo execution flags (-k, -h host, -T) unwrap commands and stdin shells while bare -h/-l stay non-executing", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of [
+      "printf 'git push --force\\n' | sudo -k -s",
+      "printf 'git push --force\\n' | sudo -ks",
+      "sudo -k gh secret set RELEASE_PLEASE_TOKEN",
+      "sudo --reset-timestamp gh secret set RELEASE_PLEASE_TOKEN",
+      "sudo -h build-host git push --force",
+      "sudo -hbuild-host git push --force",
+      "sudo --host=build-host git push --force",
+      "sudo -T 30 git push --force",
+      "printf 'git push --force\\n' | sudo -h build-host -s",
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role} should block: ${command}`);
+    }
+    for (const command of [
+      "sudo -k ls",
+      "sudo -h",
+      "printf 'git push --force\\n' | sudo -h",
+      "printf 'git push --force\\n' | sudo -k",
+      "printf 'git push --force\\n' | sudo -l",
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, false, `${role} should allow: ${command}`);
+    }
+  }
+});
+
+test("extra positional process substitution ($1) on bash is not executed as a script", () => {
+  for (const role of ["root", "lane"] as const) {
+    const allowed = evaluateBashCommand("bash <(printf 'echo safe') <(printf 'gh secret set RELEASE_PLEASE_TOKEN')", role);
+    assert.equal(allowed.block, false, `${role} should allow inert $1 process substitution`);
+    const blocked = evaluateBashCommand("bash <(printf 'echo safe') <(git push --force)", role);
+    assert.equal(blocked.block, true, `${role} should still block dangerous command inside $1 process substitution`);
+  }
+});
