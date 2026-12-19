@@ -89,10 +89,10 @@ type ReadResult = { text: string } | { missing: true } | { notRegular: true } | 
 /** Reads a regular file without ever blocking on a FIFO or device: it is opened non-blocking and checked
  *  on the open descriptor, so a path swapped in between cannot hang the settle hook. At most `maxBytes`
  *  are read; `strict` makes invalid UTF-8 an error instead of a replacement character. */
-function readRegularFile(path: string, maxBytes: number, strict: boolean): ReadResult & { truncated?: boolean } {
+function readRegularFile(path: string, maxBytes: number, strict: boolean, noFollow = false): ReadResult & { truncated?: boolean } {
   let fd: number | undefined;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? constants.O_NOFOLLOW : 0));
     if (!fstatSync(fd).isFile()) return { notRegular: true };
     const buf = Buffer.alloc(maxBytes + 1);
     let used = 0;
@@ -410,12 +410,20 @@ export function reportStatus(launch: LaunchInfo | null, cwd: string | null): Rep
     return { counts: false, whyNot: "predates the launch (it was last written before this run started)" };
   }
   if (launch.mode === "folder") {
-    const report = readRegularFile(path, 4096, false);
+    const report = readRegularFile(path, 4096, false, true);
     if (!("text" in report)) return { counts: false, whyNot: "cannot be read" };
     const [title, version] = report.text.split(/\r?\n/);
-    if (!title.startsWith("# Closeout: ") || !title.endsWith(` ${basename(dirname(path))}`) ||
-        version !== `protocol: ${launch.protocol}`) {
+    const match = /^# Closeout: (\S+) (run-\d{8}-\d+)$/.exec(title);
+    if ((launch.protocol !== "v5" && launch.protocol !== "v5.5") ||
+        !match || match[2] !== basename(dirname(path)) || version !== `protocol: ${launch.protocol}`) {
       return { counts: false, whyNot: "does not match the launched run and protocol" };
+    }
+    const authority = readRegularFile(join(dirname(path), "AUTHORITY.md"), 4096, false, true);
+    if ("missing" in authority && launch.protocol === "v5") return { counts: true, whyNot: null };
+    if (!("text" in authority)) return { counts: false, whyNot: "has no readable run authority" };
+    const [heading, protocol] = authority.text.split(/\r?\n/);
+    if (heading !== `# Authority: ${match[1]} ${match[2]}` || protocol !== version) {
+      return { counts: false, whyNot: "does not match the run authority" };
     }
     return { counts: true, whyNot: null };
   }
