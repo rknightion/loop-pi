@@ -1290,6 +1290,11 @@ function stdinScripts(input: StdinInput, bare: boolean): string[] {
   return [input.expandable ? unescapeHeredocBody(input.text) : input.text];
 }
 
+function isProcInPlaceholder(word: string, innerKinds: readonly SubstKind[]): boolean {
+  const m = /^\u0000subst_(\d+)\u0000$/.exec(word);
+  return m !== null && innerKinds[Number(m[1])] === "proc_in";
+}
+
 /** True when `tokens` (wrapper-stripped) is a shell or shell builtin that
  *  would run its stdin as a script. `sudoStartsShell` is set when a `sudo -s`/`-i`
  *  wrapper ended with no command of its own. */
@@ -1297,14 +1302,18 @@ function runsStdinAsScript(
   tokens: string[],
   sudoStartsShell: boolean,
   startupEnv: ReadonlyMap<string, string> = EMPTY_STARTUP_MAP,
+  innerKinds: readonly SubstKind[] = [],
 ): boolean {
   if (tokens.length === 0) return sudoStartsShell;
   const head = basename(tokens[0]);
-  if (SHELL_BINARIES.has(head) && shellStartupReadsStdin(tokens.slice(1), startupEnv)) return true;
+  if (SHELL_BINARIES.has(head) && shellStartupReadsStdin(tokens.slice(1), startupEnv, innerKinds)) return true;
   if (unwrapShellC(tokens) !== null) return false;
   // `eval` is not here: its text is parsed with this stdin, so it counts only when that text runs it.
-  if (head === "source" || head === ".") return tokens.slice(1).some(scriptWordReadsStdin);
-  return SHELL_BINARIES.has(head) && shellReadsStdin(tokens.slice(1));
+  if (head === "source" || head === ".") {
+    const operand = tokens[1] === "--" ? tokens[2] : tokens[1];
+    return operand !== undefined && !isProcInPlaceholder(operand, innerKinds) && scriptWordReadsStdin(operand);
+  }
+  return SHELL_BINARIES.has(head) && shellReadsStdin(tokens.slice(1), innerKinds);
 }
 
 /** A script operand a shell reads from stdin: stdin's own paths, or one only known when it runs. */
@@ -1316,7 +1325,11 @@ const SHELL_STARTUP_VARIABLES = new Set(["BASH_ENV", "ENV"]);
 
 /** True when a shell runs a startup file read from stdin, which it does even with -c: `--rcfile` or
  *  `--init-file` naming stdin, or BASH_ENV or ENV active in `startupEnv` pointing to it. */
-function shellStartupReadsStdin(args: string[], startupEnv: ReadonlyMap<string, string>): boolean {
+function shellStartupReadsStdin(
+  args: string[],
+  startupEnv: ReadonlyMap<string, string>,
+  innerKinds: readonly SubstKind[] = [],
+): boolean {
   for (const name of SHELL_STARTUP_VARIABLES) {
     const val = startupEnv.get(name);
     if (val !== undefined && scriptWordReadsStdin(val)) return true;
@@ -1324,7 +1337,8 @@ function shellStartupReadsStdin(args: string[], startupEnv: ReadonlyMap<string, 
   return args.some((arg, i) => {
     const equals = arg.indexOf("=");
     const option = equals < 0 ? arg : arg.slice(0, equals);
-    return SHELL_STARTUP_OPTIONS.has(option) && scriptWordReadsStdin(equals < 0 ? (args[i + 1] ?? "") : arg.slice(equals + 1));
+    const val = equals < 0 ? (args[i + 1] ?? "") : arg.slice(equals + 1);
+    return SHELL_STARTUP_OPTIONS.has(option) && !isProcInPlaceholder(val, innerKinds) && scriptWordReadsStdin(val);
   });
 }
 
@@ -1367,9 +1381,9 @@ function shellScriptOperand(args: string[]): { fromStdin: boolean; scriptArg?: s
 
 /** True when a shell given these arguments reads its commands from stdin: no -c, and no script
  *  file unless -s is given or the script is stdin itself. */
-function shellReadsStdin(args: string[]): boolean {
+function shellReadsStdin(args: string[], innerKinds: readonly SubstKind[] = []): boolean {
   const { fromStdin, scriptArg } = shellScriptOperand(args);
-  return fromStdin || scriptArg === undefined || scriptWordReadsStdin(scriptArg);
+  return fromStdin || scriptArg === undefined || (!isProcInPlaceholder(scriptArg, innerKinds) && scriptWordReadsStdin(scriptArg));
 }
 
 /** Substitution placeholder indices a shell or `source`/`.` command actually executes as a
@@ -1973,11 +1987,13 @@ function parseCommandInternal(
     scopeKind: "root" | ScopeKind;
     opBefore: string;
     dirs: DirState[];
+    seedDirs: DirState[];
     ok: DirState[];
     fail: DirState[];
     cdFail: DirState[];
     pipelineDirs: DirState[];
     startup: StartupState;
+    seedStartup: StartupState;
     okStartup: StartupState;
     failStartup: StartupState;
     stdin: StdinInput[];
@@ -1994,11 +2010,13 @@ function parseCommandInternal(
     scopeKind,
     opBefore,
     dirs,
+    seedDirs: dirs,
     ok: [],
     fail: [],
     cdFail: [],
     pipelineDirs: dirs,
     startup,
+    seedStartup: startup,
     okStartup: startup,
     failStartup: startup,
     stdin,
@@ -2042,9 +2060,7 @@ function parseCommandInternal(
       frame.ok = [];
       frame.fail = [];
       frame.cdFail = [];
-      frame.startup = opBefore === "&&" || opBefore === "||"
-        ? mergeStartupState(frame.okStartup, frame.failStartup)
-        : frame.okStartup;
+      frame.startup = mergeStartupState(frame.okStartup, frame.failStartup);
       frame.okStartup = frame.startup;
       frame.failStartup = frame.startup;
     }
@@ -2126,8 +2142,12 @@ function parseCommandInternal(
         pendingPop = finalized;
         pipelineStdin = finalized.outStdin;
         const afterOp = popOpAfter(evIdx);
-        if (popped.scopeKind === "brace" && popped.opBefore !== "|" && afterOp !== "|") {
+        // Brace groups export their directory/env changes; subshells keep their parent's seeded
+        // state while still finalizing any pending `&&`/`||` chain at list completion.
+        if (popped.scopeKind === "brace") {
           applyFrameOutcome(parent, popped.opBefore, afterOp, popped.dirs, popped.dirs, [], popped.startup);
+        } else {
+          applyFrameOutcome(parent, popped.opBefore, afterOp, popped.seedDirs, popped.seedDirs, [], popped.seedStartup);
         }
       }
       continue;
@@ -2208,12 +2228,12 @@ function parseCommandInternal(
     }
     let segStartup = inPipeline ? enteringStartup : updateStartupState(enteringStartup, segment);
 
-    // Evaluate `<(...)` input process substitutions attached to this segment as stdin redirection
-    // or executed script/startup operand so their stdout feeds `bash <(echo ...)` / `bash < <(echo ...)`
-    // without treating extra positional arguments (`$1`) as scripts.
-    const procSubStdin: StdinInput[] = [];
-    const executedProcSubsts = new Set<number>([...(segmentInputSubsts[s] ?? []), ...shellExecutedSubstIndices(stripped)]);
-    for (const substIdx of executedProcSubsts) {
+    // Evaluate `<(...)` input process substitutions separately from `< <(...)` fd-0 stdin:
+    // fd-0 `< <(...)` feeds `effectiveStdinForSegment` (only executed as script when the shell
+    // actually reads stdin), whereas executed script/startup operands (`bash <(...)`, `--rcfile`)
+    // inherit fd-0 stdin and have their stdout executed directly as scripts.
+    const stdinRedirectProcOut: StdinInput[] = [];
+    for (const substIdx of segmentInputSubsts[s] ?? []) {
       if (extracted.innerKinds[substIdx] !== "proc_in" || evaluatedSubsts.has(substIdx)) continue;
       evaluatedSubsts.add(substIdx);
       for (const substDir of entering) {
@@ -2221,7 +2241,7 @@ function parseCommandInternal(
         if (!nested) return null;
         absorb(nested);
         const lone = nested.outStdin.length === 1 && nested.outChunks.length === 1;
-        for (const outItem of nested.outStdin) procSubStdin.push(lone ? outItem : indirect(outItem));
+        for (const outItem of nested.outStdin) stdinRedirectProcOut.push(lone ? outItem : indirect(outItem));
       }
     }
 
@@ -2231,7 +2251,28 @@ function parseCommandInternal(
       : ev.opBefore === "|"
         ? pipelineStdin
         : frame.stdin;
-    const effectiveStdinForSegment = [...baseStdin, ...procSubStdin];
+    const effectiveStdinForSegment = [...baseStdin, ...stdinRedirectProcOut];
+
+    const scriptProcOut: StdinInput[] = [];
+    for (const substIdx of shellExecutedSubstIndices(stripped)) {
+      if (extracted.innerKinds[substIdx] !== "proc_in" || evaluatedSubsts.has(substIdx)) continue;
+      evaluatedSubsts.add(substIdx);
+      for (const substDir of entering) {
+        const nested = parseCommandInternal(
+          extracted.inner[substIdx],
+          role,
+          depth + 1,
+          ctx,
+          substDir,
+          effectiveStdinForSegment.map(indirect),
+          enteringStartup,
+        );
+        if (!nested) return null;
+        absorb(nested);
+        const lone = nested.outStdin.length === 1 && nested.outChunks.length === 1;
+        for (const outItem of nested.outStdin) scriptProcOut.push(lone ? outItem : indirect(outItem));
+      }
+    }
 
     const inner = unwrapShellC(stripped);
     if (inner !== null) {
@@ -2265,14 +2306,25 @@ function parseCommandInternal(
 
     applyFrameOutcome(frame, ev.opBefore, ev.opAfter, segOk, segFail, segCdFail, segStartup);
 
-    const nonHeredocStdin = ownStdin ? procSubStdin : effectiveStdinForSegment;
+    if (scriptProcOut.length > 0) {
+      const bare = runsBare(segment, stripped[0]);
+      for (const input of scriptProcOut) {
+        for (const script of stdinScripts(input, bare)) {
+          const nested = parseCommandInternal(script, role, depth + 1, ctx, entering[0] ?? initialDir);
+          if (!nested) return null;
+          absorb(nested);
+        }
+      }
+    }
+
+    const nonHeredocStdin = ownStdin ? stdinRedirectProcOut : effectiveStdinForSegment;
     if (nonHeredocStdin.length > 0) {
       if (readsScriptFromStdin(stripped, true)) {
         for (const input of nonHeredocStdin) {
           interpreterScripts.push(...stdinScripts(input, false), ...(input.printed?.exact != null ? [input.printed.exact] : []));
         }
       }
-      if (runsStdinAsScript(stripped, effects.sudoStartsShell, effectiveStartup)) {
+      if (runsStdinAsScript(stripped, effects.sudoStartsShell, effectiveStartup, extracted.innerKinds)) {
         const bare = runsBare(segment, stripped[0]);
         for (const input of nonHeredocStdin) {
           for (const script of stdinScripts(input, bare)) {
@@ -2299,7 +2351,7 @@ function parseCommandInternal(
       // The body reaches the receiving command (and downstream pipeline stages via `pipelineStdin`).
       const script = input.expandable ? unescapeHeredocBody(input.text) : input.text;
       if (readsScriptFromStdin(stripped, true)) interpreterScripts.push(script);
-      if (runsStdinAsScript(stripped, effects.sudoStartsShell, effectiveStartup)) {
+      if (runsStdinAsScript(stripped, effects.sudoStartsShell, effectiveStartup, extracted.innerKinds)) {
         const nested = parseCommandInternal(script, role, depth + 1, ctx, entering[0] ?? initialDir);
         if (!nested) return null;
         absorb(nested);
@@ -2322,7 +2374,7 @@ function parseCommandInternal(
         direct: runsBare(segment, stripped[0]),
       });
     }
-    const output = [...effectiveStdinForSegment.map(indirect), ...printed];
+    const output = producer === "echo" || producer === "printf" ? printed : [...effectiveStdinForSegment.map(indirect), ...printed];
     if (!stdoutRedirected[s] && ev.opAfter !== "|" && output.length > 0) {
       for (const item of output) {
         frame.outStdin.push(item);
