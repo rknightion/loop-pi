@@ -289,3 +289,137 @@ test("the pinned pi reports through ui.terminal.setProgramStatus and hands widge
   assert.match(terminal, /this\.programStatusSupported = true;\s*this\.writeProgramStatus\(\);/, "support confirmation re-sends through writeProgramStatus");
   assert.match(terminal, /process\.stdout\.write\(`\$\{KITTY_KEYBOARD_PROTOCOL_QUERY\}\$\{programStatusQuery\}\$\{DEVICE_ATTRIBUTES_QUERY\}`\);\s*this\.writeProgramStatus\(\);/, "start re-sends through writeProgramStatus");
 });
+
+test("loopProgramStatus pins root OSC 7501 to blocked:question while a question is open and stays quiet for non-question dialogs", () => {
+  const questionFacts: LoopFacts = {
+    armed: true,
+    closed: false,
+    lanes: 1,
+    nested: 0,
+    timers: [],
+    watchers: [],
+    resumeDueAt: null,
+    pendingQuestion: { count: 2, headline: "Rollout: Proceed with canary?" },
+  };
+  for (const raw of [
+    { state: "working", app: "pi" } as ProgramStatus,
+    { state: "idle", app: "pi" } as ProgramStatus,
+    { state: "done", app: "pi" } as ProgramStatus,
+    { state: "error", app: "pi" } as ProgramStatus,
+    { state: "blocked", kind: "permission", app: "pi", message: "Speed" } as ProgramStatus,
+  ]) {
+    assert.deepEqual(loopProgramStatus(raw, questionFacts), {
+      state: "blocked",
+      kind: "question",
+      app: "pi",
+      message: "Rollout: Proceed with canary?",
+    });
+  }
+  assert.deepEqual(loopProgramStatus({ state: "clear", app: "pi" }, questionFacts), { state: "clear", app: "pi" });
+  assert.deepEqual(
+    loopProgramStatus({ state: "idle", app: "pi" }, { ...questionFacts, closed: true }),
+    { state: "idle", app: "pi" },
+    "a closed loop never reports blocked:question",
+  );
+  // Startup speed dialog without loop-questions remains suppressed (working/idle, never blocked).
+  assert.deepEqual(
+    loopProgramStatus(
+      { state: "blocked", kind: "question", app: "pi", message: "Speed for the root" },
+      { ...questionFacts, lanes: 0, pendingQuestion: null },
+    ),
+    { state: "idle", app: "pi" },
+  );
+});
+
+test("ProgramStatusWrapper preserves working on thrown readFacts, avoids wake flicker while blocked, and clears immediately on dismiss/sync-end", async () => {
+  let throwFacts = false;
+  let pendingQ: { count: number; headline: string } | null = null;
+  const { terminal, reports } = fakeTerminal();
+  const wrapper = wrapProgramStatus({ terminal } as never, () => {
+    if (throwFacts) throw new Error("boom");
+    return {
+      armed: true,
+      closed: false,
+      lanes: 0,
+      nested: 0,
+      timers: [],
+      watchers: [],
+      resumeDueAt: null,
+      pendingQuestion: pendingQ,
+    };
+  });
+  assert.ok(wrapper);
+
+  // Thrown readFacts keeps working as working and non-working as idle.
+  throwFacts = true;
+  terminal.setProgramStatus({ state: "working", app: "pi" });
+  assert.deepEqual(reports.at(-1), { state: "working", app: "pi" });
+  terminal.setProgramStatus({ state: "done", app: "pi" });
+  assert.deepEqual(reports.at(-1), { state: "idle", app: "pi" });
+  throwFacts = false;
+
+  // Queuing a question sends blocked:question immediately (no 3s hold) and survives wake cycles without duplicate reports.
+  pendingQ = { count: 1, headline: "Approve migration?" };
+  wrapper.refresh();
+  assert.deepEqual(reports.at(-1), {
+    state: "blocked",
+    kind: "question",
+    app: "pi",
+    message: "Approve migration?",
+  });
+  const countAfterBlocked = reports.length;
+  terminal.setProgramStatus({ state: "working", app: "pi" });
+  terminal.setProgramStatus({ state: "done", app: "pi" });
+  assert.equal(reports.length, countAfterBlocked, "FIFO pinned headline emits zero duplicate reports across wake cycles");
+
+  // Dismissing with immediate: true clears straight to idle without waiting REBUILD_HOLD_MS.
+  pendingQ = null;
+  wrapper.refresh({ immediate: true });
+  assert.deepEqual(reports.at(-1), { state: "idle", app: "pi" });
+});
+
+test("loop-status wires loop-questions:changed with immediate clear on dismissed/sync-end", async () => {
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const bus = new Map<string, ((data: unknown) => void)[]>();
+  const api = {
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => void handlers.set(event, handler),
+    registerCommand: () => undefined,
+    events: {
+      on: (name: string, handler: (data: unknown) => void) => {
+        bus.set(name, [...(bus.get(name) ?? []), handler]);
+        return () => undefined;
+      },
+      emit: (name: string, data: unknown) => (bus.get(name) ?? []).forEach((handler) => handler(data)),
+    },
+  };
+  let summary: { pendingCount: number; batchCount: number; headline: string; asyncOverlayOpen: boolean } | null = null;
+  api.events.on("loop-questions:query", (data) => {
+    (data as { reply?: (r: unknown) => void })?.reply?.(summary);
+  });
+  const { terminal, reports } = fakeTerminal();
+  loopStatus(api as never);
+  const ctx = {
+    cwd: process.cwd(),
+    hasUI: true,
+    ui: {
+      setStatus: () => undefined,
+      setWidget: (_key: string, content: unknown) => {
+        if (typeof content === "function") (content as (tui: unknown) => unknown)({ terminal });
+      },
+    },
+    sessionManager: { getSessionFile: () => undefined, getSessionId: () => "root-q", getEntries: () => [], getHeader: () => ({}) },
+  };
+  handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+  terminal.setProgramStatus({ state: "idle", app: "pi" });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  summary = { pendingCount: 1, batchCount: 1, headline: "Pick target?", asyncOverlayOpen: true };
+  api.events.emit("loop-questions:changed", { pendingCount: 1, reason: "queued" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(reports.at(-1), { state: "blocked", kind: "question", app: "pi", message: "Pick target?" });
+
+  summary = null;
+  api.events.emit("loop-questions:changed", { pendingCount: 0, reason: "dismissed" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(reports.at(-1), { state: "idle", app: "pi" });
+});

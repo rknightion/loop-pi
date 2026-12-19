@@ -1934,6 +1934,36 @@ class InstallerTests(unittest.TestCase):
             )
         )
 
+    def test_loop_questions_is_root_only_and_loads_between_loop_status_and_speed(self):
+        entry = "loop-questions/index.ts"
+        self.assertIn(entry, m.ROOT_EXTENSIONS)
+        self.assertNotIn(entry, m.LANE_EXTENSIONS)
+        self.assertLess(
+            m.ROOT_EXTENSIONS.index("loop-status/index.ts"),
+            m.ROOT_EXTENSIONS.index(entry),
+        )
+        self.assertLess(
+            m.ROOT_EXTENSIONS.index(entry),
+            m.ROOT_EXTENSIONS.index("speed/index.ts"),
+        )
+        prefix = fake_prefix(self.tmp)
+        self.assertEqual(m.missing_extensions(prefix).count(entry), 1)
+        manifest = {"label": "x", "missing_extensions": []}
+        root = m.launcher_text(
+            prefix, self.tmp / "h", "/usr/bin/node", manifest, "loop-pi", "loop-pi-install"
+        )
+        self.assertIn(f"--extension '{prefix}/extensions/{entry}'", root)
+        rels = {rel for rel, _ in m.source_files()}
+        self.assertIn(f"extensions/{entry}", rels)
+        self.assertIn("extensions/loop-questions/core.ts", rels)
+        self.assertIn("extensions/loop-questions/ui.ts", rels)
+        self.assertFalse(
+            any(
+                rel.startswith("extensions/loop-questions/") and "test" in rel.rsplit("/", 1)[1]
+                for rel in rels
+            )
+        )
+
     def test_plan_usage_is_root_only_and_off_by_default(self):
         entry = "plan-usage/index.ts"
         self.assertIn(entry, m.ROOT_EXTENSIONS)

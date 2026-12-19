@@ -1,0 +1,673 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type {
+  AgentToolResult,
+  ExtensionAPI,
+  ExtensionContext,
+  Theme,
+  ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import type { Component, TUI } from "@earendil-works/pi-tui";
+import {
+  CHANGED_CHANNEL,
+  DISMISSED_MESSAGE_TYPE,
+  MAX_PENDING_BATCHES,
+  OWNER_INPUT_CHANNEL,
+  type PendingQuestionsSummary,
+  QUERY_CHANNEL,
+  QUESTIONS_ENTRY_TYPE,
+  type QuestionsState,
+  WIDGET_KEY,
+} from "./core.ts";
+import loopQuestions, { type AskUserDetails } from "./index.ts";
+import type { OverlayOutcome } from "./ui.ts";
+
+type EventHandler = (event: unknown, ctx: ExtensionContext) => unknown;
+type BusHandler = (data: unknown) => void;
+type CustomFactory<T> = (
+  tui: TUI,
+  theme: Theme,
+  keybindings: unknown,
+  done: (result: T) => void,
+) => Component & { dispose?(): void };
+
+interface RecordedWidget {
+  key: string;
+  content: unknown;
+  options?: unknown;
+}
+
+interface ActiveCustom {
+  component: Component & { dispose?(): void };
+  done: (result: OverlayOutcome) => void;
+  sendKey: (data: string) => void;
+  render: (width?: number) => readonly string[];
+}
+
+function makeFakeTheme(): Theme {
+  return {
+    fg: (_color: string, text: string) => text,
+    bg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+    italic: (text: string) => text,
+    underline: (text: string) => text,
+    inverse: (text: string) => text,
+    strikethrough: (text: string) => text,
+  } as unknown as Theme;
+}
+
+function createHarness(opts: {
+  runDir?: string;
+  mode?: string;
+  hasUI?: boolean;
+  cwd?: string;
+  editorText?: string;
+  hasOverlay?: boolean;
+  isIdle?: boolean;
+  branchEntries?: Array<{ type: string; customType?: string; data?: unknown }>;
+  sendUserMessageImpl?: (content: unknown, options?: unknown) => Promise<void>;
+} = {}) {
+  const handlers = new Map<string, EventHandler[]>();
+  const bus = new Map<string, BusHandler[]>();
+  const tools = new Map<string, ToolDefinition>();
+  const shortcuts = new Map<string, { description?: string; handler: (ctx: ExtensionContext) => Promise<void> | void }>();
+  const commands = new Map<string, { description?: string; handler: (args: string, ctx: ExtensionContext) => Promise<void> | void }>();
+  const appendedEntries: Array<{ customType: string; data: unknown }> = [];
+  const sentMessages: Array<{ message: unknown; options?: unknown }> = [];
+  const sentUserMessages: Array<{ content: unknown; options?: unknown }> = [];
+  const changedEvents: Array<{ pendingCount: number; reason: string }> = [];
+  const ownerInputEvents: Array<{ source: string; batchId: string }> = [];
+  const notifications: Array<{ message: string; type?: string }> = [];
+  const widgets: RecordedWidget[] = [];
+  const customCalls: ActiveCustom[] = [];
+
+  let editorText = opts.editorText ?? "";
+  let hasOverlay = opts.hasOverlay ?? false;
+  let idle = opts.isIdle ?? true;
+  let branchEntries = opts.branchEntries ? [...opts.branchEntries] : [];
+  let customOpenCount = 0;
+
+  const tui = {
+    requestRender: () => {},
+    hasOverlay: () => hasOverlay,
+  } as unknown as TUI;
+
+  const theme = makeFakeTheme();
+
+  const emitBus = (channel: string, data: unknown) => {
+    for (const h of bus.get(channel) ?? []) h(data);
+  };
+
+  const api = {
+    on: (name: string, handler: EventHandler) => {
+      const list = handlers.get(name) ?? [];
+      list.push(handler);
+      handlers.set(name, list);
+      return () => {};
+    },
+    events: {
+      on: (channel: string, handler: BusHandler) => {
+        const list = bus.get(channel) ?? [];
+        list.push(handler);
+        bus.set(channel, list);
+        return () => {};
+      },
+      emit: emitBus,
+    },
+    registerTool: (def: ToolDefinition) => {
+      tools.set(def.name, def);
+    },
+    registerShortcut: (key: string, options: { description?: string; handler: (ctx: ExtensionContext) => Promise<void> | void }) => {
+      shortcuts.set(key, options);
+    },
+    registerCommand: (name: string, options: { description?: string; handler: (args: string, ctx: ExtensionContext) => Promise<void> | void }) => {
+      commands.set(name, options);
+    },
+    appendEntry: (customType: string, data: unknown) => {
+      appendedEntries.push({ customType, data });
+      branchEntries.push({ type: "custom", customType, data });
+    },
+    sendMessage: (message: unknown, options?: unknown) => {
+      sentMessages.push({ message, options });
+    },
+    sendUserMessage: async (content: unknown, options?: unknown) => {
+      if (opts.sendUserMessageImpl) {
+        await opts.sendUserMessageImpl(content, options);
+      }
+      sentUserMessages.push({ content, options });
+    },
+  } as unknown as ExtensionAPI;
+
+  const ctx = {
+    hasUI: opts.hasUI ?? true,
+    mode: opts.mode ?? "tui",
+    cwd: opts.cwd ?? "/tmp",
+    isIdle: () => idle,
+    sessionManager: {
+      getBranch: () => branchEntries,
+    },
+    ui: {
+      notify: (message: string, type?: string) => {
+        notifications.push({ message, type });
+      },
+      setWidget: (key: string, content: unknown, options?: unknown) => {
+        widgets.push({ key, content, options });
+        if (typeof content === "function") {
+          (content as (t: TUI, th: Theme) => Component)(tui, theme);
+        }
+      },
+      getEditorText: () => editorText,
+      custom: <T>(factory: CustomFactory<T>) => {
+        customOpenCount++;
+        return new Promise<T>((resolve) => {
+          let resolved = false;
+          const done = (result: T) => {
+            if (resolved) return;
+            resolved = true;
+            resolve(result);
+          };
+          const component = factory(tui, theme, {}, done);
+          const active: ActiveCustom = {
+            component,
+            done: done as unknown as (result: OverlayOutcome) => void,
+            sendKey: (data: string) => {
+              component.handleInput?.(data);
+            },
+            render: (width = 80) => component.render(width),
+          };
+          customCalls.push(active);
+        });
+      },
+    },
+  } as unknown as ExtensionContext;
+
+  loopQuestions(api, {
+    runDir: () => opts.runDir,
+    flushRetryDelaysMs: [0],
+  });
+
+  api.events.on(CHANGED_CHANNEL, (d) => {
+    changedEvents.push(d as { pendingCount: number; reason: string });
+  });
+  api.events.on(OWNER_INPUT_CHANNEL, (d) => {
+    ownerInputEvents.push(d as { source: string; batchId: string });
+  });
+
+  const fire = async (name: string, event: unknown = {}) => {
+    for (const h of handlers.get(name) ?? []) {
+      await h(event, ctx);
+    }
+  };
+
+  const query = (): PendingQuestionsSummary | null => {
+    let reply: PendingQuestionsSummary | null = null;
+    emitBus(QUERY_CHANNEL, {
+      reply: (r: PendingQuestionsSummary | null) => {
+        reply = r;
+      },
+    });
+    return reply;
+  };
+
+  const callAskUser = async (
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<AgentToolResult<AskUserDetails>> => {
+    const tool = tools.get("ask_user");
+    assert.ok(tool, "ask_user tool must be registered");
+    return (await tool.execute(
+      "tc-1",
+      params,
+      signal,
+      undefined,
+      ctx as never,
+    )) as AgentToolResult<AskUserDetails>;
+  };
+
+  return {
+    api,
+    ctx,
+    tools,
+    shortcuts,
+    commands,
+    appendedEntries,
+    sentMessages,
+    sentUserMessages,
+    changedEvents,
+    ownerInputEvents,
+    notifications,
+    widgets,
+    customCalls,
+    get customOpenCount() {
+      return customOpenCount;
+    },
+    setEditorText: (text: string) => {
+      editorText = text;
+    },
+    setHasOverlay: (value: boolean) => {
+      hasOverlay = value;
+    },
+    setIdle: (value: boolean) => {
+      idle = value;
+    },
+    setBranchEntries: (entries: Array<{ type: string; customType?: string; data?: unknown }>) => {
+      branchEntries = [...entries];
+    },
+    emitBus,
+    fire,
+    query,
+    callAskUser,
+  };
+}
+
+const SAMPLE_QUESTION = {
+  id: "rollout",
+  header: "Rollout",
+  question: "Proceed with canary rollout?",
+  options: [
+    { label: "Canaries first", description: "10% traffic", recommended: true },
+    { label: "Hold", description: "Wait for metrics" },
+  ],
+};
+
+const flushMicrotasks = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("PI_SUBAGENT_CHILD=1 disables loop-questions completely", () => {
+  const prev = process.env.PI_SUBAGENT_CHILD;
+  process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    const h = createHarness({ runDir: "/tmp/run" });
+    assert.equal(h.tools.size, 0);
+    assert.equal(h.shortcuts.size, 0);
+    assert.equal(h.commands.size, 0);
+    assert.equal(h.query(), null);
+  } finally {
+    if (prev === undefined) delete process.env.PI_SUBAGENT_CHILD;
+    else process.env.PI_SUBAGENT_CHILD = prev;
+  }
+});
+
+test("async mode queues immediately, auto-opens on empty editor, delivers followUp + owner-input on submit", async () => {
+  const h = createHarness({ runDir: "/tmp/run-1" });
+  await h.fire("session_start");
+
+  const tool = h.tools.get("ask_user");
+  assert.equal(tool?.exposure, "model-only");
+  assert.ok(tool?.promptSnippet && tool.promptSnippet.includes("ask_user"));
+
+  const res = await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  assert.equal(res.details.status, "queued");
+  if (res.details.status !== "queued") throw new Error("unreachable");
+  assert.deepEqual(res.details.questionIds, ["rollout"]);
+  assert.equal(res.details.pendingCount, 1);
+
+  assert.equal(h.appendedEntries.at(-1)?.customType, QUESTIONS_ENTRY_TYPE);
+  assert.equal(h.changedEvents.at(-1)?.reason, "queued");
+  assert.equal(h.query()?.pendingCount, 1);
+
+  const bannerCall = h.widgets.filter((w) => w.key === WIDGET_KEY).at(-1);
+  assert.ok(bannerCall?.content, "above-editor banner widget must be set");
+  assert.deepEqual(bannerCall?.options, { placement: "aboveEditor" });
+
+  // Coalesced microtask auto-opens immediately once execute() returns.
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+  assert.equal(h.query()?.asyncOverlayOpen, true);
+  assert.ok(h.customCalls[0].render(80).some((l) => l.includes("Proceed with canary rollout?")));
+
+  // Pick option 1 (direct submit for 1-question single-select).
+  h.customCalls[0].sendKey("1");
+  await flushMicrotasks();
+
+  assert.equal(h.query(), null);
+  assert.equal(h.changedEvents.at(-1)?.reason, "answered");
+  assert.equal(h.sentUserMessages.length, 1);
+  assert.deepEqual(h.sentUserMessages[0].options, { deliverAs: "followUp" });
+  const replyText = String(h.sentUserMessages[0].content);
+  assert.match(replyText, /^<loop_pi_question_reply batch="q-[0-9a-f]{8}">/);
+  assert.ok(replyText.includes('rollout ("Rollout"): Canaries first (Recommended)'));
+  assert.equal(h.ownerInputEvents.length, 1);
+  assert.equal(h.ownerInputEvents[0].batchId, res.details.batchId);
+
+  const clearedWidget = h.widgets.filter((w) => w.key === WIDGET_KEY).at(-1);
+  assert.equal(clearedWidget?.content, undefined);
+});
+
+test("auto-open respects non-empty editor, piPromptActive, tui.hasOverlay, and coalesces double calls", async () => {
+  // 1. Non-empty editor blocks auto-open
+  const h1 = createHarness({ runDir: "/tmp/run-a", editorText: "draft message" });
+  await h1.fire("session_start");
+  await h1.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.equal(h1.customOpenCount, 0);
+
+  // 2. piPromptActive blocks auto-open
+  const h2 = createHarness({ runDir: "/tmp/run-b" });
+  await h2.fire("session_start");
+  await h2.fire("ui_prompt_start");
+  await h2.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.equal(h2.customOpenCount, 0);
+  await h2.fire("ui_prompt_end");
+
+  // 3. tui.hasOverlay blocks auto-open
+  const h3 = createHarness({ runDir: "/tmp/run-c", hasOverlay: true });
+  await h3.fire("session_start");
+  await h3.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.equal(h3.customOpenCount, 0);
+
+  // 4. Two ask_user calls in the same turn coalesce into one auto-open
+  const h4 = createHarness({ runDir: "/tmp/run-d" });
+  await h4.fire("session_start");
+  await h4.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await h4.callAskUser({
+    questions: [{ ...SAMPLE_QUESTION, id: "second", question: "Second question?" }],
+  });
+  await flushMicrotasks();
+  assert.equal(h4.customOpenCount, 1);
+  assert.equal(h4.query()?.batchCount, 2);
+  // Headline stays pinned FIFO to the first batch
+  assert.ok(h4.query()?.headline.includes("Proceed with canary rollout?"));
+});
+
+test("compaction defers reply delivery and owner-input emission until session_compact flush", async () => {
+  const h = createHarness({ runDir: "/tmp/run-compact" });
+  await h.fire("session_start");
+
+  await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  await h.fire("session_before_compact");
+  h.customCalls[0].sendKey("1");
+  await flushMicrotasks();
+
+  // Held in DeliveryQueue during compaction; neither sendUserMessage nor owner-input fired yet.
+  assert.equal(h.sentUserMessages.length, 0);
+  assert.equal(h.ownerInputEvents.length, 0);
+  assert.equal(h.query(), null);
+
+  await h.fire("session_compact");
+  await sleep(25);
+
+  assert.equal(h.sentUserMessages.length, 1);
+  assert.equal(h.ownerInputEvents.length, 1);
+});
+
+test("transient compaction rejection in sendUserMessage re-queues and retries cleanly", async () => {
+  let attempts = 0;
+  const h = createHarness({
+    runDir: "/tmp/run-retry",
+    sendUserMessageImpl: async () => {
+      attempts++;
+      if (attempts === 1) {
+        throw new Error("Cannot submit a prompt while compaction is in progress.");
+      }
+    },
+  });
+  await h.fire("session_start");
+
+  await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  h.customCalls[0].sendKey("1");
+  await sleep(30);
+
+  assert.equal(attempts, 2);
+  assert.equal(h.sentUserMessages.length, 1);
+});
+
+test("async Esc minimises keeping multi-question draft; Ctrl+Q reopens and Other editor handles Esc and submit", async () => {
+  const h = createHarness({ runDir: "/tmp/run-draft" });
+  await h.fire("session_start");
+
+  await h.callAskUser({
+    questions: [
+      { id: "q1", header: "Env", question: "Target env?", options: [{ label: "Staging" }, { label: "Prod" }] },
+      { id: "q2", header: "Note", question: "Any extra note?", options: [{ label: "None" }] },
+    ],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  // Pick Q1 option 2 ("Prod") -> auto-advances to Q2 tab; then Esc minimises without dismissing.
+  h.customCalls[0].sendKey("2");
+  h.customCalls[0].sendKey("\x1b");
+  await flushMicrotasks();
+
+  assert.equal(h.query()?.batchCount, 1, "Esc must minimise, not dismiss");
+  assert.equal(h.sentUserMessages.length, 0);
+  assert.equal(h.sentMessages.length, 0);
+
+  // Reopen via ctrl+q shortcut -> resumes on Q2 tab with Q1 preserved.
+  const shortcut = h.shortcuts.get("ctrl+q");
+  assert.ok(shortcut);
+  const reopenPromise = shortcut.handler(h.ctx);
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 2);
+
+  // Press "2" on Q2 (N+1 = Other) -> opens inline editor; press Esc -> cancels edit without closing overlay.
+  h.customCalls[1].sendKey("2");
+  h.customCalls[1].sendKey("a");
+  h.customCalls[1].sendKey("\x1b");
+  assert.equal(h.customOpenCount, 2);
+  assert.equal(h.query()?.asyncOverlayOpen, true, "Esc inside Other editor must not close overlay");
+
+  // Re-enter Other ("2"), type "Check dashboards", press Enter -> advances to Submit tab; press Enter -> submits!
+  h.customCalls[1].sendKey("2");
+  for (const ch of "Check dashboards") h.customCalls[1].sendKey(ch);
+  h.customCalls[1].sendKey("\r");
+  h.customCalls[1].sendKey("\r");
+  await reopenPromise;
+
+  assert.equal(h.sentUserMessages.length, 1);
+  const text = String(h.sentUserMessages[0].content);
+  assert.ok(text.includes('q1 ("Env"): Prod'));
+  assert.ok(text.includes('q2 ("Note"): [Other] Check dashboards'));
+});
+
+test("overlay x and /q dismiss commands dismiss batches and send loop-questions-dismissed notice", async () => {
+  const h = createHarness({ runDir: "/tmp/run-dismiss" });
+  await h.fire("session_start");
+
+  await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  h.customCalls[0].sendKey("x");
+  await flushMicrotasks();
+
+  assert.equal(h.query(), null);
+  assert.equal(h.changedEvents.at(-1)?.reason, "dismissed");
+  assert.equal(h.sentMessages.length, 1);
+  assert.equal((h.sentMessages[0].message as { customType?: string }).customType, DISMISSED_MESSAGE_TYPE);
+  assert.deepEqual(h.sentMessages[0].options, { triggerTurn: false });
+
+  // Now test /q dismiss and /q dismiss all without auto-open
+  h.setEditorText("typing");
+  await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await h.callAskUser({ questions: [{ ...SAMPLE_QUESTION, id: "q2" }] });
+  await h.callAskUser({ questions: [{ ...SAMPLE_QUESTION, id: "q3" }] });
+  await flushMicrotasks();
+  assert.equal(h.query()?.batchCount, 3);
+
+  const cmd = h.commands.get("q");
+  assert.ok(cmd);
+  await cmd.handler("dismiss", h.ctx);
+  assert.equal(h.query()?.batchCount, 2);
+
+  await cmd.handler("dismiss all", h.ctx);
+  assert.equal(h.query(), null);
+  assert.equal(h.sentMessages.length, 3);
+});
+
+test("sync mode (blocking: true or unset LOOP_PI_RUN_DIR) stays ephemeral, minimises open async overlay, and handles abort/shutdown", async () => {
+  // Without LOOP_PI_RUN_DIR, blocking defaults to true
+  const h = createHarness({ runDir: undefined });
+  await h.fire("session_start");
+
+  const syncPromise = h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+  assert.equal(h.query()?.asyncOverlayOpen, false);
+  assert.ok(h.query()?.headline.includes("Proceed with canary rollout?"));
+  assert.equal(h.changedEvents.at(-1)?.reason, "sync-start");
+  assert.equal(h.appendedEntries.length, 0, "sync question must not persist to loop-questions-state");
+
+  h.customCalls[0].sendKey("2");
+  const result = await syncPromise;
+  assert.equal(result.details.status, "answered");
+  if (result.details.status !== "answered") throw new Error("unreachable");
+  assert.deepEqual(result.details.answers[0].selected, ["Hold"]);
+  assert.equal(h.query(), null);
+  assert.equal(h.changedEvents.at(-1)?.reason, "sync-end");
+
+  // AbortSignal cancels an active sync prompt cleanly
+  const ac = new AbortController();
+  const abortedPromise = h.callAskUser({ questions: [SAMPLE_QUESTION], blocking: true }, ac.signal);
+  await flushMicrotasks();
+  ac.abort();
+  const aborted = await abortedPromise;
+  assert.equal(aborted.details.status, "dismissed");
+  if (aborted.details.status !== "dismissed") throw new Error("unreachable");
+  assert.equal(aborted.details.reason, "aborted");
+  assert.equal(h.query(), null);
+
+  // Sync prompt arriving while an async overlay is open minimises the async overlay first
+  const h2 = createHarness({ runDir: "/tmp/run-mix" });
+  await h2.fire("session_start");
+  await h2.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.equal(h2.query()?.asyncOverlayOpen, true);
+
+  const sync2 = h2.callAskUser({
+    questions: [{ id: "gate", header: "Gate", question: "Approve prod deploy?", options: [{ label: "Yes" }] }],
+    blocking: true,
+  });
+  await flushMicrotasks();
+  assert.equal(h2.customOpenCount, 2);
+  assert.equal(h2.query()?.asyncOverlayOpen, false);
+  assert.ok(h2.query()?.headline.includes("Approve prod deploy?"));
+
+  // session_shutdown tears down the waiting sync call cleanly
+  await h2.fire("session_shutdown");
+  const shutResult = await sync2;
+  assert.equal(shutResult.details.status, "dismissed");
+  if (shutResult.details.status !== "dismissed") throw new Error("unreachable");
+  assert.equal(shutResult.details.reason, "shutdown");
+});
+
+test("session_start and session_tree restore pending batches from getBranch without auto-opening", async () => {
+  const saved: QuestionsState = {
+    v: 1,
+    pending: [
+      {
+        batchId: "q-restored",
+        createdAt: "2026-12-19T10:00:00.000Z",
+        questions: [
+          {
+            id: "r1",
+            header: "Restored",
+            question: "Still needed after reload?",
+            options: [{ label: "Yes" }],
+            multiSelect: false,
+          },
+        ],
+      },
+    ],
+  };
+
+  const h = createHarness({
+    runDir: "/tmp/run-restore",
+    branchEntries: [{ type: "custom", customType: QUESTIONS_ENTRY_TYPE, data: saved }],
+  });
+  await h.fire("session_start");
+  await flushMicrotasks();
+
+  assert.equal(h.query()?.batchCount, 1);
+  assert.equal(h.customOpenCount, 0, "restore must never auto-open overlay");
+
+  // Switching branches via session_tree updates state to the new branch
+  h.setBranchEntries([]);
+  await h.fire("session_tree");
+  await flushMicrotasks();
+  assert.equal(h.query(), null);
+  assert.equal(h.customOpenCount, 0);
+});
+
+test("UNATTENDED refuses prompting, non-TUI returns unavailable, and full queue returns isError rejected", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "loop-q-unattended-"));
+  try {
+    writeFileSync(join(dir, "UNATTENDED"), "");
+    const h = createHarness({ runDir: dir, cwd: dir });
+    await h.fire("session_start");
+
+    const res = await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+    assert.equal(res.details.status, "unattended");
+    assert.equal(res.isError, undefined);
+    assert.equal(h.query(), null);
+    assert.equal(h.customOpenCount, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Non-TUI mode (for example rpc/print)
+  const hRpc = createHarness({ runDir: "/tmp/run-rpc", mode: "rpc", hasUI: true });
+  await hRpc.fire("session_start");
+  const rpcRes = await hRpc.callAskUser({ questions: [SAMPLE_QUESTION] });
+  assert.equal(rpcRes.details.status, "unavailable");
+  assert.equal(hRpc.query(), null);
+
+  // Full queue rejects with isError: true
+  const hFull = createHarness({ runDir: "/tmp/run-full", editorText: "busy" });
+  await hFull.fire("session_start");
+  for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+    const ok = await hFull.callAskUser({ questions: [{ ...SAMPLE_QUESTION, id: `q-${i}` }] });
+    assert.equal(ok.details.status, "queued");
+  }
+  const overflow = await hFull.callAskUser({ questions: [{ ...SAMPLE_QUESTION, id: "overflow" }] });
+  assert.equal(overflow.details.status, "rejected");
+  assert.equal(overflow.isError, true);
+});
+
+test("multi-select overlay toggles options, requires all questions answered on Submit tab, and supports renderCall/renderResult", async () => {
+  const h = createHarness({ runDir: "/tmp/run-multi" });
+  await h.fire("session_start");
+
+  await h.callAskUser({
+    questions: [
+      {
+        id: "targets",
+        header: "Targets",
+        question: "Which environments?",
+        options: [{ label: "Staging" }, { label: "Canary" }, { label: "Prod" }],
+        multiSelect: true,
+      },
+    ],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  // Tab to Submit while unanswered -> Enter shows validation error instead of submitting
+  h.customCalls[0].sendKey("\t");
+  h.customCalls[0].sendKey("\r");
+  assert.ok(h.customCalls[0].render(80).some((l) => l.includes("Answer all questions before submitting")));
+  assert.equal(h.sentUserMessages.length, 0);
+
+  // Switch back, toggle options 1 and 2, tab to Submit, press Enter
+  h.customCalls[0].sendKey("\x1b[Z");
+  h.customCalls[0].sendKey("1");
+  h.customCalls[0].sendKey("2");
+  h.customCalls[0].sendKey("\t");
+  h.customCalls[0].sendKey("\r");
+  await flushMicrotasks();
+
+  assert.equal(h.sentUserMessages.length, 1);
+  assert.ok(String(h.sentUserMessages[0].content).includes('targets ("Targets"): Staging, Canary'));
+});

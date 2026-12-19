@@ -133,6 +133,7 @@ ROOT_EXTENSIONS = (
     "loop-state/index.ts",
     "lane-worktrees/index.ts",
     "loop-status/index.ts",
+    "loop-questions/index.ts",
     "speed/index.ts",
     "call-timing/index.ts",
     "plan-usage/index.ts",

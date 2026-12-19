@@ -213,9 +213,15 @@ export interface SettleInput {
    * Idle-check inputs, supplied only when a digest could have been read. `digest` is null when
    * the binary, the log or the output is unusable; `queryWatchers` returns every active
    * loop-wait watcher, or null when loop-wait did not reply; `liveRuns` counts this process's
-   * async subagent runs not yet complete (absent: none known).
+   * async subagent runs not yet complete (absent: none known); `pendingQuestions` counts open
+   * owner questions from loop-questions (absent: none).
    */
-  closeOut?: { digest: CloseOutDigest | null; queryWatchers: () => unknown[] | null; liveRuns?: number };
+  closeOut?: {
+    digest: CloseOutDigest | null;
+    queryWatchers: () => unknown[] | null;
+    liveRuns?: number;
+    pendingQuestions?: number;
+  };
 }
 
 /** True when the digest shows no live lane and no time-gated park; unknown (null) is never drained. */
@@ -265,9 +271,15 @@ export function evaluateSettle(input: SettleInput): SettleDecision {
         return { action: "release", newState: released(state) };
       }
     } else {
-      const { digest, liveRuns, queryWatchers } = input.closeOut ?? {};
+      const { digest, liveRuns, pendingQuestions, queryWatchers } = input.closeOut ?? {};
       const watchers = queryWatchers?.();
-      if (timers?.length || watchers?.length || (liveRuns ?? 0) > 0 || (digest?.live_lanes ?? 0) > 0) {
+      if (
+        timers?.length ||
+        watchers?.length ||
+        (liveRuns ?? 0) > 0 ||
+        (digest?.live_lanes ?? 0) > 0 ||
+        (pendingQuestions ?? 0) > 0
+      ) {
         return { action: "release", newState: released(state) };
       }
       if (timers?.length === 0 && watchers?.length === 0 && digestIsDrained(digest ?? null)) reason = "idle";

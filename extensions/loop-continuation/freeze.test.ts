@@ -348,3 +348,25 @@ test("a run-folder watcher wakes a silent root once after it settles", { timeout
     await rpc.close();
   }
 });
+
+test("loop-continuation queries loop-questions:query on settle and releases a drained folder turn while questions are open", async () => {
+  const f = loopFixture();
+  const pi = await fakePi({ agentDir: f.agentDir, cwd: f.repo, runDir: f.runDir });
+  try {
+    pi.bus.set("loop-wait:query-timers", [(d: any) => d.reply([])]);
+    pi.bus.set("loop-wait:query-watchers", [(d: any) => d.reply([])]);
+    let pendingCount = 1;
+    pi.bus.set("loop-questions:query", [(d: any) => d.reply({ pendingCount, batchCount: 1, headline: "Q?", asyncOverlayOpen: false })]);
+    await pi.input("Run protocol v5: use codex/run-20261219-1/ for this run.");
+    const settleEvent = { outcome: "completed", entries: [], context: { contextMessages: [{ role: "assistant", content: "" }] } };
+
+    const withQuestion = await pi.handlers.get("agent_before_settle")!(settleEvent, pi.ctx());
+    assert.deepEqual(withQuestion, {}, "pending owner question releases drained turn without idle nudge");
+
+    pendingCount = 0;
+    const drained = await pi.handlers.get("agent_before_settle")!(settleEvent, pi.ctx());
+    assert.equal(drained.entries[0].details.reason, "idle", "once cleared, drained turn gets the idle nudge");
+  } finally {
+    pi.restore();
+  }
+});
