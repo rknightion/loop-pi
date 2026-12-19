@@ -712,3 +712,27 @@ test("root.ts: a wake held after Esc survives a session restart and is delivered
     await third.lifecycle.get("session_shutdown")!(undefined, ctx3);
   });
 });
+
+test("root.ts: loop-pi:owner-input lifts a post-abort wake hold at the next settle like typed owner input", async () => {
+  await withFakeAgentDir(async (agentDir) => {
+    const h = await loadRootWithFakePi();
+    const idleBox = { idle: false };
+    const ctx = fakeCtx(agentDir, idleBox);
+    h.lifecycle.get("session_start")!(undefined, ctx);
+    await h.tools.get("wake_at")!.execute("t1", { at: new Date(Date.now() + 30).toISOString(), reason: "held-until-answer" }, undefined, undefined, ctx);
+    await delay(150);
+    idleBox.idle = true;
+    h.lifecycle.get("agent_settled")!({ type: "agent_settled", aborted: true }, ctx);
+    await delay(200);
+    assert.equal(h.sent.length, 0, "wake stays held after operator abort");
+
+    const ownerInput = h.busHandlers.get("loop-pi:owner-input");
+    assert.ok(ownerInput, "loop-wait/root.ts must listen on loop-pi:owner-input");
+    ownerInput({ source: "loop-questions", batchId: "q-12345678" });
+    h.lifecycle.get("agent_settled")!({ type: "agent_settled", aborted: false }, ctx);
+    await delay(400);
+    assert.equal(h.sent.length, 1, "held wake delivers once the reply turn settles");
+    assert.equal((h.sent[0].message.details as { reason: string }).reason, "held-until-answer");
+    await h.lifecycle.get("session_shutdown")!(undefined, ctx);
+  });
+});

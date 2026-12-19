@@ -746,14 +746,27 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       const lastText = reportCounted ? null : lastAssistantText(event.context.contextMessages as never[]);
       const marker = reportCounted ? null : finalMarker(lastText);
 
+      const queryPendingQuestions = (): number => {
+        let count = 0;
+        pi.events.emit("loop-questions:query", {
+          reply: (r: { pendingCount?: unknown } | null | undefined) => {
+            count = typeof r?.pendingCount === "number" && r.pendingCount > 0 ? r.pendingCount : 0;
+          },
+        });
+        return count;
+      };
+
       // A completed turn outside a pause or closeout needs a wake source.
-      let closeOut: { digest: CloseOutDigest | null; queryWatchers: () => unknown[] | null; liveRuns: number } | undefined;
+      let closeOut:
+        | { digest: CloseOutDigest | null; queryWatchers: () => unknown[] | null; liveRuns: number; pendingQuestions: number }
+        | undefined;
       if (event.outcome === "completed" && state.armed && state.launch && !reportCounted && marker !== "paused") {
+        const pendingQuestions = queryPendingQuestions();
         if (state.launch.mode === "folder") {
           // A resumed session can have running lanes whose start event predates this process.
           const runs = asyncRunsDir();
           const active = runs ? activeOwnRunRecords(runs, [sessionId, sessionKey]).length : 0;
-          closeOut = { digest: { live_lanes: active }, queryWatchers, liveRuns: liveRuns.size };
+          closeOut = { digest: { live_lanes: active }, queryWatchers, liveRuns: liveRuns.size, pendingQuestions };
         } else {
           // Read after dispatches and returns already observed by loop-state have been recorded.
           const pending: Promise<unknown>[] = [];
@@ -763,7 +776,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
             agentDir: getAgentDir(),
             reportPath: resolveReportPath(state.launch.report, cwd),
           });
-          closeOut = { digest, queryWatchers, liveRuns: liveRuns.size };
+          closeOut = { digest, queryWatchers, liveRuns: liveRuns.size, pendingQuestions };
         }
       }
 
@@ -810,6 +823,10 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       }
     },
   );
+
+  pi.events.on("loop-pi:owner-input", () => {
+    dispatchRecovery(null, { type: "owner-input" });
+  });
 
   // Arming happens here, not in before_agent_start: only `input` can stop the model turn (S3).
   pi.on("input", async (event, ctx) => {

@@ -4,9 +4,11 @@
 // a run, `blocked` while a dialog waits, and `done`, `error` or `idle` once the run settles. A loop
 // root settles on every wake cycle, and terminals such as Orca raise desktop or mobile notifications
 // on `done`, `error` and `blocked`. This module wraps that one method on pi's terminal so a loop-pi
-// root emits only `working`, `idle` and `clear` (never `done`, `error` or `blocked`), while keeping
-// each live lane reported as a child record (`working` while running, `clear` when ended) so the
-// terminal sidebar still shows active work and lane count without raising notifications.
+// root emits `working`, `idle`, `clear`, and `blocked` (kind `question`) ONLY while `loop-questions`
+// has an open question for the owner (and the loop is not closed). Routine `done`, `error` and other
+// dialogs (such as the startup `speed` selector) never emit `blocked`. Each live lane is reported as
+// a child record (`working` while running, `clear` when ended) so the terminal sidebar still shows
+// active work and lane count without raising notifications.
 //
 // A rebuild between pi's reports sends a `working` decision (a new note) at once, but one that
 // leaves `working` only after REBUILD_HOLD_MS with no report from pi: when the last lane finishes,
@@ -29,14 +31,25 @@ function liveResume(facts: LoopFacts): number | null {
 /**
  * The report a loop-pi root sends in place of pi's own.
  *
- * `working` and `clear` pass through. Any resting or dialog report (`done`, `error`, `blocked`,
- * `idle`) becomes `working` while the loop has live work (lanes, nested runs, timers, watchers or a
- * due automatic resume, unless closed) - regardless of protocol version (v3 charter or v5 run
- * folder) - and `idle` otherwise. `done`, `error` and `blocked` are never emitted.
+ * `clear` passes through. While `loop-questions` holds an open owner question (and the loop is not
+ * closed), every non-clear root state is pinned to `blocked` (`kind: "question"`) with the FIFO
+ * oldest headline so wake cycles do not flicker. Otherwise `working` passes through, and resting or
+ * dialog reports (`done`, `error`, `blocked`, `idle`) become `working` while the loop has live work
+ * (lanes, nested runs, timers, watchers or a due automatic resume, unless closed) and `idle`
+ * otherwise. `done`, `error` and non-question `blocked` are never emitted.
  */
 export function loopProgramStatus(raw: ProgramStatus, facts: LoopFacts): ProgramStatus {
-  if (raw.state === "clear" || raw.state === "working") return raw;
+  if (raw.state === "clear") return raw;
   const app = raw.app === undefined ? {} : { app: raw.app };
+  if (!facts.closed && facts.pendingQuestion && facts.pendingQuestion.count > 0) {
+    return {
+      state: "blocked",
+      kind: "question",
+      ...app,
+      message: facts.pendingQuestion.headline,
+    };
+  }
+  if (raw.state === "working") return raw;
   if (!facts.closed) {
     const due = liveResume(facts);
     if (due !== null) return { state: "working", ...app, message: `Loop retrying at ${clock(due)}` };
@@ -134,15 +147,15 @@ export class ProgramStatusWrapper {
   }
 
   /**
-   * Re-decide pi's last report after a status-line rebuild. A `working` decision is sent at once
-   * (arming the due-resume recheck when applicable); one that leaves `working` is sent after
-   * REBUILD_HOLD_MS unless pi reports first.
+   * Re-decide pi's last report after a status-line rebuild. `working` and `blocked` decisions (or
+   * any call with `immediate: true`, such as question dismissal/sync-end) are sent at once; other
+   * transitions leaving `working` wait REBUILD_HOLD_MS unless pi reports first.
    */
-  refresh(): void {
+  refresh(options?: { immediate?: boolean }): void {
     const raw = this.raw;
     if (!raw) return;
     const { status, due } = this.evaluate(raw);
-    if (status.state === "working") {
+    if (status.state === "working" || status.state === "blocked" || options?.immediate === true) {
       this.clearRecheck();
       this.send(status);
       if (due !== null) this.armRecheck(due);
@@ -220,13 +233,17 @@ export class ProgramStatusWrapper {
   }
 
   private evaluate(status: ProgramStatus): { status: ProgramStatus; due: number | null } {
-    if (status.state === "clear" || status.state === "working") return { status, due: null };
+    if (status.state === "clear") return { status, due: null };
     const facts = this.readFacts();
-    if (!facts) return { status: idleFallback(status), due: null };
-    return {
-      status: loopProgramStatus(status, facts),
-      due: facts.closed ? null : liveResume(facts),
-    };
+    if (!facts) {
+      return {
+        status: status.state === "working" ? status : idleFallback(status),
+        due: null,
+      };
+    }
+    const decided = loopProgramStatus(status, facts);
+    const due = status.state === "working" || decided.state === "blocked" || facts.closed ? null : liveResume(facts);
+    return { status: decided, due };
   }
 
   private decide(status: ProgramStatus): ProgramStatus {

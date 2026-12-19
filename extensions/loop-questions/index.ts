@@ -1,0 +1,794 @@
+// loop-questions (root only): structured async and sync user questions via ask_user
+// (SEAMS.md "Loop questions"). Async mode (default when LOOP_PI_RUN_DIR is set) returns immediately
+// so background lanes, refills and unblocked root turns continue while a compact above-editor
+// banner and OSC 7501 blocked:question status wait for the owner. Sync mode (blocking: true or
+// default without LOOP_PI_RUN_DIR) awaits the overlay in-place without entering the async queue.
+import type {
+  AgentToolResult,
+  ExtensionAPI,
+  ExtensionContext,
+  Theme,
+  ToolRenderResultOptions,
+} from "@earendil-works/pi-coding-agent";
+import { Text, type TUI } from "@earendil-works/pi-tui";
+import { type Static, Type } from "typebox";
+import { captureTui } from "../loop-status/program-status.ts";
+import { DeliveryQueue } from "../loop-wait/core.ts";
+import {
+  batchHeadline,
+  CHANGED_CHANNEL,
+  checkUnattendedRun,
+  DISMISSED_MESSAGE_TYPE,
+  dismissAllBatches,
+  dismissOldestBatch,
+  EMPTY_QUESTIONS_STATE,
+  enqueueBatch,
+  formatDismissedNote,
+  formatReplyEnvelope,
+  formatSyncAnswerText,
+  generateBatchId,
+  MAX_OPTIONS_PER_QUESTION,
+  MAX_QUESTIONS_PER_BATCH,
+  normalizeQuestions,
+  OWNER_INPUT_CHANNEL,
+  type PendingQuestionsSummary,
+  pendingSummary,
+  QUERY_CHANNEL,
+  QUESTIONS_ENTRY_TYPE,
+  type QuestionAnswer,
+  type QuestionBatch,
+  type QuestionDraft,
+  type QuestionsState,
+  removeBatch,
+  restoreQuestionsState,
+  singleLine,
+  WIDGET_KEY,
+} from "./core.ts";
+import { createBannerComponent, createQuestionOverlay, type OverlayOutcome } from "./ui.ts";
+
+const AskUserOptionSchema = Type.Object({
+  label: Type.String({ description: "Short choice label (<= 80 chars)." }),
+  description: Type.Optional(Type.String({ description: "Brief trade-off or detail (<= 200 chars)." })),
+  recommended: Type.Optional(Type.Boolean({ description: "Mark true on the recommended choice." })),
+});
+
+const AskUserQuestionSchema = Type.Object({
+  id: Type.String({ description: "Unique question id within this batch (<= 64 chars)." }),
+  header: Type.Optional(Type.String({ description: "Short tab label (<= 24 chars, defaults to Q1..Q6)." })),
+  question: Type.String({ description: "Clear question text (<= 500 chars)." }),
+  options: Type.Array(AskUserOptionSchema, {
+    minItems: 1,
+    maxItems: MAX_OPTIONS_PER_QUESTION,
+    description: "1 to 6 choices (an Other free-text option is always added).",
+  }),
+  multiSelect: Type.Optional(Type.Boolean({ description: "Allow selecting multiple options (default false)." })),
+});
+
+const AskUserParams = Type.Object({
+  questions: Type.Array(AskUserQuestionSchema, {
+    minItems: 1,
+    maxItems: MAX_QUESTIONS_PER_BATCH,
+    description: "1 to 6 structured questions for the owner.",
+  }),
+  blocking: Type.Optional(
+    Type.Boolean({
+      description: "Wait for the answer before returning. Default false in loops (LOOP_PI_RUN_DIR set), true otherwise.",
+    }),
+  ),
+});
+
+type AskUserInput = Static<typeof AskUserParams>;
+
+export type AskUserDetails =
+  | { status: "queued"; batchId: string; questionIds: string[]; pendingCount: number }
+  | { status: "answered"; batchId: string; answers: QuestionAnswer[] }
+  | { status: "dismissed"; batchId: string; reason: "dismissed" | "aborted" | "shutdown" }
+  | { status: "unattended"; path?: string }
+  | { status: "unavailable"; mode: string }
+  | { status: "rejected"; reason: string };
+
+type ChangedReason = "queued" | "answered" | "dismissed" | "restored" | "sync-start" | "sync-end";
+
+interface QueuedReply {
+  batchId: string;
+  text: string;
+  retries: number;
+}
+
+export interface LoopQuestionsDeps {
+  runDir?: () => string | undefined;
+  flushRetryDelaysMs?: readonly number[];
+}
+
+const DEFAULT_FLUSH_RETRY_DELAYS_MS = [0, 20, 50, 100, 250];
+const MAX_DELIVERY_RETRIES = 5;
+const OVERLAY_OPTIONS = {
+  width: "85%" as const,
+  maxHeight: "80%" as const,
+  anchor: "center" as const,
+  margin: 1,
+};
+
+function isTuiContext(ctx: ExtensionContext | null | undefined): boolean {
+  return Boolean(ctx && ctx.hasUI && ctx.mode === "tui");
+}
+
+export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
+  if (process.env.PI_SUBAGENT_CHILD === "1") return;
+
+  const runDir = deps.runDir ?? (() => process.env.LOOP_PI_RUN_DIR || undefined);
+  const flushDelays = deps.flushRetryDelaysMs ?? DEFAULT_FLUSH_RETRY_DELAYS_MS;
+
+  let state: QuestionsState = EMPTY_QUESTIONS_STATE;
+  let liveCtx: ExtensionContext | null = null;
+  let cachedTui: TUI | null = null;
+  let piPromptActive = false;
+  let compacting = false;
+  let treeBusy = false;
+  let overlayOpen = false;
+  let overlayScheduled = false;
+  let closeAsyncOverlay: (() => void) | null = null;
+  let activeSyncQuestion: { headline: string; cancel: () => void } | null = null;
+  const drafts = new Map<string, QuestionDraft>();
+  const flushTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const ensureTui = (ctx: ExtensionContext | null): TUI | null => {
+    if (cachedTui) return cachedTui;
+    if (!ctx || !isTuiContext(ctx)) return null;
+    cachedTui = captureTui(ctx.ui as never);
+    return cachedTui;
+  };
+
+  const currentSummary = (): PendingQuestionsSummary | null =>
+    pendingSummary(state, {
+      activeSyncHeadline: activeSyncQuestion?.headline ?? null,
+      asyncOverlayOpen: overlayOpen,
+    });
+
+  const bannerSummary = (): PendingQuestionsSummary | null =>
+    pendingSummary(state, { asyncOverlayOpen: overlayOpen });
+
+  const emitChanged = (reason: ChangedReason): void => {
+    const summary = currentSummary();
+    try {
+      pi.events.emit(CHANGED_CHANNEL, {
+        pendingCount: summary?.pendingCount ?? 0,
+        reason,
+      });
+    } catch {
+      // A listener error must never trap the question lifecycle.
+    }
+  };
+
+  const persist = (): void => {
+    try {
+      pi.appendEntry(QUESTIONS_ENTRY_TYPE, state);
+    } catch {
+      // Persistence before a session opens is best-effort.
+    }
+  };
+
+  const syncBanner = (ctx: ExtensionContext | null): void => {
+    if (!ctx || !isTuiContext(ctx)) return;
+    try {
+      if (state.pending.length === 0) {
+        ctx.ui.setWidget(WIDGET_KEY, undefined);
+      } else {
+        ctx.ui.setWidget(
+          WIDGET_KEY,
+          (tui, theme) => {
+            cachedTui = tui;
+            return createBannerComponent(theme, () => bannerSummary());
+          },
+          { placement: "aboveEditor" },
+        );
+      }
+    } catch {
+      // Widget errors must never trap the session.
+    }
+  };
+
+  const sendDismissedNotice = (removed: readonly QuestionBatch[]): void => {
+    if (removed.length === 0) return;
+    try {
+      pi.sendMessage(
+        {
+          customType: DISMISSED_MESSAGE_TYPE,
+          content: formatDismissedNote(removed),
+          display: true,
+          details: { batchIds: removed.map((b) => b.batchId) },
+        },
+        { triggerTurn: false },
+      );
+    } catch {
+      // Ignore if session cannot accept notices (for example during shutdown).
+    }
+  };
+
+  const clearFlushTimers = (): void => {
+    for (const timer of flushTimers) clearTimeout(timer);
+    flushTimers.clear();
+  };
+
+  const canDeliver = (): boolean => {
+    if (compacting) return false;
+    if (treeBusy) {
+      // A cancelled session_before_tree clears Pi's branch-summary guard without firing session_tree.
+      if (liveCtx?.isIdle() === true) treeBusy = false;
+      else return false;
+    }
+    return true;
+  };
+
+  const scheduleFlush = (): void => {
+    for (const delayMs of flushDelays) {
+      const timer = setTimeout(() => {
+        flushTimers.delete(timer);
+        deliveryQueue.flush();
+      }, delayMs);
+      timer.unref?.();
+      flushTimers.add(timer);
+    }
+  };
+
+  const deliveryQueue = new DeliveryQueue<QueuedReply>({
+    isIdle: canDeliver,
+    deliver: (item) => {
+      let emittedOwnerInput = false;
+      const emitOwnerInput = () => {
+        if (emittedOwnerInput) return;
+        emittedOwnerInput = true;
+        try {
+          pi.events.emit(OWNER_INPUT_CHANNEL, { source: "loop-questions", batchId: item.batchId });
+        } catch {
+          // A listener error must never block reply delivery.
+        }
+      };
+      const requeueIfTransient = (error: unknown): void => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (item.retries < MAX_DELIVERY_RETRIES && /compaction|branch/i.test(message)) {
+          deliveryQueue.restore([{ ...item, retries: item.retries + 1 }]);
+          scheduleFlush();
+        }
+      };
+      try {
+        const pending = pi.sendUserMessage(item.text, { deliverAs: "followUp" });
+        emitOwnerInput();
+        void Promise.resolve(pending).catch(requeueIfTransient);
+      } catch (error) {
+        requeueIfTransient(error);
+      }
+    },
+  });
+
+  const queryLaunchReportPath = (cwd: string): string | null => {
+    let reportPath: string | null = null;
+    try {
+      pi.events.emit("loop-continuation:query-launch", {
+        cwd,
+        reply: (r: { reportPath?: string | null } | null | undefined) => {
+          reportPath = typeof r?.reportPath === "string" ? r.reportPath : null;
+        },
+      });
+    } catch {
+      // Missing or throwing launch provider falls back to LOOP_PI_RUN_DIR check only.
+    }
+    return reportPath;
+  };
+
+  const openAsyncOverlay = async (ctx: ExtensionContext, opts: { auto: boolean }): Promise<void> => {
+    if (!isTuiContext(ctx)) {
+      if (!opts.auto && ctx.hasUI) ctx.ui.notify("Interactive terminal UI is unavailable.", "warning");
+      return;
+    }
+    if (state.pending.length === 0) {
+      if (!opts.auto) ctx.ui.notify("No pending questions.", "info");
+      return;
+    }
+    if (overlayOpen || activeSyncQuestion) return;
+
+    if (opts.auto) {
+      if (piPromptActive) return;
+      const tui = ensureTui(ctx);
+      if (tui?.hasOverlay?.()) return;
+      const editorText = typeof ctx.ui.getEditorText === "function" ? ctx.ui.getEditorText() : "";
+      if (editorText.trim() !== "") return;
+    }
+
+    while (state.pending.length > 0 && !activeSyncQuestion && liveCtx) {
+      const batch = state.pending[0];
+      const batchCount = state.pending.length;
+      overlayOpen = true;
+      let outcome: OverlayOutcome;
+      try {
+        outcome = await ctx.ui.custom<OverlayOutcome>(
+          (tui, theme, _kb, done) => {
+            cachedTui = tui;
+            const component = createQuestionOverlay(
+              batch,
+              {
+                mode: "async",
+                batchIndex: 0,
+                batchCount,
+                initialDraft: drafts.get(batch.batchId),
+              },
+              tui,
+              theme,
+              done,
+            );
+            closeAsyncOverlay = () => {
+              done({ action: "minimise", draft: component.getDraft() });
+            };
+            return component;
+          },
+          { overlay: true, overlayOptions: OVERLAY_OPTIONS },
+        );
+      } catch {
+        overlayOpen = false;
+        closeAsyncOverlay = null;
+        syncBanner(liveCtx ?? ctx);
+        return;
+      }
+      overlayOpen = false;
+      closeAsyncOverlay = null;
+      if (!liveCtx) return;
+
+      if (outcome.action === "minimise") {
+        if (state.pending.some((b) => b.batchId === batch.batchId)) {
+          drafts.set(batch.batchId, outcome.draft);
+        }
+        syncBanner(liveCtx ?? ctx);
+        return;
+      }
+
+      if (outcome.action === "dismiss") {
+        const { state: next, removed } = removeBatch(state, batch.batchId);
+        state = next;
+        drafts.delete(batch.batchId);
+        if (removed) {
+          persist();
+          syncBanner(liveCtx ?? ctx);
+          sendDismissedNotice([removed]);
+          emitChanged("dismissed");
+        }
+        continue;
+      }
+
+      // Submitted
+      const { state: next, removed } = removeBatch(state, batch.batchId);
+      state = next;
+      drafts.delete(batch.batchId);
+      if (removed) {
+        persist();
+        syncBanner(liveCtx ?? ctx);
+        emitChanged("answered");
+        deliveryQueue.send({
+          batchId: removed.batchId,
+          text: formatReplyEnvelope(removed, outcome.answers),
+          retries: 0,
+        });
+      }
+    }
+  };
+
+  const scheduleAutoOpen = (ctx: ExtensionContext): void => {
+    if (overlayScheduled || overlayOpen || activeSyncQuestion) return;
+    if (!isTuiContext(ctx)) return;
+    overlayScheduled = true;
+    queueMicrotask(() => {
+      overlayScheduled = false;
+      const target = liveCtx ?? ctx;
+      void openAsyncOverlay(target, { auto: true });
+    });
+  };
+
+  const restoreFromBranch = (ctx: ExtensionContext): void => {
+    liveCtx = ctx;
+    if (closeAsyncOverlay) closeAsyncOverlay();
+    drafts.clear();
+    const entries = ctx.sessionManager?.getBranch?.() ?? [];
+    state = restoreQuestionsState(entries);
+    syncBanner(ctx);
+    emitChanged("restored");
+  };
+
+  // --- Cross-extension contract ---
+
+  pi.events.on(QUERY_CHANNEL, (data) => {
+    try {
+      (data as { reply?: (r: PendingQuestionsSummary | null) => void } | null)?.reply?.(currentSummary());
+    } catch {
+      // Ignore malformed query callers.
+    }
+  });
+
+  // --- Lifecycle hooks ---
+
+  pi.on("session_start", (_event, ctx) => {
+    piPromptActive = false;
+    compacting = false;
+    treeBusy = false;
+    cachedTui = null;
+    ensureTui(ctx);
+    restoreFromBranch(ctx);
+  });
+
+  pi.on("session_before_tree", (event, ctx) => {
+    liveCtx = ctx;
+    treeBusy = true;
+    const signal = (event as { signal?: AbortSignal } | undefined)?.signal;
+    signal?.addEventListener(
+      "abort",
+      () => {
+        treeBusy = false;
+        scheduleFlush();
+      },
+      { once: true },
+    );
+  });
+
+  pi.on("session_tree", (_event, ctx) => {
+    treeBusy = false;
+    restoreFromBranch(ctx);
+    scheduleFlush();
+  });
+
+  pi.on("session_before_compact", (event, ctx) => {
+    liveCtx = ctx;
+    compacting = true;
+    const signal = (event as { signal?: AbortSignal } | undefined)?.signal;
+    signal?.addEventListener(
+      "abort",
+      () => {
+        compacting = false;
+        scheduleFlush();
+      },
+      { once: true },
+    );
+  });
+
+  pi.on("session_compact", (_event, ctx) => {
+    liveCtx = ctx;
+    compacting = false;
+    scheduleFlush();
+  });
+
+  pi.on("session_compact_failed", (_event, ctx) => {
+    liveCtx = ctx;
+    compacting = false;
+    scheduleFlush();
+  });
+
+  pi.on("ui_prompt_start", () => {
+    piPromptActive = true;
+  });
+
+  pi.on("ui_prompt_end", () => {
+    piPromptActive = false;
+  });
+
+  pi.on("session_shutdown", () => {
+    clearFlushTimers();
+    deliveryQueue.removePending(() => true);
+    activeSyncQuestion?.cancel();
+    activeSyncQuestion = null;
+    if (closeAsyncOverlay) closeAsyncOverlay();
+    closeAsyncOverlay = null;
+    overlayOpen = false;
+    overlayScheduled = false;
+    state = EMPTY_QUESTIONS_STATE;
+    drafts.clear();
+    piPromptActive = false;
+    compacting = false;
+    treeBusy = false;
+    if (liveCtx && isTuiContext(liveCtx)) {
+      try {
+        liveCtx.ui.setWidget(WIDGET_KEY, undefined);
+      } catch {
+        // Ignore teardown UI errors.
+      }
+    }
+    liveCtx = null;
+    cachedTui = null;
+    emitChanged("restored");
+  });
+
+  // --- Tool registration ---
+
+  pi.registerTool({
+    name: "ask_user",
+    label: "Ask user",
+    exposure: "model-only",
+    description:
+      "Ask the owner 1 to 6 structured questions (single-select or multi-select; an Other free-text choice is always added). " +
+      "Non-blocking by default in loop runs (queues the prompt and returns immediately so lanes and independent work continue; " +
+      "answers arrive later in a <loop_pi_question_reply> follow-up message). Pass blocking: true only when no independent work " +
+      "can proceed until answered. Refuses prompting and directs to PARKED.md when an UNATTENDED file is present.",
+    promptSnippet:
+      "ask_user(questions, blocking?) - ask the owner structured questions (non-blocking by default in loops; blocking: true only for hard gates)",
+    parameters: AskUserParams,
+
+    async execute(_toolCallId, params: AskUserInput, signal, _onUpdate, ctx): Promise<AgentToolResult<AskUserDetails>> {
+      liveCtx = ctx;
+      const norm = normalizeQuestions(params.questions);
+      if (!norm.ok) {
+        return {
+          content: [{ type: "text", text: `Invalid ask_user arguments: ${norm.error}` }],
+          details: { status: "rejected", reason: norm.error },
+          isError: true,
+        };
+      }
+
+      const activeRunDir = runDir();
+      const reportPath = queryLaunchReportPath(ctx.cwd);
+      const unattended = checkUnattendedRun({ reportPath, runDir: activeRunDir, cwd: ctx.cwd });
+      if (unattended.unattended) {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                "This run is marked UNATTENDED — interactive prompting is disabled. " +
+                "Record the decision with your recommendation in PARKED.md and continue independent work.",
+            },
+          ],
+          details: { status: "unattended", ...(unattended.path ? { path: unattended.path } : {}) },
+        };
+      }
+
+      if (!isTuiContext(ctx)) {
+        const mode = typeof ctx.mode === "string" ? ctx.mode : "headless";
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Interactive terminal UI is unavailable (mode: ${mode}). ` +
+                "Record the decision with your recommendation in PARKED.md or ask in plain text when appropriate.",
+            },
+          ],
+          details: { status: "unavailable", mode },
+        };
+      }
+
+      const blocking = params.blocking ?? !activeRunDir;
+
+      if (!blocking) {
+        const enqueued = enqueueBatch(state, norm.questions);
+        if (!enqueued.ok) {
+          return {
+            content: [{ type: "text", text: enqueued.error }],
+            details: { status: "rejected", reason: enqueued.error },
+            isError: true,
+          };
+        }
+        state = enqueued.state;
+        const { batch } = enqueued;
+        const totalPending = state.pending.reduce((sum, b) => sum + b.questions.length, 0);
+        persist();
+        syncBanner(ctx);
+        emitChanged("queued");
+        scheduleAutoOpen(ctx);
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Queued question batch ${batch.batchId} (${batch.questions.length} question(s); ${totalPending} total pending). ` +
+                "Continue unblocked work; answers will arrive in a <loop_pi_question_reply> follow-up message.",
+            },
+          ],
+          details: {
+            status: "queued",
+            batchId: batch.batchId,
+            questionIds: batch.questions.map((q) => q.id),
+            pendingCount: totalPending,
+          },
+        };
+      }
+
+      // Synchronous (blocking) mode: ephemeral in-memory slot, never persisted to QUESTIONS_ENTRY_TYPE.
+      if (activeSyncQuestion) {
+        const reason = "Another blocking ask_user call is already waiting for the owner.";
+        return {
+          content: [{ type: "text", text: reason }],
+          details: { status: "rejected", reason },
+          isError: true,
+        };
+      }
+
+      const syncBatch: QuestionBatch = {
+        batchId: generateBatchId(),
+        createdAt: new Date().toISOString(),
+        questions: norm.questions,
+      };
+
+      if (signal?.aborted) {
+        return {
+          content: [{ type: "text", text: "Question cancelled before prompting." }],
+          details: { status: "dismissed", batchId: syncBatch.batchId, reason: "aborted" },
+        };
+      }
+
+      // If an async overlay is currently open, minimise it (preserving its draft) before opening the sync modal.
+      if (closeAsyncOverlay) {
+        closeAsyncOverlay();
+        await Promise.resolve();
+      }
+
+      let finishSync: ((outcome: OverlayOutcome) => void) | null = null;
+      let cancelReason: "aborted" | "shutdown" | null = null;
+
+      const onAbort = () => {
+        cancelReason = "aborted";
+        finishSync?.({ action: "dismiss" });
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      activeSyncQuestion = {
+        headline: batchHeadline(syncBatch),
+        cancel: () => {
+          cancelReason ??= "shutdown";
+          finishSync?.({ action: "dismiss" });
+        },
+      };
+      emitChanged("sync-start");
+
+      try {
+        const outcome = await ctx.ui.custom<OverlayOutcome>(
+          (tui, theme, _kb, done) => {
+            cachedTui = tui;
+            finishSync = done;
+            const component = createQuestionOverlay(
+              syncBatch,
+              { mode: "sync", batchIndex: 0, batchCount: 1 },
+              tui,
+              theme,
+              done,
+            );
+            if (cancelReason !== null) {
+              done({ action: "dismiss" });
+            }
+            return component;
+          },
+          { overlay: true, overlayOptions: OVERLAY_OPTIONS },
+        );
+
+        if (outcome.action === "submit") {
+          return {
+            content: [{ type: "text", text: formatSyncAnswerText(syncBatch, outcome.answers) }],
+            details: { status: "answered", batchId: syncBatch.batchId, answers: outcome.answers },
+          };
+        }
+        const reason = cancelReason ?? "dismissed";
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                reason === "dismissed"
+                  ? "Owner dismissed the question without answering."
+                  : `Question cancelled (${reason}).`,
+            },
+          ],
+          details: { status: "dismissed", batchId: syncBatch.batchId, reason },
+        };
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+        finishSync = null;
+        activeSyncQuestion = null;
+        emitChanged("sync-end");
+      }
+    },
+
+    renderCall(args: AskUserInput, theme: Theme) {
+      const count = Array.isArray(args.questions) ? args.questions.length : 0;
+      const first = Array.isArray(args.questions) && args.questions[0]?.question
+        ? ` — ${singleLine(args.questions[0].question, 70)}`
+        : "";
+      const modeTag = args.blocking === true ? ", blocking" : "";
+      const text =
+        `${theme.fg("toolTitle", theme.bold("ask_user"))} ` +
+        `${theme.fg("muted", `(${count} question${count === 1 ? "" : "s"}${modeTag})`)}${theme.fg("dim", first)}`;
+      return new Text(text, 0, 0);
+    },
+
+    renderResult(result: AgentToolResult<AskUserDetails>, _options: ToolRenderResultOptions, theme: Theme) {
+      const details = result.details;
+      if (!details) {
+        const firstText = result.content[0]?.type === "text" ? result.content[0].text : "";
+        return new Text(theme.fg("muted", singleLine(firstText, 120)), 0, 0);
+      }
+      switch (details.status) {
+        case "queued":
+          return new Text(
+            `${theme.fg("warning", "? Queued")} ${theme.fg("muted", `${details.batchId} (${details.questionIds.length} question${details.questionIds.length === 1 ? "" : "s"}, ${details.pendingCount} pending)`)}`,
+            0,
+            0,
+          );
+        case "answered": {
+          const summary = details.answers
+            .map((a) => {
+              const vals = [...a.selected, ...(a.otherText ? [`[Other] ${singleLine(a.otherText, 40)}`] : [])];
+              return `${a.header}: ${vals.join(", ") || "(none)"}`;
+            })
+            .join("; ");
+          return new Text(`${theme.fg("success", "✓ Answered")} ${theme.fg("text", singleLine(summary, 110))}`, 0, 0);
+        }
+        case "dismissed":
+          return new Text(theme.fg("muted", `× Dismissed (${details.reason})`), 0, 0);
+        case "unattended":
+          return new Text(theme.fg("muted", "⊘ Unattended run — park in PARKED.md"), 0, 0);
+        case "unavailable":
+          return new Text(theme.fg("muted", `⊘ Interactive TUI unavailable (${details.mode})`), 0, 0);
+        case "rejected":
+          return new Text(`${theme.fg("error", "✗ Rejected")} ${theme.fg("muted", singleLine(details.reason, 100))}`, 0, 0);
+      }
+    },
+  });
+
+  // --- Shortcut and slash command ---
+
+  pi.registerShortcut("ctrl+q", {
+    description: "Answer pending questions",
+    handler: async (ctx) => {
+      liveCtx = ctx;
+      await openAsyncOverlay(ctx, { auto: false });
+    },
+  });
+
+  pi.registerCommand("q", {
+    description: "Answer or dismiss pending questions: /q | /q dismiss [all]",
+    getArgumentCompletions: (prefix: string) => {
+      const lower = prefix.toLowerCase();
+      const trimmed = lower.trim();
+      if (trimmed === "dismiss all") return null;
+      if (trimmed === "dismiss" && !lower.endsWith(" ")) return null;
+      const options = [
+        { value: "dismiss", label: "dismiss — dismiss oldest pending batch" },
+        { value: "dismiss all", label: "dismiss all — dismiss all pending batches" },
+      ];
+      const matches = options.filter((o) => o.value.startsWith(trimmed) && o.value !== trimmed);
+      return matches.length > 0 ? matches : null;
+    },
+    handler: async (args, ctx) => {
+      liveCtx = ctx;
+      const words = (args ?? "").trim().split(/\s+/).filter(Boolean);
+      if (words.length === 0) {
+        await openAsyncOverlay(ctx, { auto: false });
+        return;
+      }
+      if (words[0].toLowerCase() === "dismiss" && words.length === 1) {
+        const { state: next, removed } = dismissOldestBatch(state);
+        state = next;
+        if (!removed) {
+          ctx.ui.notify("No pending questions.", "info");
+          return;
+        }
+        drafts.delete(removed.batchId);
+        persist();
+        syncBanner(ctx);
+        sendDismissedNotice([removed]);
+        emitChanged("dismissed");
+        ctx.ui.notify(`Dismissed pending question ${removed.batchId}.`, "info");
+        return;
+      }
+      if (words[0].toLowerCase() === "dismiss" && words.length === 2 && words[1].toLowerCase() === "all") {
+        const { state: next, removed } = dismissAllBatches(state);
+        state = next;
+        if (removed.length === 0) {
+          ctx.ui.notify("No pending questions.", "info");
+          return;
+        }
+        drafts.clear();
+        persist();
+        syncBanner(ctx);
+        sendDismissedNotice(removed);
+        emitChanged("dismissed");
+        ctx.ui.notify(`Dismissed ${removed.length} pending question batch(es).`, "info");
+        return;
+      }
+      ctx.ui.notify("usage: /q | /q dismiss [all]", "warning");
+    },
+  });
+}
