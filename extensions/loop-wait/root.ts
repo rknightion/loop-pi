@@ -327,7 +327,10 @@ export default function (pi: ExtensionAPI): void {
       // The rest of the closeout belongs to other root extensions (SEAMS.md "loop-closeout"):
       // loop-continuation runs the closeout audit and reports to the root, lane-worktrees sweeps
       // the lane worktrees. They add summary lines to `lines` and their work to `pending`.
-      pi.events.emit("loop-closeout", { lines: [sweepLine], pending: [] });
+      const pending: Promise<unknown>[] = [];
+      pi.events.emit("loop-closeout", { lines: [sweepLine], pending });
+      // Markerless runs have no audit to wait for the sweep. The root may exit on return.
+      await Promise.all(pending);
     },
   });
 

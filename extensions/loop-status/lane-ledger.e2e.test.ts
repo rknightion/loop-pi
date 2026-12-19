@@ -79,10 +79,11 @@ function since(pi: PiRpcSession, start: number, predicate: (event: RpcEvent) => 
 
 after(() => cleanupAllAfterExit());
 
-test("the root records a real lane start and return, keeps only metadata, and nudges once below target", { timeout: 90_000 }, async () => {
+test("the root records a real lane start and return, keeps only metadata, and nudges once when a slot opens", { timeout: 90_000 }, async () => {
   const f = fixture(true);
-  // Below target before the first prompt; the in-flight launch fills the one slot before settle.
-  f.setControl({ target: { min: 1, max: 2 } });
+  // The in-flight launch takes the only slot before settle. A zero legacy minimum is inert.
+  writeFileSync(join(f.runDir, "status.json"), JSON.stringify({ runnable: 1 }));
+  f.setControl({ target: { min: 0, max: 1 } });
   const time = "2025-01-01T00:00:00.000Z";
   const old = Array.from({ length: 200 }, (_, i) => ({ lane: `old-${i}`, kind: "worker", issue: null, started: time, ended: time, status: "complete" }));
   writeFileSync(f.history, JSON.stringify(old));
@@ -97,12 +98,13 @@ test("the root records a real lane start and return, keeps only metadata, and nu
       const live = readJson(f.lanes);
       return live.live[0]?.issue === "T-7001" ? live : undefined;
     }, 20_000);
-    assert.deepEqual(started, { at: new Date(started.at).toISOString(), target: { min: 1, max: 2 }, live: [{
+    assert.deepEqual(started, { at: new Date(started.at).toISOString(), target: { min: 0, max: 1 }, live: [{
       lane: "L9", kind: "worker", issue: "T-7001", started: new Date(started.live[0].started).toISOString(),
     }] });
     assert.equal(pi.events.filter(refill).length, 0);
     const notice = await pi.waitFor(refill, 45_000);
-    assert.match(text(notice), /Live 0, target 1 to 2/);
+    assert.match(text(notice), /Live 0, ceiling 1/);
+    assert.doesNotMatch(text(notice), /minimum|target/);
     const current = readJson(f.lanes);
     assert.deepEqual(current.live, []);
     const history = readJson(f.history);
@@ -179,9 +181,55 @@ test("only a healthy idle root receives a kick once, marked on the wire; closeou
   }
 });
 
+test("an empty queue stays silent below a legacy minimum", { timeout: 45_000 }, async () => {
+  const f = fixture();
+  writeFileSync(join(f.runDir, "status.json"), JSON.stringify({ runnable: 0 }));
+  const pi = f.start();
+  try {
+    pi.send({ type: "prompt", id: "ready", message: "Ready" });
+    await pi.waitFor((e) => e.type === "agent_settled");
+    for (const max of [2, 3]) {
+      f.setControl({ target: { min: 1, max } });
+      await waitForCondition(() => maybeJson(f.lanes)?.target?.max === max ? true : undefined, 10_000);
+    }
+    assert.equal(pi.events.filter(refill).length, 0);
+    assert.equal(requests(f.requestLog).length, 1);
+  } finally {
+    await pi.close();
+  }
+});
+
+test("a named run stops refill when its own closeout starts, even before the report counts", { timeout: 60_000 }, async () => {
+  const f = fixture(false, "authentication");
+  const folder = "codex/run-20261001-1";
+  const run = join(f.runDir, folder);
+  const other = join(f.runDir, "codex/run-20261001-2");
+  mkdirSync(run, { recursive: true });
+  mkdirSync(other);
+  writeFileSync(join(other, "CLOSEOUT.md"), "Closed elsewhere.");
+  writeFileSync(join(run, "status.json"), JSON.stringify({ runnable: 1 }));
+  const pi = f.start();
+  try {
+    pi.send({ type: "prompt", id: "launch", message: `Run protocol v5: use ${folder}/ for this run.` });
+    await pi.waitFor((e) => e.type === "agent_settled");
+    f.setControl({ target: { min: 1, max: 2 } });
+    const notice = await pi.waitFor(refill, 10_000);
+    await since(pi, pi.events.indexOf(notice) + 1, (e) => e.type === "agent_settled");
+    writeFileSync(join(run, "CLOSEOUT.md"), "Writing the report.");
+    for (const max of [3, 4]) {
+      f.setControl({ target: { min: 1, max }, kick: 1 });
+      await waitForCondition(() => maybeJson(f.lanes)?.target?.max === max ? true : undefined, 10_000);
+    }
+    assert.equal(pi.events.filter(refill).length, 1, "closeout must also silence a fresh kick");
+  } finally {
+    await pi.close();
+  }
+});
+
 for (const recovery of ["authentication", "resume-cap", "plan-reset", "paused"] as const) {
-  test(`an idle root does not refill from a deficit or a kick after ${recovery}`, { timeout: 45_000 }, async () => {
+  test(`an idle root does not refill automatically or from a kick after ${recovery}`, { timeout: 45_000 }, async () => {
     const f = fixture(false, recovery === "paused" ? undefined : recovery);
+    writeFileSync(join(f.runDir, "status.json"), JSON.stringify({ runnable: 1 }));
     const pi = f.start();
     try {
       pi.send({ type: "prompt", id: "stop", message: recovery === "paused" ? "PAUSE" : "FAIL" });

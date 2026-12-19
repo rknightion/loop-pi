@@ -1929,20 +1929,18 @@ function isForcePush(pushArgs: string[]): boolean {
   return false;
 }
 
-// A run's red-proof scratch branch (run.md): `run-<YYYYMMDD>-<n>/<lane>-red-never-merge`.
-const RED_PROOF_BRANCH = /^(?:refs\/heads\/)?run-\d{8}-\d+\/[A-Za-z0-9._/-]+-red-never-merge$/;
+// The reaper separately checks the closed draft and unchanged remote tip.
+const SCRATCH_BRANCH = /^(?:refs\/heads\/)?(run-\d{8}-\d+)\/[A-Za-z0-9._/-]+-never-merge$/;
 
-/** The one delete the root may push: `git push <remote> --delete <branch>...` (either order, `-d`
- *  too) where every branch is a red-proof scratch branch, with no other option or refspec form. The
- *  protocol tells the root to remove these after closing their never-merge draft PR. Whether
- *  that PR is closed is not visible here: `run-check reap --apply` checks it before its own delete. */
-function isRedProofDelete(pushArgs: string[]): boolean {
+/** Allow only a root's deletion of its own run's scratch branches, without extra options or refspecs. */
+function isScratchDelete(pushArgs: string[], scratchRun: LaneContext["scratchRun"]): boolean {
   const deletes = pushArgs.filter((tok) => tok === "--delete" || tok === "-d");
   const rest = pushArgs.filter((tok) => tok !== "--delete" && tok !== "-d");
   if (deletes.length !== 1 || rest.length < 2) return false;
   const [remote, ...branches] = rest;
   if (!/^[A-Za-z0-9._-]+$/.test(remote) || remote.startsWith("-")) return false;
-  return branches.every((b) => RED_PROOF_BRANCH.test(b) && !b.includes(".."));
+  const run = scratchRun?.();
+  return !!run && branches.every((b) => SCRATCH_BRANCH.exec(b)?.[1] === run && !b.includes(".."));
 }
 
 function isBulkAdd(addArgs: string[]): boolean {
@@ -1984,9 +1982,9 @@ function isCommitDashA(commitArgs: string[]): boolean {
  *  invocation (course correction, main thread, 2026-09-27: a `-c
  *  alias.<name>=<value>` whose <name> shadows a real built-in is ignored by
  *  real git, so relying on the expanded reading alone would miss it). */
-function checkGitPushAddCommit(gitArgs: string[], role: Role): Decision | null {
+function checkGitPushAddCommit(gitArgs: string[], role: Role, lane: LaneContext): Decision | null {
   const sub = gitArgs[0];
-  if (sub === "push" && role === "root" && isRedProofDelete(gitArgs.slice(1))) return null;
+  if (sub === "push" && role === "root" && isScratchDelete(gitArgs.slice(1), lane.scratchRun)) return null;
   if (sub === "push" && isForcePush(gitArgs.slice(1))) {
     return block("loop-guard: force-push forms are blocked for every role (SEAMS.md push grant).");
   }
@@ -2208,6 +2206,8 @@ const LANE_FORBIDDEN_REASON =
 // ---------------------------------------------------------------------------
 
 export interface LaneContext {
+  /** The root's protocol run folder name, queried only for scratch branch deletion. */
+  scratchRun?: () => string | undefined;
   /** Explicit LOOP.md heavy gates; prose mutexes are never inferred. */
   gates?: GateDeclarations;
   /** The working directory, for resolving relative write targets. */
@@ -3144,7 +3144,7 @@ export function fallbackScan(text: string, role: Role, depth = 0, lane: LaneCont
       }
       if (bare !== "git") continue;
       const tokens = ["git", ...segment.slice(i + 1)];
-      const literal = checkGitPushAddCommit(gitArguments(tokens), role);
+      const literal = checkGitPushAddCommit(gitArguments(tokens), role, lane);
       if (literal) return block(fallbackReason(literal.reason ?? ""));
       const literalCodex = codexStagedPath(gitArguments(tokens), gitCDirs(tokens), lane.cwd, undefined, lane.repoRoot);
       if (literalCodex) return block(fallbackReason(CODEX_STAGING_REASON(literalCodex)));
@@ -3156,7 +3156,7 @@ export function fallbackScan(text: string, role: Role, depth = 0, lane: LaneCont
         const nested = fallbackScan(resolved.aliasText, role, depth + 1, lane);
         if (nested.block) return nested;
       } else {
-        const expanded = checkGitPushAddCommit(resolved.args, role);
+        const expanded = checkGitPushAddCommit(resolved.args, role, lane);
         if (expanded) return block(fallbackReason(expanded.reason ?? ""));
         const expandedCodex = codexStagedPath(resolved.args, gitCDirs(tokens), lane.cwd, undefined, lane.repoRoot);
         if (expandedCodex) return block(fallbackReason(CODEX_STAGING_REASON(expandedCodex)));
@@ -3475,7 +3475,7 @@ export function evaluateBashCommand(
       const literalGitArgs = gitArguments(stripped);
       const cDirs = [...wrapperChdirs(rawSegment), ...gitCDirs(stripped)];
       const segDirs = parsed.segmentDirs.get(rawSegment) ?? fallbackDirs;
-      const literalDecision = checkGitPushAddCommit(literalGitArgs, role);
+      const literalDecision = checkGitPushAddCommit(literalGitArgs, role, lane);
       if (literalDecision) return literalDecision;
       for (const dir of segDirs) {
         const literalCodex = codexStagedPath(literalGitArgs, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);
@@ -3499,7 +3499,7 @@ export function evaluateBashCommand(
         const aliasDecision = fallbackScan(resolved.aliasText ?? rawSegment.join(" "), role, 0, lane);
         if (aliasDecision.block) return aliasDecision;
       } else {
-        const aliasExpandedDecision = checkGitPushAddCommit(resolved.args, role);
+        const aliasExpandedDecision = checkGitPushAddCommit(resolved.args, role, lane);
         if (aliasExpandedDecision) return aliasExpandedDecision;
         for (const dir of segDirs) {
           const expandedCodex = codexStagedPath(resolved.args, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);

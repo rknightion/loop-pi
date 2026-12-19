@@ -173,8 +173,11 @@ public statement of those contracts.
 - **Push authority:** lanes never push. The lane guard refuses `git push` for every lane agent
   through `bash` and `watch_process`, including the parser's wrappers, aliases and fallback scan;
   only the root's own `bash` pushes. Force pushes and deletes remain blocked for all, except that the root
-  may run `git push <remote> --delete <branch>...` when every branch is a red-proof scratch branch
-  (`run-<YYYYMMDD>-<n>/...-red-never-merge`) and no other option or refspec form is present. The root guard still
+  may run `git push <remote> --delete <branch>...` for its own scratch branches. Each must use
+  `run-<YYYYMMDD>-<n>/<lane>-<kind>-never-merge` (for example `red`, `measure` or `baseline`).
+  The guard gets the run folder from the `loop-continuation:query-launch` report path and refuses
+  other runs, unbound sessions, extra options and other refspec forms. The reaper checks that the
+  draft is closed unmerged and the branch tip still matches before deletion. The root guard still
   overwrites the entire `extensionBindings` tool input with
   `{"loop-pi.guard/1":{"agent":<selected agent>,"runDir"?:<run dir>}}` after validating the launch
   and removes any copy inside `options`; the binding carries identity and run dir only and grants
@@ -182,7 +185,9 @@ public statement of those contracts.
   is an honest-mistake fence, not an OS security boundary. Installed homes adopt it only after a
   lock bump.
 - **Non-push launcher (pi-subagents 0.90.0):** every shipped agent names `launcher: nopush`. The user subagent config maps `runnerLaunchers.nopush`
-  to `<agentDir>/bin/loop-pi-nopush`, managed by the installer. The wrapper sets Git environment
+  to `<agentDir>/bin/loop-pi-nopush`, managed by the installer. On both launch and resume the
+  wrapper removes `ORCA_*` from the runner and its tools so only the root inherits the terminal
+  mailbox. The wrapper sets Git environment
   `pushInsteadOf` rewrites for HTTPS, HTTP, SSH, `git@` and `git://` to an unknown helper scheme,
   disables terminal credential prompts, then execs the background runner's argv. Fetch and local
   bare pushes are unaffected. This is a script/task-runner honest-mistake fence, not an OS boundary:
@@ -825,8 +830,8 @@ before any `await`. A missing reply means the provider extension is not loaded; 
 - `loop-wait:query-watchers` `{ reply(ws: { id: string; label: string; pid: number; phase: string }[]) }`
 - `loop-continuation:query-launch` `{ cwd?: string; closed?: boolean; reply(r: { reportPath: string | null; standingPath: string | null; standingSha256: string | null; rootContext?: object; concurrency?: number; launchedAt?: string; closed?: boolean; resumeDueAt?: string }) }`
   - loop-continuation answers from its frozen launch state. `reportPath` is the launch's closeout
-    path (`codex/closeout-<name>-loop<N>.md`, v3 seam S1; the key is named for the persisted launch
-    state). The state log is derived from it (S3): `closeout-` becomes `state-` and `.md` becomes
+    path (`codex/closeout-<name>-loop<N>.md` for a charter or `codex/run-<date>-<number>/CLOSEOUT.md`
+    for a run folder). The state log is derived from it (S3): `closeout-` becomes `state-` and `.md` becomes
     `.jsonl` (`loop-state/core.ts` `deriveLogPath`, the one implementation; any other name derives
     none).
   - The reply may also carry `concurrency: number`, the charter's `lanes:` value: a bare
@@ -974,18 +979,27 @@ before any `await`. A missing reply means the provider extension is not loaded; 
 - Lane timers: loop-wait root arms a timer on `subagent:async-started` for this session (brief
   `Deadline:`, else `deadlineAt`, else `timeoutMs`) and cancels it on `subagent:async-complete` by
   run id.
-- Idle nudge: at settle, loop-continuation reads `loop-state digest --json` for `live_lanes` only (v3
-  roots write no `admit` events, so `admissible` is never read and need not be present). With no live
-  lane in the log, no async subagent run this process saw start and not complete, no active
-  time-gated evidence park, no `loop-wait` watcher and no timer but its own WAITING auto-arm, a
-  WAITING or unmarked stop gets one `idle` nudge (`details.reason: "idle"`) telling the root to
-  dispatch ready work from the board or close out per the contract, instead of a release. An
-  unreadable digest or a missing loop-wait reply is unknown, never idle: the WAITING release and
-  `unmarked` nudge apply as before. The idle nudge counts toward `MAX_NUDGES` (3); the stop after
-  the third is released with one `loop-continuation-chain-exhausted` incident, as before. A counted
-  closeout or `PAUSED:` releases. The nudge text never leads with an owner control phrase.
-  WAITING and PAUSED lines are matched after stripping leading `[\s*_`>-]` and trailing
-  `[\s.!*_`)]` decoration.
+- A root started with `LOOP_PI_RUN_DIR` can opt into turn continuation with an owner prompt
+  starting `Run protocol v5:`. Name the repository's `codex/run-<YYYYMMDD>-<n>/` in the prompt
+  to bind its closeout. The binding survives a session restart. The closeout must postdate
+  launch and its title and protocol must match that run. It supplies no charter, standing
+  authority or legacy state log. Plain sessions and children stay outside this path.
+- At settle, an armed root can end its turn without a status line. A timer, an active
+  `loop-wait` watcher or a live lane releases the turn. Each wakes the root through its usual
+  event. A lane counts if this process saw it start and has yet to see it complete, or if
+  the session's native index shows it queued or running (run folders), or
+  `loop-state digest --json` reports positive `live_lanes` (charters). Before that read,
+  loop-continuation emits `loop-state:before-digest` with `{pending}`. Loop-state adds its
+  current write queue promise synchronously. The reader waits for those writes so a finished
+  lane cannot appear live while its return is still queued. An unreadable digest or missing
+  provider reply leaves that source unknown. With no confirmed wake, the root gets one nudge
+  per stop. Its reason is `idle` when all sources are known empty and `unmarked` otherwise.
+  The stop after three consecutive nudges releases with one `loop-continuation-chain-exhausted`
+  incident. The nudge text never leads with an owner control phrase.
+- A counted closeout or an explicit `PAUSED:` last line still releases. A future evidence park
+  needs a timer covering its deadline. An expired park requests reconciliation. Writing a
+  `WAITING:` line has no effect. To schedule a timed wake, use `wake_at`. Older sessions can
+  still carry continuation timers, which keep their cancellation rules on pause and closeout.
 - Loop control files: every lane is refused writes to `codex/state-*`, `codex/charter-*`,
   `codex/launch-*` and `codex/closeout-*` (exact for edit/write, best effort for bash).
 - `loop-state` records a failed run's return as failed but keeps the block's `landed`, `sha` and
@@ -996,7 +1010,7 @@ before any `await`. A missing reply means the provider extension is not loaded; 
 
 ## Launch arming
 
-A root armed by this build writes the run marker `$LOOP_PI_RUN_DIR/loop-pi-proto` (`2\n`; the
+A root armed from a charter writes the run marker `$LOOP_PI_RUN_DIR/loop-pi-proto` (`2\n`; the
 content is a format version). Pre-execution refusals remain marker-gated; a lane that observed the
 marker retains that decision for its session. Arming also retains the marker's evidence
 (`protocol: 2`) in the existing audit snapshot without resnapshotting remote refs.
@@ -1217,7 +1231,9 @@ source sends a `loop-*` custom message type the set does not name.
   a counted closeout as the end of the run). This was a frozen v3 seam; the landing-ledger rule below
   is a deliberate, additive change to it, and a charter that does not say `protocol: v4` is still
   judged by the v3 rules alone.
-  - v3 rules, every run: the closeout is a regular file (not a link) written after the launch, line 1
+  - For a named run folder, the closeout is a regular file written after launch. Its first line is
+    `# Closeout: <repo> <run folder name>` and its second line is `protocol: <launched version>`.
+  - For a charter, the closeout is a regular file (not a link) written after the launch. Line 1
     is `# Closeout: <repo> loop<N> · Charter: <64 hex>` with the launch's loop number, and each of
     `## Landed`, `## Parked`, `## For ratification` and `## Notes` is a line of its own.
   - v4 ledger rule, applied only after those pass. From the closeout's path by the contract's file
@@ -1250,7 +1266,8 @@ source sends a `loop-*` custom message type the set does not name.
   - The Claude Code and Codex stop hook applies the same rule from the same files; the two
     implementations must stay in step.
 - **Closeout**: `/loop-closeout` (loop-wait) emits `pi.events.emit("loop-closeout", {lines, pending})`
-  after its sweep; loop-continuation runs
+  after its sweep and waits for the registered worktree cleanup before returning. With historical
+  protocol evidence, loop-continuation runs
   `loop-pi-audit closeout --run-dir <rd> --push-log <rd>/push-log.jsonl` plus, for a root armed with a
   charter, `--charter <path> --charter-sha256 <digest frozen at arm>` (`rootContext.goalPath` and
   `goalSha256`); lane-worktrees adds its sweep, and the root gets one `loop-closeout-audit` custom message (a push
@@ -1259,7 +1276,8 @@ source sends a `loop-*` custom message type the set does not name.
   `{v, session, class: loop-root-context-overflow, at, home, cwd, live_runs, detail}`, once per
   overflow episode while a lane is live. `loopPi.onIncident` (argv list, `{file}` replaced) runs
   detached for root incidents; failures are ignored.
-- **Lane worktrees** (`lane-worktrees/`): in the root, named single-agent `subagent` launches requesting
+- **Lane worktrees** (`lane-worktrees/`): the root uses `LOOP_PI_RUN_DIR` for retention, including
+  runs without the historical `loop-pi-proto` marker. Named single-agent `subagent` launches requesting
   `isolation: "worktree"` or `worktree: true` with `Landing: returns candidate`, `pushes branch` or
   `lands-after-green` use root-owned retention. Allocation binds the retained cwd and explicitly
   sets `worktree: false` to suppress native package allocation. Before a fresh retained allocation,
@@ -1278,8 +1296,10 @@ source sends a `loop-*` custom message type the set does not name.
   Missing or unparseable blocks still use the existing root recovery. Valid statuses are
   `complete`, `candidate` (proof owed), `partial` (list unfinished work), `blocked` and `failed`.
   The return journal keeps `candidate` distinct and does not re-admit it for implementation.
-  Checkpoint returns do not release the tree; same-protocol resume uses the existing run/context
-  in that cwd. State records each run's relative cwd; resume (including after reload) requires a
+  Every return keeps the worktree and branch. For repairs, the owning session calls
+  `subagent({action: "resume", id: "<latest run id>", message: "<repair brief path>"})`.
+  This continues the original child session in that cwd and yields a new run id.
+  State records each run's relative cwd. Resume (including after reload) requires a
   unique run match, the original allocation and a directory-only, symlink-free walk of that cwd
   inside the worktree. Missing cwd evidence or an ambiguous prefix refuses resume.
   When the original allocation cannot be verified (ownership or confinement unknown), it is never
@@ -1296,8 +1316,8 @@ source sends a `loop-*` custom message type the set does not name.
   closeout reports it, and later resumes of the lane are refused, naming it, instead of rebuilding
   again. Once its path is gone and git lists neither that path nor its branch in any worktree, the
   next resume drops the record, deletes the branch only if still at its base, and rebuilds.
-  A root `land` or `park`, or explicit root closeout, may release a clean terminal
-  tree; session quit/reload alone never releases candidates. Live, unknown and dirty trees remain
+  At explicit `/loop-closeout` the root sweeps its clean terminal trees. Historical runs also
+  release on root `land` or `park` events. Quit and reload retain candidates. Live, unknown and dirty trees remain
   kept. Branch/path components use neutral stable opaque run/lane identifiers, not brief text,
   tracker IDs or private labels; extension state keeps the original lane-to-allocation mapping.
   Gitdir pointers become equivalent relative targets after canonical target and HEAD verification.
@@ -1306,7 +1326,7 @@ source sends a `loop-*` custom message type the set does not name.
   the recorded allocation base. After session start, earlier runs remain live
   until their async `status.json` is terminal; absent status keeps them. Merged branches may be
   removed on authorised release, unmerged branches retained. State entry: `lane-worktrees-state`.
-  While the marker exists, a new governed (header-parsed) single-agent launch of `worker`, `composer`, `senior` or
+  With a run directory, a new governed (header-parsed) single-agent launch of `worker`, `composer`, `senior` or
   `senior-escalation` is refused unless it is retained: `worktree: true` (or `isolation: "worktree"`,
   with no conflicting `worktree: false` or other isolation) together with a parseable `Landing:` line,
   or an explicit `cwd` that is, or is inside, the tree retained for that lane id and task (checked first;
@@ -1316,7 +1336,7 @@ source sends a `loop-*` custom message type the set does not name.
   says to add `worktree: true` and `Landing: returns candidate`, and is evaluated before the
   conflicting-shape and shared-cwd passes below, so those shapes no longer reach native allocation
   for implementation agents. `scout` and `reviewer` launches, briefs with no header, workflows and
-  multi-agent shapes, `action` calls (resume, status, ...) and runs with no protocol marker are not
+  multi-agent shapes, `action` calls (resume, status, ...) and sessions without a run directory are not
   subject to it.
   Governed named single-agent tool launches not intercepted for root-owned
   retention (including omitted worktree flags resolved by package defaults and missing or
@@ -1558,23 +1578,29 @@ files in that existing run folder:
 
 The coordinator owns the separate input `lane-control.json`, atomically replaced with
 `{target: {min, max} | null, kick?: integer}`. The bounds are non-negative safe integers, with
-`min <= max`. Missing or invalid input disables automatic refill. No slot cap is enforced.
-`kick` is a strictly increasing positive safe integer, for example epoch milliseconds. A fresh
-observed kick requests a queue check even without a deficit; keep the target when issuing a kick.
-Only the latest request in the file matters. There is no free-text input.
+`min <= max`. The ledger preserves `min` for compatibility. Only `max` affects refill. Missing
+or invalid input disables automatic refill. `kick` is a strictly increasing positive safe integer,
+for example epoch milliseconds. Keep the target when issuing a kick. Only the latest request in
+the file matters. There is no free-text input.
 
 The root checks the control file and native state in-session (two-second poll). Once the root
-has received a prompt, it can send an idle `loop-lane-refill` turn below the minimum, at most
-once per fifteen minutes. After three automatic refills in a row with no lane started, it sends no
-more until a lane starts or the owner prompts; the third says so. A fresh kick uses the same
-delivery path, bypasses the automatic cooldown and that limit once, does not count towards the
-limit, and is acknowledged in the session only when sent. The prompt honours the root's queue and
-authority rules; it never asks for additional lanes at or above the minimum. Busy roots defer
-delivery and recheck the conditions when idle. Either path requires a clean final assistant stop
-on the active branch, not a failed, truncated, or `PAUSED:` reply. A closed run or a pending
-continuation resume also blocks both paths. An operator abort suspends delivery until the owner
-prompts again and the root settles cleanly. The refill notice is marked as harness-origin in the
-model request. Orca mail remains the fallback when the hook is unavailable.
+has received a prompt, it can send an idle `loop-lane-refill` turn when the live count is below
+`max` and the run's `status.json` reports a positive integer `runnable` count. The notice asks
+the root to check eligibility live before dispatch and leave slots empty when no work qualifies.
+After three automatic checks in a row with no lane started, it sends no more until a lane starts
+or the owner prompts. The third says so. A fresh kick requests a queue check even without a
+target or runnable count. It bypasses the fifteen-minute automatic cooldown and the three-check
+limit once, does not count towards the limit, and is acknowledged in the session only when sent.
+A known empty queue or full target suppresses both routes.
+
+Busy roots defer delivery and recheck the conditions when idle. Either path requires a clean final
+assistant stop on the active branch. A failed, truncated or `PAUSED:` reply blocks delivery. For a
+folder launch, loop-status reads `status.json` beside the report returned by
+`loop-continuation:query-launch`. Other launches use the ledger folder. As soon as `CLOSEOUT.md`
+exists in either folder, both routes stop, even while the report is incomplete. A closed run or
+a pending continuation resume also blocks both paths. An operator abort suspends delivery until
+the owner prompts again and the root settles cleanly. The refill notice is marked as harness-origin
+in the model request. Orca mail remains the fallback when the hook is unavailable.
 
 ## Loop status line
 

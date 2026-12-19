@@ -7,10 +7,10 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { FAUX_EXTENSION, PI_SUBAGENTS_PACKAGE_DIR, cleanupAll, freshDir, startPiRpc, waitForCondition, writeFauxScript } from "../loop-guard/rpc-test-helpers.ts";
+import { FAUX_EXTENSION, PI_SUBAGENTS_PACKAGE_DIR, cleanupAllAfterExit, expectDetachedRuns, freshDir, startPiRpc, waitForCondition, waitForDetachedWriters, writeFauxScript } from "../loop-guard/rpc-test-helpers.ts";
 import { adoptNopushLauncher } from "../test-support/lane-agents.ts";
 
-after(() => cleanupAll());
+after(() => cleanupAllAfterExit());
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GUARD = join(HERE, "..", "loop-guard", "root.ts");
 const WORKTREES = join(HERE, "index.ts");
@@ -224,3 +224,80 @@ for (const order of ["guard-first", "worktrees-first"] as const) {
     });
   }
 }
+
+test("markerless loop dispatches, resumes a repair in place, merges and reaps via /loop-closeout", { timeout: 150_000 }, async () => {
+  const repo = freshDir("lw-repair-repo-");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 }).trim();
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "test");
+  git(repo, "config", "commit.gpgsign", "false");
+  git(repo, "commit", "-qm", "base", "--allow-empty");
+  const runDir = freshDir("lw-repair-run-");
+  const agentDir = freshDir("lw-repair-home-");
+  const subRoot = freshDir("lw-repair-sub-");
+  const out = freshDir("lw-repair-out-");
+  mkdirSync(join(agentDir, "agents"));
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [PI_SUBAGENTS_PACKAGE_DIR], subagents: { agentExcludeDirs: ["~/.agents"] } }));
+  writeFileSync(join(agentDir, "agents", "worker.md"), [
+    "---", "name: worker", "description: Repair lane", "tools: bash", "extensions: []",
+    `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "", "worker",
+  ].join("\n"));
+  adoptNopushLauncher(agentDir);
+  const script = writeFauxScript([
+    { match: "START_TASK", once: true, toolCalls: [{ name: "subagent", args: {
+      agent: "worker", task: `Lane: L1 · Task: T1 · Tier: guarded\nLanding: returns candidate\nRead ${out}/BUILD_BRIEF`, worktree: true,
+    } }] },
+    { match: "BUILD_BRIEF", once: true, toolCalls: [{ name: "bash", args: {
+      command: `pwd > '${out}/first' && echo initial > change && git add change && git commit -qm candidate && echo INITIAL_COMMITTED`,
+    } }] },
+    { match: "INITIAL_COMMITTED", once: true, text: 'CANDIDATE_READY\n```lane-return\n{"v":3,"lane":"L1","status":"candidate"}\n```' },
+    { match: "REQUEST_FIX", once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "LAST_RUN", message: "REPAIR_BRIEF" } }] },
+    { match: "REPAIR_BRIEF", once: true, toolCalls: [{ name: "bash", args: {
+      command: `pwd > '${out}/second' && echo repaired > change && git commit -qm repair -- change && echo REPAIR_COMMITTED`,
+    } }] },
+    { match: "REPAIR_COMMITTED", once: true, text: "REPAIR_READY" },
+    { match: ".*", text: "ok" },
+  ]);
+  const session = startPiRpc({
+    extensions: [FAUX_EXTENSION, HELPERS[0], GUARD, WORKTREES, join(HERE, "..", "loop-wait", "root.ts")],
+    fauxScriptPath: script, agentDir, subagentTempRoot: subRoot, cwd: repo, sessionArgs: [],
+    extraArgs: ["--exclude-tools", "subagents_enable"], env: { LOOP_PI_RUN_DIR: runDir },
+  });
+  async function dispatch(message: string, done: string, count: number) {
+    const start = session.events.length;
+    expectDetachedRuns(subRoot, count);
+    session.send({ id: message, type: "prompt", message });
+    const launch = await session.waitFor(e => e.type === "tool_execution_end" && e.toolName === "subagent" && session.events.indexOf(e) >= start, 30_000);
+    assert.ok(!launch.isError, JSON.stringify(launch.result));
+    await session.waitFor(e => e.type === "message_end" && JSON.stringify(e.message).includes(done), 45_000);
+    await waitForDetachedWriters(subRoot, count);
+    const details = (launch.result as { details: { runId?: string; asyncId?: string } }).details;
+    return details.runId ?? details.asyncId!;
+  }
+  try {
+    const first = await dispatch("START_TASK", "CANDIDATE_READY", 1);
+    const tree = readFileSync(join(out, "first"), "utf8").trim();
+    assert.ok(existsSync(tree), "a returned candidate needs its original tree for repairs");
+    assert.equal(dirname(tree), realpathSync(join(runDir, "worktrees")));
+    const branch = git(tree, "branch", "--show-current");
+    const candidate = git(tree, "rev-parse", "HEAD");
+    const next = await dispatch("REQUEST_FIX", "REPAIR_READY", 2);
+    assert.notEqual(next, first);
+    assert.equal(readFileSync(join(out, "second"), "utf8").trim(), tree);
+    assert.equal(git(tree, "rev-parse", "HEAD^"), candidate);
+    assert.equal(git(tree, "branch", "--show-current"), branch);
+    git(repo, "merge", "-q", "--ff-only", branch);
+    assert.equal(readFileSync(join(repo, "change"), "utf8"), "repaired\n");
+    session.send({ id: "closeout", type: "prompt", message: "/loop-closeout" });
+    const closed = await session.waitFor(e => e.type === "response" && e.id === "closeout");
+    assert.equal(closed.success, true, JSON.stringify(closed));
+    assert.equal(existsSync(tree), false);
+    assert.equal(git(repo, "branch", "--list", branch), "");
+    const receipt = JSON.parse(readFileSync(join(runDir, "teardown.json"), "utf8"));
+    assert.ok(receipt.entries.some((entry: { path: string; outcome: string }) => entry.path === tree && entry.outcome === "removed"));
+    assert.equal(existsSync(join(runDir, "loop-pi-proto")), false);
+  } finally {
+    await session.close();
+  }
+});

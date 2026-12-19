@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { parseStandingLine, type StandingLine } from "./standing.ts";
 
 // Ported from the author's loop_launch.py (frozen v3 seam S1: run identity and launch recognition).
@@ -17,8 +18,9 @@ export interface LaunchInfo {
   loop: number | null;
   /** ISO timestamp of the launch prompt, used to check the closeout postdates it. */
   launchTs: string;
-  /** Always "v3" for a launch recognised by this build; absent in state armed by an older build. */
-  mode?: "v3";
+  /** Charter launches and run-folder launches have separate closeout rules. */
+  mode?: "v3" | "folder";
+  protocol?: string;
   /** sha256 of the recognised launch text (the launch file's bytes for a bare-path launch). */
   launchSha256?: string;
   /** The recognised text's optional `Time budget: <N>s|m|h` line, in seconds, or null. */
@@ -49,6 +51,19 @@ const RIGHT = "(?:$|(?=[\\s`'\")\\,;:])|(?=\\.(?:\\s|$)))";
 
 const TOKEN_RE = new RegExp(LEFT + "(" + PREFIX + NAME + ")" + RIGHT, "g");
 const CHARTER_TOKEN_RE = new RegExp(LEFT + "(" + PREFIX + "charter-[\\w.-]*-loop\\d+\\.md)" + RIGHT, "g");
+const FOLDER_RE = new RegExp(LEFT + "(" + PREFIX + "run-\\d{8}-\\d+)/?" + RIGHT, "g");
+
+/** Bind the named run only. A launcher runtime directory alone does not identify a protocol run. */
+export function folderLaunch(text: string, repository: string, launchTs: string): LaunchInfo | null {
+  const protocol = /^Run protocol (v5(?:\.5)?):/.exec(text.trimStart())?.[1];
+  if (!protocol) return null;
+  const folders = new Set(findTokens(text, FOLDER_RE).map((path) => resolve(repository, path)));
+  if (folders.size !== 1) return null;
+  const [folder] = folders;
+  if (dirname(folder) !== resolve(repository, "codex")) return null;
+  return { mode: "folder", protocol, loop: null, launchTs, report: join(folder, "CLOSEOUT.md") };
+}
+
 // Optional "Time budget: <N>s|m|h" line in the recognised launch text (S1 `budget`).
 const BUDGET_RE = /^\s*Time budget:\s*(\d+)\s*([smh])\b/im;
 const UNIT_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600 };

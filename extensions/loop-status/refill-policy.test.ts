@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REFILL_COOLDOWN_MS, REFILL_IDLE_LIMIT, refillAllowed } from "./refill-policy.ts";
 
-const base = { manual: false, deficit: 1, now: 10 * REFILL_COOLDOWN_MS, lastRefill: 0, idleNudges: 0 };
+const base = { manual: false, freeSlots: 1, runnable: 1, now: 10 * REFILL_COOLDOWN_MS, lastRefill: 0, idleNudges: 0 };
 
 test("an automatic refill waits fifteen minutes after the last one", () => {
   assert.equal(REFILL_COOLDOWN_MS, 15 * 60_000);
@@ -17,10 +17,18 @@ test("automatic refills stop after three in a row start no lane", () => {
   assert.equal(refillAllowed({ ...base, idleNudges: 3 }), false);
 });
 
-test("no deficit means no automatic refill", () => {
-  assert.equal(refillAllowed({ ...base, deficit: 0 }), false);
+test("an empty queue or full ceiling suppresses both routes", () => {
+  for (const manual of [false, true]) {
+    assert.equal(refillAllowed({ ...base, manual, freeSlots: 0 }), false);
+    assert.equal(refillAllowed({ ...base, manual, runnable: 0 }), false);
+  }
 });
 
-test("a coordinator kick passes the cooldown and the idle limit", () => {
-  assert.equal(refillAllowed({ ...base, manual: true, deficit: 0, lastRefill: base.now, idleNudges: 9 }), true);
+test("automatic checks require both known work and known space", () => {
+  assert.equal(refillAllowed({ ...base, runnable: null }), false);
+  assert.equal(refillAllowed({ ...base, freeSlots: null }), false);
+});
+
+test("a coordinator kick can check an unknown queue and bypasses the cooldown and idle limit", () => {
+  assert.equal(refillAllowed({ ...base, manual: true, freeSlots: null, runnable: null, lastRefill: base.now, idleNudges: 9 }), true);
 });

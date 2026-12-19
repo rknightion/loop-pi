@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { finalMarker } from "../loop-continuation/report-status.ts";
 import { lastAssistantText } from "../loop-continuation/stop-controls.ts";
@@ -201,14 +201,18 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     }
   }
 
-  function continuationBlocksRefill(): boolean {
-    if (existsSync(join(folder, "CLOSEOUT.md"))) return true;
+  function refillFolder(): string | undefined {
+    if (existsSync(join(folder, "CLOSEOUT.md"))) return;
+    let run = folder;
     let blocked = false;
     pi.events.emit("loop-continuation:query-launch", { closed: true, reply: (launch: unknown) => {
-      const { closed, resumeDueAt } = object(launch);
+      const { closed, resumeDueAt, reportPath } = object(launch);
       blocked ||= closed === true || typeof resumeDueAt === "string";
+      // A folder launch can keep its report and queue outside the runtime ledger.
+      if (typeof reportPath === "string" && basename(reportPath) === "CLOSEOUT.md") run = dirname(reportPath);
     } });
-    return blocked;
+    if (blocked || existsSync(join(run, "CLOSEOUT.md"))) return;
+    return run;
   }
 
   function poll(): void {
@@ -218,12 +222,17 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     if (!publish(target) || !ready || !clean || aborted || waitingForUI || !ctx.isIdle()) return;
     const now = Date.now();
     const manual = kick > lastKick;
-    const deficit = target ? Math.max(0, target.min - live.size) : 0;
-    if (!refillAllowed({ manual, deficit, now, lastRefill, idleNudges }) || continuationBlocksRefill()) return;
+    if (!manual && !target) return;
+    const run = refillFolder();
+    if (!run) return;
+    const freeSlots = target ? Math.max(0, target.max - live.size) : null;
+    const count = object(readJson(join(run, "status.json"), 64 * 1024)).runnable;
+    const runnable = counter(count) ? count : null;
+    if (!refillAllowed({ manual, freeSlots, runnable, now, lastRefill, idleNudges })) return;
     if (!manual) idleNudges += 1;
-    const summary = `Live ${live.size}${target ? `, target ${target.min} to ${target.max}` : ""}.`;
-    const action = deficit > 0
-      ? `Check your queue and start up to ${deficit} eligible lanes to reach the minimum. Follow your queue and authority rules; do not invent or unblock work to meet the target.`
+    const summary = `Live ${live.size}${target ? `, ceiling ${target.max}` : ""}.`;
+    const action = freeSlots !== null && runnable !== null
+      ? `Check your live queue and authority rules. Recheck each candidate before dispatch. Start up to ${Math.min(freeSlots, runnable)} eligible lanes. Leave slots empty if no work qualifies.`
       : "Check your queue and report its state. No refill is requested.";
     const last = !manual && idleNudges >= REFILL_IDLE_LIMIT
       ? ` This is the last automatic refill until a lane starts or the owner prompts.`

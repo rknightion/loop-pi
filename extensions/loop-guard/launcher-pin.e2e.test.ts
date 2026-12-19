@@ -148,9 +148,24 @@ for (const role of ["root", "lane"] as const) {
 test("root: a lane launch is pinned to nopush and its definition digest; a resume keeps nopush; a hand-edited definition is refused; a managed reinstall re-pins", { timeout: 150_000 }, async () => {
   const f = nopushHome({ worker: true });
   const latest = join(freshDir("launcher-pin-stub-"), "latest-run.ts");
-  writeFileSync(latest, `export default function (pi) {
+  const mailbox = join(f.cwd, "mailbox.log");
+  const probe = join(dirname(latest), "probe.ts");
+  writeFileSync(probe, `import { appendFileSync } from "node:fs";
+export default function (pi) {
+  pi.on("before_agent_start", () => {
+    const inherited = Object.keys(process.env).some(key => key.startsWith("ORCA_"));
+    appendFileSync(${JSON.stringify(mailbox)}, inherited ? "lane inherited mailbox\\n" : "lane isolated\\n");
+  });
+}`);
+  writeFileSync(join(f.agentDir, "agents", "worker.md"), agentFile("worker", true).replace(FAUX_EXTENSION, `${FAUX_EXTENSION}, ${probe}`));
+  writeFileSync(latest, `import { appendFileSync } from "node:fs";
+export default function (pi) {
   let latest;
-  pi.events.on("subagent:async-started", (d) => { latest = d.id; });
+  pi.events.on("subagent:async-started", (d) => {
+    latest = d.id;
+    const intact = process.env.ORCA_TERMINAL_HANDLE === "fixture" && process.env.ORCA_FUTURE_KEY === "extra";
+    appendFileSync(${JSON.stringify(mailbox)}, intact ? "root intact\\n" : "root lost mailbox\\n");
+  });
   pi.on("tool_call", (e) => { if (e.toolName === "subagent" && e.input.id === "LATEST_TEST_RUN") e.input.id = latest; });
 }
 `);
@@ -158,6 +173,7 @@ test("root: a lane launch is pinned to nopush and its definition digest; a resum
   const forged = { name: "nopush", definitionDigest: "0".repeat(64) };
   const session = startPiRpc({
     extensions: [FAUX_EXTENSION, latest, ROOT_EXTENSION],
+    env: { ORCA_TERMINAL_HANDLE: "fixture", ORCA_FUTURE_KEY: "extra" },
     fauxScriptPath: writeFauxScript([
       { match: "LAUNCH_ONE", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: "PIN_CHILD_ONE", async: true, options: { requireLauncher: forged } } }] },
       { match: "RESUME_ONE", once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "LATEST_TEST_RUN", message: "RESUME_MSG" } }] },
@@ -199,6 +215,8 @@ test("root: a lane launch is pinned to nopush and its definition digest; a resum
     assert.deepEqual(recoveryDescriptor(f, resumed).requiredLauncher, { name: "nopush", definitionDigest: shipped },
       "the resume carries the launcher requirement forward");
     assert.equal(recoveryDescriptor(f, resumed).launcher, "nopush");
+    assert.deepEqual(readFileSync(mailbox, "utf8").trim().split("\n").sort(),
+      ["lane isolated", "lane isolated", "root intact", "root intact"], "only the root retains the mailbox across launch and resume");
 
     // The installed definition changes after the root pinned it: pi-subagents refuses the launch.
     appendFileSync(join(f.agentDir, "agents", "worker.md"), "\nEdited after the root started.\n");

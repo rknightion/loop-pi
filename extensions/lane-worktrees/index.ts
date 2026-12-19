@@ -36,8 +36,6 @@ export const PATCH_DECISION_EVENT = "lane-worktrees:patch-decision";
 import { allocationIdentity, confinedPath, prepareParent, registerAllocation, verifyAllocation, verifyRunCwd, type AllocationIdentity } from "./identity.ts";
 import { deleteSubagentField, subagentCallView } from "../loop-guard/subagent-view.ts";
 
-const PROTO_FILE = "loop-pi-proto";
-
 /**
  * pi-subagents 0.90.0 names a run's session, its status row and the `subagent:async-started`
  * description by a top-level `label` (1 to 80 characters). An accepted governed launch without one
@@ -239,10 +237,6 @@ export default function (pi: ExtensionAPI) {
   const retainedTreeContaining = (cwd: unknown, base: string, lane: string, task: string): Tree | undefined => {
     const tree = trees.get(lane);
     return typeof cwd === "string" && cwd !== "" && tree && tree.task === task && isInside(tree.path, cwd, base) ? tree : undefined;
-  };
-  const markerPresent = (): boolean => {
-    const dir = runDir();
-    return dir !== undefined && existsSync(join(dir, PROTO_FILE));
   };
 
   /** A fresh launch into a tree already retained for the lane: the single-flight, ownership and
@@ -800,7 +794,9 @@ export default function (pi: ExtensionAPI) {
       if (typeof command === "string" && command.includes("loop-state")) bashCalls.add(event.toolCallId);
       return;
     }
-    if (event.toolName !== "subagent" || !markerPresent()) return;
+    // All loop launches have a run directory. Only historical launches write loop-pi-proto.
+    const dir = runDir();
+    if (event.toolName !== "subagent" || !dir) return;
     const input = event.input as Record<string, unknown>;
     // pi-subagents 0.77.0 flattens `options` only inside execute: read every field through the same
     // merged view the guard uses. A malformed `options` is left to the package, which refuses it.
@@ -872,7 +868,6 @@ export default function (pi: ExtensionAPI) {
     }
     if (conflicting) return;
     patchCalls.set(event.toolCallId, { lane: governed.lane, task: governed.task });
-    const dir = runDir()!;
     const brief = parseLaneBrief(input.task);
     if (!brief || (fields.isolation !== "worktree" && fields.worktree !== true)) {
       // Defaults are resolved inside pi-subagents after this hook; bind naming even when worktree
@@ -1068,7 +1063,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.events.on(LOOP_CLOSEOUT_EVENT, (data) => {
-    if (!markerPresent()) return;
+    if (!runDir()) return;
     const d = data as { lines?: unknown; pending?: unknown } | null;
     const work = sweep()
       .then(async ({ line, recorded }) => {

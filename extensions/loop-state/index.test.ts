@@ -138,7 +138,12 @@ test("dispatch then return are appended with by=ext, base from git and the lane-
     runId: "run1", sessionId: SESS, toolCallId: "tc1", success: true,
     results: [{ agent: "worker", status: "completed", summary: LANE_RETURN("complete") }],
   });
-  const log = await until(() => events(r.log).length >= 2 && events(r.log));
+  // A root settling on this completion must see both writes on its first digest read.
+  const pending: Promise<unknown>[] = [];
+  h.emit("loop-state:before-digest", { pending });
+  await Promise.all(pending);
+  const log = events(r.log);
+  assert.equal(log.length, 2);
   assert.equal(log[0].ev, "dispatch");
   assert.deepEqual(
     { by: log[0].by, lane: log[0].lane, task: log[0].task, agent: log[0].agent, run: log[0].run, base: log[0].base, deadline: log[0].deadline },

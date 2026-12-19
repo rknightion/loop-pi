@@ -199,14 +199,19 @@ const ROOT_ONLY_PUSH: { name: string; command: string }[] = [
   { name: "a git alias body that cannot be lexed", command: `git -c "alias.up=push '" up origin main` },
 ];
 
-// The root may delete a run's red-proof scratch branch (run.md tells it to); nothing else.
-const RED_PROOF_DELETE_ALLOW: string[] = [
-  "git push origin --delete run-20261205-1/i472-red-never-merge",
-  "git push --delete origin run-20261205-1/i472-red-never-merge",
-  "git push -d origin run-20261205-1/a-red-never-merge run-20261205-1/b-red-never-merge",
-  "git push origin --delete refs/heads/run-20261205-12/lane/x-red-never-merge",
+// Only the root may delete its own run's scratch branches.
+const SCRATCH_DELETE_ALLOW: [string, string][] = [
+  ["run-20261205-1", "git push origin --delete run-20261205-1/i472-red-never-merge"],
+  ["run-20261205-1", "git push --delete origin run-20261205-1/i472-red-never-merge"],
+  ["run-20261205-1", "git push -d origin run-20261205-1/a-red-never-merge run-20261205-1/b-red-never-merge"],
+  ["run-20261205-12", "git push origin --delete refs/heads/run-20261205-12/lane/x-red-never-merge"],
+  ["run-20261205-1", "git push origin --delete run-20261205-1/a-measure-never-merge refs/heads/run-20261205-1/b-baseline-never-merge"],
 ];
-const RED_PROOF_DELETE_DENY: string[] = [
+const SCRATCH_DELETE_DENY: string[] = [
+  "git push origin --delete scratch/a-measure-never-merge",
+  "git push origin --delete refs/heads/run-20261205-12/a-red-never-merge",
+  "git push origin --delete run-20261205-1/a-measure-never-merge run-20261205-12/b-red-never-merge",
+  "git push --force-with-lease --delete origin run-20261205-1/a-measure-never-merge",
   "git push origin --delete run-20261205-1/i472",
   "git push origin --delete main",
   "git push origin --delete run-20261205-1/a-red-never-merge feature",
@@ -221,19 +226,19 @@ const RED_PROOF_DELETE_DENY: string[] = [
   "git push --delete run-20261205-1/i472-red-never-merge",
 ];
 
-for (const command of RED_PROOF_DELETE_ALLOW) {
-  test(`red-proof branch delete: ${command} [root allowed]`, () => {
-    assert.equal(evaluateBashCommand(command, "root").block, false, command);
+for (const [run, command] of SCRATCH_DELETE_ALLOW) {
+  test(`scratch branch delete: ${command} [root allowed]`, () => {
+    assert.equal(evaluateBashCommand(command, "root", 0, { scratchRun: () => run }).block, false, command);
   });
-  test(`red-proof branch delete: ${command} [lane refused]`, () => {
-    assert.equal(evaluateBashCommand(command, "lane").block, true, command);
+  test(`scratch branch delete: ${command} [lane refused]`, () => {
+    assert.equal(evaluateBashCommand(command, "lane", 0, { scratchRun: () => run }).block, true, command);
   });
 }
 
-for (const command of RED_PROOF_DELETE_DENY) {
+for (const command of SCRATCH_DELETE_DENY) {
   for (const role of ["root", "lane"] as Role[]) {
     test(`other deletes stay refused: ${command} [${role}]`, () => {
-      assert.equal(evaluateBashCommand(command, role).block, true, command);
+      assert.equal(evaluateBashCommand(command, role, 0, { scratchRun: () => "run-20261205-1" }).block, true, command);
     });
   }
 }

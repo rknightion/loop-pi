@@ -99,7 +99,7 @@ function root() {
   rootExtension(api as any);
   let n = 0;
   const call = (toolName: string, input: Record<string, unknown>) => fire(handlers, "tool_call", { toolCallId: `c${++n}`, toolName, input });
-  return { handlers, call, fire: (event: string, payload: Record<string, unknown> = {}) => fire(handlers, event, payload) };
+  return { api, handlers, call, fire: (event: string, payload: Record<string, unknown> = {}) => fire(handlers, event, payload) };
 }
 
 function lane(binding: unknown) {
@@ -111,6 +111,19 @@ function lane(binding: unknown) {
 }
 
 const blocked = (result: any) => result?.block === true;
+
+test("a root may delete scratch branches only in the named run folder", async () => {
+  process.env.LOOP_PI_RUN_DIR = legacyRunDir;
+  const r = root();
+  const del = (branch: string) => r.call("bash", { command: `git push origin --delete ${branch}` });
+  const measurement = "run-20261205-1/a-measure-never-merge";
+  assert.ok(blocked(await del(measurement)));
+  r.api.events.on("loop-continuation:query-launch", (data) => {
+    (data as { reply: (launch: unknown) => void }).reply({ reportPath: join(cwd, "codex", "run-20261205-1", "CLOSEOUT.md") });
+  });
+  assert.equal(blocked(await del(measurement)), false);
+  assert.ok(blocked(await del("run-20261205-2/a-red-never-merge")));
+});
 
 // --- root: edit/write into the run dir and the authority registry -------------------------------
 

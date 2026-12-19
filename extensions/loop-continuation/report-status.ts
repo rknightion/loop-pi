@@ -1,11 +1,12 @@
 // When a closeout counts (seam S2). The function and field names keep the "report" spelling of the
 // persisted launch state; the path is the launch's closeout. The v3 rules (file, header, sections)
-// apply to every run. A charter that says `protocol: v4` and not `loop-land: off` adds the landing
+// apply to charter launches. A run folder checks its own name and protocol.
+// A charter that says `protocol: v4` and not `loop-land: off` adds the landing
 // ledger rule below; any other charter is judged by the v3 rules alone.
 
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { LaunchInfo } from "./launch-detect.ts";
 
 const HEADER_RE = /^# Closeout: \S+ loop(\d+) · Charter: [0-9a-f]{64}$/;
@@ -14,7 +15,6 @@ const REQUIRED_SECTIONS = ["## Landed", "## Parked", "## For ratification", "## 
 const LEADING_DECORATION_RE = /^[\s*_`>-]+/;
 const TRAILING_DECORATION_RE = /[\s.!*_`)]+$/;
 const PAUSED_RE = /^PAUSED: .+$/;
-const WAITING_RE = /^WAITING: .+ until (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?Z)$/;
 
 function normalizePath(p: string): string {
   const isAbsolute = p.startsWith("/");
@@ -409,6 +409,16 @@ export function reportStatus(launch: LaunchInfo | null, cwd: string | null): Rep
   if (!Number.isNaN(launchEpoch) && st.mtimeMs <= launchEpoch) {
     return { counts: false, whyNot: "predates the launch (it was last written before this run started)" };
   }
+  if (launch.mode === "folder") {
+    const report = readRegularFile(path, 4096, false);
+    if (!("text" in report)) return { counts: false, whyNot: "cannot be read" };
+    const [title, version] = report.text.split(/\r?\n/);
+    if (!title.startsWith("# Closeout: ") || !title.endsWith(` ${basename(dirname(path))}`) ||
+        version !== `protocol: ${launch.protocol}`) {
+      return { counts: false, whyNot: "does not match the launched run and protocol" };
+    }
+    return { counts: true, whyNot: null };
+  }
   let content: string;
   try {
     content = readFileSync(path, "utf8");
@@ -442,7 +452,7 @@ export function reportCounts(launch: LaunchInfo | null, cwd: string | null): boo
   return reportStatus(launch, cwd).counts;
 }
 
-export type FinalMarker = "paused" | "waiting" | null;
+export type FinalMarker = "paused" | null;
 
 /**
  * The last non-empty line of `lastMessage` with markdown decoration removed: leading
@@ -461,14 +471,5 @@ export function finalMarker(lastMessage: string | null): FinalMarker {
   const line = lastMarkerLine(lastMessage);
   if (line === null) return null;
   if (PAUSED_RE.test(line)) return "paused";
-  if (WAITING_RE.test(line)) return "waiting";
   return null;
-}
-
-/** The UTC deadline captured from a current `WAITING: … until <deadline>` last line, or null. */
-export function waitingDeadline(lastMessage: string | null): string | null {
-  const line = lastMarkerLine(lastMessage);
-  if (line === null) return null;
-  const m = WAITING_RE.exec(line);
-  return m ? m[1] : null;
 }
