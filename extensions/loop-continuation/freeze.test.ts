@@ -3,7 +3,7 @@
 // the scripted faux provider.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanupAll, FAUX_EXTENSION, ROOT_EXTENSION, startPiRpc, writeFauxScript } from "../loop-wait/test-helpers.ts";
@@ -248,6 +248,75 @@ test("a run folder releases for timers and lanes, nudges on idle and stops on it
     assert.deepEqual(await stop(), {}, "the matching closeout releases the turn");
   } finally {
     pi.restore();
+  }
+});
+
+test("folder query and idle wake agree on authority, closeout and restored protocol", async () => {
+  for (const protocol of ["v5", "v5.5"]) {
+    const f = loopFixture();
+    const pi = await fakePi({ agentDir: f.agentDir, cwd: f.repo, runDir: f.runDir });
+    try {
+      pi.bus.set("loop-wait:query-timers", [(d: any) => d.reply([])]);
+      pi.bus.set("loop-wait:query-watchers", [(d: any) => d.reply([])]);
+      await pi.input(`Run protocol ${protocol}: use ${folder}/ for this run.`);
+      const saved = pi.entries.at(-1)!;
+      const dir = join(f.repo, folder);
+      mkdirSync(dir);
+      const report = join(dir, "CLOSEOUT.md");
+      const authority = join(dir, "AUTHORITY.md");
+      const identity = "example run-20261001-1";
+      const other = protocol === "v5" ? "v5.5" : "v5";
+      const writeReport = (name = identity, version = protocol) => {
+        writeFileSync(report, `# Closeout: ${name}\nprotocol: ${version}\n`);
+        const later = new Date(Date.now() + 1_000);
+        utimesSync(report, later, later);
+      };
+      const check = async (label: string, expected: boolean, data = saved.data) => {
+        // Each case starts its own idle nudge chain.
+        pi.handlers.get("session_start")!({}, pi.ctx([{ type: "custom", ...saved, data }]));
+        let closed: boolean | undefined;
+        pi.emit("loop-continuation:query-launch", { closed: true, reply: (r: any) => (closed = r.closed) });
+        const turn = await pi.handlers.get("agent_before_settle")!(
+          { outcome: "completed", entries: [], context: { contextMessages: [{ role: "assistant", content: "" }] } }, pi.ctx(),
+        );
+        assert.equal(closed, expected, `${protocol} ${label}`);
+        if (expected) assert.deepEqual(turn, {}, label);
+        else assert.equal(turn.entries[0].details.reason, "idle", label);
+      };
+      writeReport();
+      writeFileSync(authority, `# Authority: ${identity}\nprotocol: ${other}\n`);
+      await check("authority version mismatch", false);
+      const valid = `# Authority: ${identity}\nprotocol: ${protocol}\n`;
+      writeFileSync(authority, valid);
+      await check("matched", true);
+      writeReport(identity, other);
+      await check("closeout version mismatch", false);
+      writeReport("different run-20261001-1");
+      await check("wrong repository", false);
+      writeReport(" run-20261001-1");
+      await check("empty repository", false);
+      writeReport();
+      writeFileSync(authority, valid.replace("1001-1", "1001-2"));
+      await check("wrong authority run", false);
+      writeFileSync(authority, "");
+      await check("empty authority", false);
+      rmSync(authority);
+      await check("absent authority", protocol === "v5");
+      const target = join(dir, "other");
+      writeFileSync(target, valid);
+      symlinkSync(target, authority);
+      await check("linked authority", false);
+      rmSync(authority);
+      mkdirSync(authority);
+      await check("directory authority", false);
+      rmSync(authority, { recursive: true });
+      writeReport(identity, "v6");
+      writeFileSync(authority, valid.replace(protocol, "v6"));
+      const data = { ...saved.data, launch: { ...saved.data.launch, protocol: "v6" } };
+      await check("unsupported restored version", false, data);
+    } finally {
+      pi.restore();
+    }
   }
 });
 

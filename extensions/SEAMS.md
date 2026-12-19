@@ -980,7 +980,7 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   `Deadline:`, else `deadlineAt`, else `timeoutMs`) and cancels it on `subagent:async-complete` by
   run id.
 - A root started with `LOOP_PI_RUN_DIR` can opt into turn continuation with an owner prompt
-  starting `Run protocol v5:`. Name the repository's `codex/run-<YYYYMMDD>-<n>/` in the prompt
+  starting `Run protocol v5:` or `Run protocol v5.5:`. Name the repository's `codex/run-<YYYYMMDD>-<n>/` in the prompt
   to bind its closeout. The binding survives a session restart. The closeout must postdate
   launch and its title and protocol must match that run. It supplies no charter, standing
   authority or legacy state log. Plain sessions and children stay outside this path.
@@ -1233,6 +1233,10 @@ source sends a `loop-*` custom message type the set does not name.
   judged by the v3 rules alone.
   - For a named run folder, the closeout is a regular file written after launch. Its first line is
     `# Closeout: <repo> <run folder name>` and its second line is `protocol: <launched version>`.
+    Only v5 and v5.5 count, including after a restart. The sibling `AUTHORITY.md` must be a
+    readable regular file with no symlink. Its first line is `# Authority: <repo> <run folder name>`
+    and its second line is the same protocol line. Both titles must name the launched folder
+    and the same non-empty repository token. Only v5 may omit the authority file.
   - For a charter, the closeout is a regular file (not a link) written after the launch. Line 1
     is `# Closeout: <repo> loop<N> · Charter: <64 hex>` with the launch's loop number, and each of
     `## Landed`, `## Parked`, `## For ratification` and `## Notes` is a line of its own.
