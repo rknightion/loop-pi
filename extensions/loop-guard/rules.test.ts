@@ -1368,3 +1368,74 @@ test("bare xargs --max-lines does not swallow the following command", () => {
     }
   }
 });
+
+test("sudo execution flags (-k, -h host, -T) unwrap commands and stdin shells while bare -h/-l stay non-executing", () => {
+  for (const role of ["root", "lane"] as const) {
+    for (const command of [
+      "printf 'git push --force\\n' | sudo -k -s",
+      "printf 'git push --force\\n' | sudo -ks",
+      "sudo -k gh secret set RELEASE_PLEASE_TOKEN",
+      "sudo --reset-timestamp gh secret set RELEASE_PLEASE_TOKEN",
+      "sudo -h build-host git push --force",
+      "sudo -hbuild-host git push --force",
+      "sudo --host=build-host git push --force",
+      "sudo -T 30 git push --force",
+      "printf 'git push --force\\n' | sudo -h build-host -s",
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role} should block: ${command}`);
+    }
+    for (const command of [
+      "sudo -k ls",
+      "sudo -h",
+      "printf 'git push --force\\n' | sudo -h",
+      "printf 'git push --force\\n' | sudo -k",
+      "printf 'git push --force\\n' | sudo -l",
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, false, `${role} should allow: ${command}`);
+    }
+  }
+});
+
+test("extra positional process substitution ($1) on bash is not executed as a script", () => {
+  for (const role of ["root", "lane"] as const) {
+    const allowed = evaluateBashCommand("bash <(printf 'echo safe') <(printf 'gh secret set RELEASE_PLEASE_TOKEN')", role);
+    assert.equal(allowed.block, false, `${role} should allow inert $1 process substitution`);
+    const blocked = evaluateBashCommand("bash <(printf 'echo safe') <(git push --force)", role);
+    assert.equal(blocked.block, true, `${role} should still block dangerous command inside $1 process substitution`);
+  }
+});
+
+test("brace-group directory changes survive a following subshell in an && chain without leaking subshell cd", () => {
+  const lane = { cwd: "/tmp/repo", repoRoot: (dir: string) => (dir.startsWith("/tmp/repo") ? "/tmp/repo" : undefined) };
+  for (const role of ["root", "lane"] as const) {
+    for (const command of [
+      "{ cd codex; } && (true); git add notes.md",
+      "{ cd codex; } && (cd /tmp); git add notes.md",
+      "cd codex && (true); git add notes.md",
+    ]) {
+      const decision = evaluateBashCommand(command, role, 0, lane);
+      assert.equal(decision.block, true, `${role} should block: ${command}`);
+    }
+    const subshellIsolated = evaluateBashCommand("(cd codex); git add notes.md", role, 0, lane);
+    assert.equal(subshellIsolated.block, false, `${role} should not leak subshell cd`);
+  }
+});
+
+test("process-substitution script operand is separated from fd-0 < <(...) stdin data", () => {
+  for (const role of ["root", "lane"] as const) {
+    const allowed = evaluateBashCommand("bash <(printf 'cat') < <(printf 'git push --force')", role);
+    assert.equal(allowed.block, false, `${role} should allow inert stdin data when bash runs <(printf 'cat')`);
+    for (const command of [
+      "bash < <(printf 'git push --force')",
+      "bash -s < <(printf 'git push --force')",
+      "bash <(printf 'git push --force') < <(printf 'echo safe')",
+      "bash <(cat) < <(printf 'git push --force')",
+      "echo 'git push --force' | bash <(cat)",
+    ]) {
+      const decision = evaluateBashCommand(command, role);
+      assert.equal(decision.block, true, `${role} should block: ${command}`);
+    }
+  }
+});

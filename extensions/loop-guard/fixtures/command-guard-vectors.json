@@ -2389,6 +2389,477 @@
       ],
       "command": "gh pr merge 3 --squash",
       "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-echo-into-bash",
+      "rule": "revoked-secret",
+      "command": "echo 'gh secret set RELEASE_PLEASE_TOKEN' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-printf-into-sh",
+      "rule": "revoked-secret",
+      "command": "printf 'gh secret set %s\\n' DOCS_SYNC_PAT | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-heredoc-into-bash",
+      "rule": "revoked-secret",
+      "command": "bash <<'EOF'\ngh secret set RELEASE_PLEASE_TOKEN\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-herestring-into-bash-rcfile",
+      "rule": "revoked-secret",
+      "command": "bash --rcfile /dev/null <<< 'gh secret set RELEASE_PLEASE_TOKEN'",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-echo-into-bash-o-option",
+      "rule": "revoked-secret",
+      "command": "echo 'gh secret set RELEASE_PLEASE_TOKEN' | bash -o errexit",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-echo-e-newline-into-bash",
+      "rule": "revoked-secret",
+      "command": "echo -e 'echo hi\\ngh secret set RELEASE_PLEASE_TOKEN' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-echo-e-hex-escape-into-bash",
+      "rule": "revoked-secret",
+      "command": "echo -e 'gh \\x73ecret set RELEASE_PLEASE_TOKEN' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-printf-hex-escape-into-sh",
+      "rule": "revoked-secret",
+      "command": "printf 'gh s\\x65cret set RELEASE_PLEASE_TOKEN\\n' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-echo-into-sudo-s",
+      "rule": "revoked-secret",
+      "command": "echo 'gh secret set RELEASE_PLEASE_TOKEN' | sudo -s",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-brace-group-into-bash",
+      "rule": "revoked-secret",
+      "command": "{ printf 'gh secret set RELEASE_PLEASE_TOKEN\\n'; echo hi; } | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "revoked-secret-allow-echo-into-bash-script-file",
+      "rule": "revoked-secret",
+      "command": "echo 'gh secret set RELEASE_PLEASE_TOKEN' | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "revoked-secret-allow-printf-q-quoted-into-bash",
+      "rule": "revoked-secret",
+      "command": "printf 'echo %q\\n' 'gh secret set RELEASE_PLEASE_TOKEN' | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-echo-into-bash",
+      "rule": "codex-staging",
+      "cwd": "{repo}",
+      "command": "echo 'git add codex/notes.md' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-echo-from-codex-cwd-into-bash",
+      "rule": "codex-staging",
+      "cwd": "{repo}/codex",
+      "command": "echo 'git add notes.md' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-cd-codex-echo-into-bash",
+      "rule": "codex-staging",
+      "cwd": "{repo}",
+      "command": "cd codex && echo 'git add notes.md' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-echo-e-newline-into-bash",
+      "rule": "codex-staging",
+      "cwd": "{repo}",
+      "command": "echo -e 'echo hi\\ngit add codex/notes.md' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-printf-hex-escape-into-sh",
+      "rule": "codex-staging",
+      "cwd": "{repo}",
+      "command": "printf 'git add c\\x6fdex/notes.md\\n' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-herestring-into-bash-rcfile",
+      "rule": "codex-staging",
+      "cwd": "{repo}",
+      "command": "bash --rcfile /dev/null <<< 'git add codex/notes.md'",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-heredoc-into-bash",
+      "rule": "codex-staging",
+      "cwd": "{repo}",
+      "command": "bash <<'EOF'\ngit add codex/notes.md\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "codex-staging-allow-echo-from-docs-cwd-into-bash",
+      "rule": "codex-staging",
+      "cwd": "{repo}/docs",
+      "command": "echo 'git add codex/notes.md' | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "codex-staging-allow-echo-into-bash-script-file",
+      "rule": "codex-staging",
+      "cwd": "{repo}",
+      "command": "echo 'git add codex/notes.md' | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-echo-into-bash",
+      "rule": "native-config-dir",
+      "command": "echo 'CLAUDE_CONFIG_DIR=~/.claude claude' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-printf-hex-escape-into-sh",
+      "rule": "native-config-dir",
+      "command": "printf 'CLAUDE_C\\x4fNFIG_DIR=~/.claude claude\\n' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-herestring-into-bash-rcfile",
+      "rule": "native-config-dir",
+      "command": "bash --rcfile /dev/null <<< 'CLAUDE_CONFIG_DIR=~/.claude claude'",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-heredoc-into-bash",
+      "rule": "native-config-dir",
+      "command": "bash <<'EOF'\nexport CLAUDE_CONFIG_DIR=~/.claude\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "native-config-dir-allow-echo-scratch-into-bash",
+      "rule": "native-config-dir",
+      "command": "echo 'CLAUDE_CONFIG_DIR=~/.claude-scratch claude' | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "native-config-dir-allow-echo-into-bash-script-file",
+      "rule": "native-config-dir",
+      "command": "echo 'CLAUDE_CONFIG_DIR=~/.claude claude' | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-echo-into-bash",
+      "rule": "repl-unicode-escape",
+      "command": "echo \"node -e 'console.log(\\\"\\\\u001b[0m\\\")'\" | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-heredoc-into-bash",
+      "rule": "repl-unicode-escape",
+      "command": "bash <<'EOF'\npython3 -c 'print(\"\\u001b[0m\")'\nEOF",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-printf-rendered-into-bash",
+      "rule": "repl-unicode-escape",
+      "command": "printf 'python3 -c \"print(\\x27\\\\u00%sb[0m\\x27)\"\\n' 1 | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "repl-unicode-escape-allow-brace-escape-into-bash",
+      "rule": "repl-unicode-escape",
+      "command": "echo \"node -e 'console.log(\\\"\\\\u{1b}[0m\\\")'\" | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "repl-unicode-escape-allow-echo-into-bash-script-file",
+      "rule": "repl-unicode-escape",
+      "command": "echo \"node -e 'console.log(\\\"\\\\u001b[0m\\\")'\" | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-printf-hex-escaped-aws-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'a\\x77s --profile corpus-missing-root s3 ls\\n' | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-e-hex-escaped-aws-into-bash",
+      "rule": "aws-non-sso",
+      "command": "echo -e 'a\\x77s --profile corpus-missing-root s3 ls' | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-printf-split-aws-into-sh",
+      "rule": "aws-non-sso",
+      "command": "printf 'a%s --profile corpus-missing-root s3 ls\\n' ws | sh",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-backslash-escaped-aws-word",
+      "rule": "aws-non-sso",
+      "command": "a\\ws --profile corpus-missing-root s3 ls",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-quote-split-aws-word",
+      "rule": "aws-non-sso",
+      "command": "a'w's --profile corpus-missing-root s3 ls",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-printf-hex-escaped-aws-into-cat",
+      "rule": "aws-non-sso",
+      "command": "printf 'a\\x77s --profile corpus-missing-root s3 ls\\n' | cat",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-echo-into-sudo-s",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sudo -s",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-sudo-i",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sudo -i",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-sudo-long-shell",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sudo --shell",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-sudo-long-login",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sudo --login",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-sudo-user-s",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sudo -u root -s",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-herestring-into-sudo-s",
+      "rule": "aws-non-sso",
+      "command": "sudo -s <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-sudo-list",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sudo -l",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-sudo-s-with-command",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | sudo -s true",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-benign-echo-into-sudo-s",
+      "rule": "aws-non-sso",
+      "command": "echo 'hello' | sudo -s",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-process-substitution-with-args",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash <(cat) arg1 arg2",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-bash-rcfile-process-substitution-with-flags",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash --rcfile <(cat) --norc -ic true",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-echo-into-source-process-substitution",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | source <(cat)",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-bash-process-substitution-direct-echo",
+      "rule": "aws-non-sso",
+      "command": "bash <(echo 'aws --profile corpus-missing-root s3 ls')",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-bash-stdin-redirect-from-process-substitution",
+      "rule": "aws-non-sso",
+      "command": "bash < <(echo 'aws --profile corpus-missing-root s3 ls')",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-echo-into-bash-script-with-process-substitution-arg",
+      "rule": "aws-non-sso",
+      "command": "echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/null <(cat)",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-bash-process-substitution-direct-sso",
+      "rule": "aws-non-sso",
+      "command": "bash <(echo 'aws --profile corpus-sso.AdministratorAccess s3 ls')",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-brace-group-printf-first-into-bash",
+      "rule": "aws-non-sso",
+      "command": "{ printf 'aws --profile corpus-missing-root s3 ls\\n'; echo hi; } | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-brace-group-printf-second-into-bash",
+      "rule": "aws-non-sso",
+      "command": "{ echo hi; printf 'aws --profile corpus-missing-root s3 ls\\n'; } | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-brace-group-split-printf-into-bash",
+      "rule": "aws-non-sso",
+      "command": "{ printf 'a'; printf 'ws --profile corpus-missing-root s3 ls\\n'; } | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-brace-group-into-sudo-s",
+      "rule": "aws-non-sso",
+      "command": "{ printf 'aws --profile corpus-missing-root s3 ls\\n'; echo hi; } | sudo -s",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-subshell-printf-first-into-bash",
+      "rule": "aws-non-sso",
+      "command": "( printf 'aws --profile corpus-missing-root s3 ls\\n'; echo hi ) | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-subshell-split-printf-into-bash",
+      "rule": "aws-non-sso",
+      "command": "( printf 'a'; printf 'ws --profile corpus-missing-root s3 ls\\n' ) | bash",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-brace-group-benign-into-bash",
+      "rule": "aws-non-sso",
+      "command": "{ printf 'echo hi\\n'; echo 'echo bye'; } | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-brace-group-into-bash-script-file",
+      "rule": "aws-non-sso",
+      "command": "{ printf 'aws --profile corpus-missing-root s3 ls\\n'; echo hi; } | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-brace-group-inner-stdout-redirected",
+      "rule": "aws-non-sso",
+      "command": "{ printf 'aws --profile corpus-missing-root s3 ls\\n' >/dev/null; echo hi; } | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-brace-group-outer-stdout-redirected",
+      "rule": "aws-non-sso",
+      "command": "{ printf 'aws --profile corpus-missing-root s3 ls\\n'; echo hi; } >/dev/null | bash",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-export-bash-env-stdin-pipe-script",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-export-bash-env-stdin-herestring-script",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; bash /dev/null <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-assign-then-export-bash-env-stdin",
+      "rule": "aws-non-sso",
+      "command": "BASH_ENV=/dev/stdin; export BASH_ENV; bash /dev/null <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-declare-x-bash-env-stdin",
+      "rule": "aws-non-sso",
+      "command": "declare -x BASH_ENV=/dev/stdin; bash /dev/null <<< 'aws --profile corpus-missing-root s3 ls'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-export-bash-env-stdin-pipe-bash-c",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; echo 'aws --profile corpus-missing-root s3 ls' | bash -c 'echo hi'",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-export-env-stdin-sh-interactive",
+      "rule": "aws-non-sso",
+      "command": "export ENV=/dev/stdin; echo 'aws --profile corpus-missing-root s3 ls' | sh -i /dev/null",
+      "expect": "deny"
+    },
+    {
+      "id": "aws-non-sso-allow-export-bash-env-file-script",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/etc/bashenv; echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-export-then-unset-bash-env",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; unset BASH_ENV; echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-export-bash-env-overridden-by-prefix",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; echo 'aws --profile corpus-missing-root s3 ls' | BASH_ENV=/etc/bashenv bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-export-bash-env-cleared-by-env-i",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; echo 'aws --profile corpus-missing-root s3 ls' | env -i bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-export-bash-env-cleared-by-env-unset",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; echo 'aws --profile corpus-missing-root s3 ls' | env -u BASH_ENV bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-subshell-export-bash-env-does-not-leak",
+      "rule": "aws-non-sso",
+      "command": "( export BASH_ENV=/dev/stdin ); echo 'aws --profile corpus-missing-root s3 ls' | bash /dev/null",
+      "expect": "allow"
+    },
+    {
+      "id": "aws-non-sso-allow-export-bash-env-stdin-sso-profile",
+      "rule": "aws-non-sso",
+      "command": "export BASH_ENV=/dev/stdin; echo 'aws --profile corpus-sso.AdministratorAccess s3 ls' | bash /dev/null",
+      "expect": "allow"
     }
   ]
 }
