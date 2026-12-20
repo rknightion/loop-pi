@@ -3,7 +3,7 @@
 // orders are exercised. All homes, repositories and child state are disposable; no live model.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -297,6 +297,46 @@ test("markerless loop dispatches, resumes a repair in place, merges and reaps vi
     const receipt = JSON.parse(readFileSync(join(runDir, "teardown.json"), "utf8"));
     assert.ok(receipt.entries.some((entry: { path: string; outcome: string }) => entry.path === tree && entry.outcome === "removed"));
     assert.equal(existsSync(join(runDir, "loop-pi-proto")), false);
+  } finally {
+    await session.close();
+  }
+});
+
+test("a real session refuses a writer's own worktree when the brief header cannot be read", { timeout: 120_000 }, async () => {
+  const repo = freshDir("lw-header-repo-");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 }).trim();
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "test");
+  git(repo, "config", "commit.gpgsign", "false");
+  writeFileSync(join(repo, "seed"), "seed\n");
+  git(repo, "add", "seed");
+  git(repo, "commit", "-qm", "init");
+  // No `loop-pi-proto` marker, as in a current run: the guard's header rule is off.
+  const runDir = freshDir("lw-header-run-");
+  const agentDir = freshDir("lw-header-home-");
+  const subRoot = freshDir("lw-header-sub-");
+  mkdirSync(join(agentDir, "agents"));
+  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [PI_SUBAGENTS_PACKAGE_DIR], subagents: { agentExcludeDirs: ["~/.agents"] } }));
+  writeFileSync(join(agentDir, "agents", "worker.md"), [
+    "---", "name: worker", "description: Header refusal regression", "tools: bash", "extensions: []",
+    `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "", "worker",
+  ].join("\n"));
+  adoptNopushLauncher(agentDir);
+  const script = writeFauxScript([
+    { match: "SPAWN_BAD_HEADER", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: "Lane: L1 · Task: T1 · Tier: standard\nLanding: returns candidate\nObjective: NEVER_RUNS", worktree: true } }] },
+    { match: ".*", text: "ok" },
+  ]);
+  const session = startPiRpc({ extensions: [FAUX_EXTENSION, GUARD, WORKTREES], fauxScriptPath: script, agentDir, subagentTempRoot: subRoot, cwd: repo, sessionArgs: [], extraArgs: ["--exclude-tools", "subagents_enable"], env: { LOOP_PI_RUN_DIR: runDir } });
+  try {
+    session.send({ id: "spawn", type: "prompt", message: "SPAWN_BAD_HEADER" });
+    const refused = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent", 60_000);
+    assert.equal(refused.isError, true, JSON.stringify(refused.result));
+    assert.match(JSON.stringify(refused.result), /Lane: <id> · Task: <ID> \(<title>\) · Tier: routine\|guarded/);
+    assert.equal(existsSync(join(runDir, "worktrees")), false);
+    const runs = join(subRoot, "async-subagent-runs");
+    assert.deepEqual(existsSync(runs) ? readdirSync(runs) : [], [], "no child was started");
+    assert.equal(git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)!.length, 1);
   } finally {
     await session.close();
   }
