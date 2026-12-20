@@ -1499,6 +1499,16 @@ authoritative for admits, dispatches, returns, parks and budgets. No authority i
 model summary. Continuation still freezes the accepted charter text, its SHA-256 and source path at arm
 (`rootContext`), and close-out checks the charter against them.
 
+pi's update prompt preserves everything in the previous summary, with no length limit. When a loop root's
+(a launch with a state log, never `PI_SUBAGENT_CHILD=1`) previous summary is over 40,000 characters,
+loop-state's `session_before_compact` handler runs pi's exported `compact()` itself, through
+`ctx.modelRegistry.streamSimple`, with one added instruction: rewrite the whole summary in at most
+40,000 characters, drop finished work and point to the run folder's files (`loop-state/summary-limit.ts`).
+The limit is an instruction to the model, not a truncation. It runs after the return cap and harness-hold
+rewrites, and folds a split turn's prefix into that one request. An abort cancels the compaction; any
+other failure leaves it to pi's own compaction. pi records the result as extension-made
+(`fromHook`), so the next compaction does not carry its read and modified file lists forward.
+
 ## Durable return artifact
 
 The optional version-1 `return.artifact` field is an absolute nonempty path without NUL. It is extension-owned metadata from the sole native completion result, never projected from lane-authored return JSON or a notification body. Existing return fields, event framing and all twelve event schemas remain strict; readers accept only this additive optional field. The path names the complete resolved native package artifact after acceptance metadata extraction and terminal whitespace normalization. It is not the native display envelope, which appends a saved-output reference. The existing lane cap may retain an even larger original response behind its omission marker; that separate full copy and marker remain unchanged, and the package artifact is never presented as that original response. Missing or invalid native metadata leaves the field absent, never invents a path. The CLI and catalogue reader validate its type without dereferencing it. Producers must ship only after the compatible reader has been adopted.
