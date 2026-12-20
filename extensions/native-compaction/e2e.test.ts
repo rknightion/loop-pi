@@ -60,7 +60,8 @@ async function harness(opts: Opts = {}) {
   const settings = (enabled: boolean) => writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
     retry: { enabled: false, provider: { maxRetries: 0 } },
     compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 2000 },
-    loopPi: { nativeCompaction: { enabled } },
+    // The lane guard renames a model outside the family, which would keep its requests from being reused.
+    loopPi: { nativeCompaction: { enabled }, modelFamily: { provider: "fixture", pattern: "^fixture$", name: "fixture" } },
   }));
   settings(opts.enabled ?? true);
   let file: string | undefined;
@@ -280,6 +281,8 @@ test("a lane compacts natively at the lanes' speed tier", { timeout: 60_000 }, a
     assert.equal((await pi.compact()).success, true);
     assert.equal(h.seen.at(-1)!.kind, "compact");
     assert.equal(h.seen.at(-1)!.body.service_tier, "priority");
+    const turns = h.seen.filter((r) => r.kind === "turn");
+    assert.deepEqual(h.seen.at(-1)!.body.tools, turns.at(-1)!.body.tools, "the lane's own request is reused");
     const next = await pi.prompt("THIRD-MESSAGE");
     assert.deepEqual(next.input.find((i) => i.type === "compaction"), checkpoint(1));
     assert.equal(next.service_tier, "priority");
