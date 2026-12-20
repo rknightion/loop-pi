@@ -145,7 +145,7 @@ test("other launches are left alone: no isolation, an unsupported landing, no br
     for (const [task, extra] of [
       [brief("L1", "T1"), {}],
       [brief("L1", "T1", "tracker-only"), { isolation: "worktree" }],
-      ["Objective: no header\nLanding: returns candidate", { isolation: "worktree" }],
+      ["Objective: no header\nLanding: returns candidate", {}],
     ] as const) {
       const { input } = await s.launch(task, { ...extra });
       assert.equal(input.cwd, undefined, task);
@@ -161,6 +161,70 @@ test("other launches are left alone: no isolation, an unsupported landing, no br
     assert.equal(input.isolation, "worktree", "a plain session keeps pi-subagents' own worktree");
   } finally {
     plain.restore();
+  }
+});
+
+test("a writer lane asked for its own worktree with an unreadable header is refused with the header to use", async () => {
+  // No `loop-pi-proto` marker: the loop-guard header rule is off, so this hook is the only refusal.
+  const s = setup({ marker: false });
+  try {
+    for (const text of [
+      "Lane: L1 · Task: T1 · Tier: standard\nLanding: returns candidate",
+      "Landing: returns candidate\nLane: L1 · Task: T1 · Tier: guarded",
+      "Lane: L1 · Task: macOS #619 · Tier: routine\nLanding: returns candidate",
+      "Objective: no header\nLanding: returns candidate",
+    ]) {
+      for (const agent of IMPLEMENTATION_AGENTS) {
+        for (const extra of [{ worktree: true }, { isolation: "worktree" }, { options: { worktree: true } }]) {
+          const { input, result } = await s.launch(text, { agent, ...extra });
+          const what = `${agent} ${JSON.stringify(extra)} ${text}`;
+          assert.equal(result?.block, true, `${what} must be refused`);
+          assert.ok(String(result?.reason).includes("Lane: <id> · Task: <ID> (<title>) · Tier: routine|guarded"), String(result?.reason));
+          assert.match(String(result?.reason), /Landing: returns candidate/);
+          assert.deepEqual(input, { agent, task: text, ...extra }, "a refused call is not healed or rewritten");
+        }
+      }
+    }
+    assert.equal(existsSync(join(s.runDir, "worktrees")), false, "a refusal allocates nothing");
+
+    const kept = await s.launch(brief("L1", "T1"), { worktree: true });
+    assert.equal(kept.result, undefined);
+    assert.equal(kept.input.cwd, s.path("L1"));
+    assert.equal(kept.input.worktree, false, "a readable header keeps the lane's worktree");
+  } finally {
+    s.restore();
+  }
+});
+
+test("an unreadable header is left alone without a writer's own worktree", async () => {
+  const s = setup({ marker: false });
+  const bad = "Lane: L1 · Task: macOS #619 · Tier: standard\nLanding: returns candidate";
+  try {
+    for (const extra of [
+      { agent: "scout", worktree: true },
+      { agent: "reviewer", isolation: "worktree" },
+      { agent: "worker" },
+      { agent: "composer", worktree: false },
+      { agent: "senior", isolation: "none" },
+      { agent: "worker", worktree: true, workflow: "example" },
+      { agent: "worker", worktree: true, workflowScript: "example" },
+      { agent: "worker", worktree: true, tasks: [] },
+      { agent: "worker", worktree: true, chain: [] },
+    ]) {
+      const { input, result } = await s.launch(bad, extra);
+      assert.equal(result, undefined, JSON.stringify(extra));
+      assert.deepEqual(input, { task: bad, ...extra });
+    }
+    for (const action of ["resume", "status"]) {
+      const call = { type: "tool_call", toolName: "subagent", toolCallId: `bad-${action}`, input: { action, id: "no-such-run", agent: "worker", task: bad, worktree: true } };
+      assert.equal(await s.handlers.get("tool_call")!(call, s.ctx), undefined, action);
+    }
+    delete process.env.LOOP_PI_RUN_DIR;
+    const { input, result } = await s.launch(bad, { worktree: true });
+    assert.equal(result, undefined, "a session outside a loop is untouched");
+    assert.deepEqual(input, { agent: "worker", task: bad, worktree: true });
+  } finally {
+    s.restore();
   }
 });
 

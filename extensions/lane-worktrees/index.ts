@@ -9,6 +9,7 @@
 // lane/task/run mapping in extension state. Brief text and guard-owned `extensionBindings` stay intact.
 // Governed `worker`, `composer`, `senior` and `senior-escalation` launches never take the native path: they are
 // refused unless retained (worktree:true plus a Landing line, or a cwd inside the lane's kept tree).
+// In a loop run, those agents asking for their own worktree with an unreadable header are refused too.
 //
 // A worktree with uncommitted changes (`git status --porcelain` not empty) is never removed: it is
 // kept and named "kept dirty" in the warning and the sweep line. After a session start (reload or
@@ -26,7 +27,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { CustomEntry, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { deriveLogPath, parseBrief } from "../loop-state/core.ts";
-import { IMPLEMENTATION_AGENTS, landParkEvents, laneBranch, lanePath, launchedRunId, nativeLaneKey, parseLaneBrief, safeLaneId, STATE_CUSTOM_TYPE, unretainedLaneReason } from "./core.ts";
+import { IMPLEMENTATION_AGENTS, landParkEvents, laneBranch, lanePath, launchedRunId, nativeLaneKey, parseLaneBrief, safeLaneId, STATE_CUSTOM_TYPE, unreadableHeaderReason, unretainedLaneReason } from "./core.ts";
 import { relativeGitdir } from "./metadata.ts";
 import { captureLanePatches, decideLanePatches, type PatchRun } from "./retention.ts";
 import { registerScratch, RECEIPT_FILE, SCRATCH_KINDS, teardown, type ReceiptEntry } from "./teardown.ts";
@@ -853,7 +854,13 @@ export default function (pi: ExtensionAPI) {
     if (fields.workflow !== undefined || fields.workflowScript !== undefined || fields.tasks !== undefined || fields.chain !== undefined) return;
     const conflicting = (fields.isolation === "worktree" && fields.worktree === false) || (fields.isolation !== undefined && fields.isolation !== "worktree");
     const governed = parseBrief(input.task);
-    if (!governed) return;
+    if (!governed) {
+      // Without a header nothing below can retain the tree: the package makes its own and deletes it on return.
+      if (IMPLEMENTATION_AGENTS.has(input.agent) && (fields.isolation === "worktree" || fields.worktree === true)) {
+        return { block: true, reason: unreadableHeaderReason(input.agent, input.task) };
+      }
+      return;
+    }
     // A governed implementation lane that this hook will not retain runs in the shared checkout or in a
     // package worktree removed at completion. Fail closed, conflicting shapes included: only a launch
     // rewritten into a retained tree, or one that names a cwd inside this lane's retained tree, proceeds.

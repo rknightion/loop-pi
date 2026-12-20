@@ -27,7 +27,7 @@
 
 import { posix } from "node:path";
 import type { GateDeclarations } from "./gates.ts";
-import { parseBrief } from "../loop-state/core.ts";
+import { BRIEF_HEADER_FORM, parseBrief } from "../loop-state/core.ts";
 import { subagentCallView, subagentFields } from "./subagent-view.ts";
 import { guardBlock, stripGuardPrefix } from "./guard-tag.ts";
 
@@ -4272,9 +4272,6 @@ export function evaluateSubagentCall(raw: SubagentInput, roster: ReadonlySet<str
   }
   return allow();
 }
-
-/** The exact first line of a lane brief, as loop-state and lane-worktrees parse it. */
-export const BRIEF_HEADER_FORM = "Lane: <id> · Task: <ID> (<title>) · Tier: routine|guarded";
 
 /** Armed-run rule: a launch whose first non-empty line `parseBrief` rejects is refused. Such a lane
  *  would be missing from the state log and from patch capture, with no signal to the root. Applies

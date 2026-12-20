@@ -2,7 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { parseBrief } from "../loop-state/core.ts";
+import { BRIEF_HEADER_FORM, parseBrief } from "../loop-state/core.ts";
 
 export const STATE_CUSTOM_TYPE = "lane-worktrees-state";
 
@@ -34,6 +34,16 @@ export function unretainedLaneReason(agent: string, lane: string): string {
     "`subagent {agent, task, worktree: true}` and put a `Landing: returns candidate` line in the brief " +
     "(`Landing: pushes branch <name>` and `Landing: lands-after-green` also qualify), or pass an explicit `cwd` inside this lane's " +
     "retained worktree. Scout and reviewer lanes need neither.";
+}
+
+/** The refusal for an implementation launch that asks for its own worktree but whose header cannot be read. */
+export function unreadableHeaderReason(agent: string, task: unknown): string {
+  const first = typeof task === "string" ? (task.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "") : "";
+  const seen = first.length > 100 ? `${first.slice(0, 100)}...` : first;
+  return `lane-worktrees: the brief header of this ${agent} launch cannot be read, so its worktree would not be retained and would be deleted ` +
+    `when the lane returns. The first non-empty line of \`task\` must be exactly \`${BRIEF_HEADER_FORM}\`: the \`Lane:\` line comes first, ` +
+    "Tier is only `routine` or `guarded`, ids have no spaces and the `(<title>)` is optional. Put `Landing: returns candidate` on a later line. " +
+    `Got: \`${seen}\`. Relaunch with the header corrected.`;
 }
 
 /** A lane id that is one safe path component and one git ref component. */
