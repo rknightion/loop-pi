@@ -81,7 +81,7 @@ test("pinned pi: the context hook is not on the compaction path, so compaction n
   assert.ok(session.includes('type: "session_before_compact"') && session.includes("_runDefaultCompaction(preparation"), "the same preparation object reaches the summariser after the hook");
 });
 
-test("compaction input: a held notice inside a loop-pi abort window is neutralised, others are untouched", () => {
+test("compaction input: a held notice inside a loop-pi abort window is neutralised, others are untouched", async () => {
   const r = root();
   r.fire("session_start");
   const outsideBefore = heldNotice(Date.now() - 60_000);
@@ -91,7 +91,7 @@ test("compaction input: a held notice inside a loop-pi abort window is neutralis
   const prefix = heldNotice(Date.now() + 2);
   const preparation = { messagesToSummarize: [user, outsideBefore, inside], turnPrefixMessages: [prefix], tokensBefore: 1 };
   const original = preparation.messagesToSummarize;
-  assert.equal(r.fire("session_before_compact", { preparation, reason: "manual" }), undefined, "the hook returns no cancel or custom compaction");
+  assert.equal(await r.fire("session_before_compact", { preparation, reason: "manual" }), undefined, "the hook returns no cancel or custom compaction");
   assert.notEqual(preparation.messagesToSummarize, original, "a new list: the stored messages are not edited");
   assert.equal(preparation.messagesToSummarize[0], user);
   assert.ok(preparation.messagesToSummarize[1].content.includes(HELD_COMPLETION_ACTION), "before the window: the owner's stop keeps its text");

@@ -27,17 +27,19 @@ export interface ResponsesServer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function startResponsesServer(scripts: Step[][], fallback: Step[], opts: { keepBodies?: boolean } = {}): Promise<ResponsesServer> {
+export async function startResponsesServer(scripts: Step[][], fallback: Step[], opts: { keepBodies?: boolean; respond?: (body: { input: { type?: string; role?: string; [key: string]: unknown }[] }) => Step[] } = {}): Promise<ResponsesServer> {
   const marks: Record<string, number> = {};
   const open = new Set<ServerResponse>();
   const kept: unknown[] = [];
   let served = 0;
   const server = createServer((req, res) => {
     let raw = "";
-    req.on("data", (chunk) => { if (opts.keepBodies) raw += chunk; });
+    req.on("data", (chunk) => { if (opts.keepBodies || opts.respond) raw += chunk; });
     req.on("end", async () => {
       if (opts.keepBodies) { try { kept.push(JSON.parse(raw)); } catch { kept.push(null); } }
-      const script = scripts[served++] ?? fallback;
+      // `respond` picks the script from the parsed request instead of its position.
+      const script = opts.respond?.(JSON.parse(raw)) ?? scripts[served] ?? fallback;
+      served++;
       open.add(res);
       res.on("close", () => open.delete(res));
       const failure = script.find((step): step is { httpError: number; headers?: Record<string, string> } => "httpError" in step);

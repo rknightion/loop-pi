@@ -19,6 +19,7 @@ import { awsProfileIsSso, bashProtectedPath, isLoopControlToolPath, protoActive,
 import { laneIdFromBrief, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush } from "./push-log.ts";
 import { capLaneAssistantMessage } from "../loop-state/return-cap.ts";
 import { readSpeed, tierHook } from "../speed/tier.ts";
+import { installNativeCompaction } from "../native-compaction/index.ts";
 import { guardBlock } from "./guard-tag.ts";
 
 export { isLoopControlToolPath };
@@ -193,6 +194,7 @@ export default function (pi: ExtensionAPI) {
   // The owner's lane speed (SEAMS "Speed"), read before every request so a /speed change in the root
   // applies from this lane's next request. No run dir or no file: the provider's default tier.
   pi.on("before_provider_request", tierHook("lane", () => readSpeed(runDir)?.lanes ?? "standard"));
+  pi.on("session_before_compact", installNativeCompaction(pi, { tier: () => readSpeed(runDir)?.lanes ?? "standard" }).compact);
   installRequestCeiling(pi);
   installRetryBackoff(pi);
 }

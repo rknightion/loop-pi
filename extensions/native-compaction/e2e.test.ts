@@ -1,0 +1,312 @@
+// Native compaction (SEAMS.md "Native compaction") end to end: real pi processes, pi's own OpenAI client,
+// compaction and session file, against a local scripted Responses server.
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { type Step, startResponsesServer } from "../call-timing/test-support/responses-server.ts";
+import { cleanupAll, freshDir, startPiRpc } from "../loop-guard/rpc-test-helpers.ts";
+import { nativeCompactionEnabled } from "./index.ts";
+
+const STATE = fileURLToPath(new URL("../loop-state/index.ts", import.meta.url));
+const LANE = fileURLToPath(new URL("../loop-guard/lane.ts", import.meta.url));
+after(() => cleanupAll());
+
+type Item = { type?: string; role?: string; [key: string]: unknown };
+type Body = { input: Item[]; tools?: unknown[]; tool_choice?: string; prompt_cache_key?: string; service_tier?: string };
+type Kind = "turn" | "compact" | "handover" | "pi-summary";
+
+const kindOf = (body: Body): Kind => {
+  if (body.input.at(-1)?.type === "compaction_trigger") return "compact";
+  const last = JSON.stringify(body.input.at(-1));
+  if (last.includes("Write a handover of this whole conversation")) return "handover";
+  return JSON.stringify(body.input).includes("context summarization assistant") ? "pi-summary" : "turn";
+};
+const response = (status: string, output: unknown[] = []) => ({
+  id: "resp_1", object: "response", created_at: 1, status, model: "fixture", output,
+  usage: status === "completed" ? { input_tokens: 10, output_tokens: 5, total_tokens: 15 } : null,
+});
+const reply = (...items: object[]): Step[] => [
+  { frame: { type: "response.created", response: response("in_progress") } },
+  ...items.map((item, output_index) => ({ frame: { type: "response.output_item.done", output_index, item } })),
+  { frame: { type: "response.completed", response: response("completed", items) } },
+];
+const say = (text: string) => reply({ id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] });
+const checkpoint = (n: number) => ({ id: `cmp_${n}`, type: "compaction", encrypted_content: `ENCRYPTED-${n}` });
+const refuse: Step[] = [{ http: 400, body: { error: { code: "refused", type: "invalid_request_error", message: "scripted refusal" } } }];
+
+interface Opts { extension?: string; enabled?: boolean; env?: Record<string, string>; answer?: Partial<Record<Kind, (n: number) => Step[]>> }
+
+async function harness(opts: Opts = {}) {
+  const seen: { kind: Kind; body: Body }[] = [];
+  const server = await startResponsesServer([], say("OK"), {
+    respond: (body) => {
+      const kind = kindOf(body);
+      seen.push({ kind, body });
+      const n = seen.filter((r) => r.kind === kind).length;
+      const standard = { turn: (i: number) => say(`REPLY-${i}`), compact: (i: number) => reply(checkpoint(i)), handover: () => say("HANDOVER-TEXT"), "pi-summary": () => say("PI-SUMMARY") };
+      return (opts.answer?.[kind] ?? standard[kind])(n);
+    },
+  });
+  const agentDir = freshDir("native-compaction-home-");
+  const cwd = freshDir("native-compaction-work-");
+  const sessions = freshDir("native-compaction-sessions-");
+  const provider = join(agentDir, "provider.ts");
+  writeFileSync(provider, `export default function (pi) {
+  pi.registerProvider("fixture", { baseUrl: ${JSON.stringify(server.baseUrl)}, apiKey: "test", api: "openai-responses",
+    models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }] });
+}`);
+  const settings = (enabled: boolean) => writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
+    retry: { enabled: false, provider: { maxRetries: 0 } },
+    compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 2000 },
+    loopPi: { nativeCompaction: { enabled } },
+  }));
+  settings(opts.enabled ?? true);
+  let file: string | undefined;
+  const open = () => {
+    const session = startPiRpc({
+      extensions: [provider, opts.extension ?? STATE],
+      extraArgs: ["--provider", "fixture", "--model", "fixture"],
+      sessionArgs: file ? ["--session", file] : ["--session-dir", sessions],
+      env: opts.env, agentDir, subagentTempRoot: freshDir(), cwd, fauxScriptPath: "",
+    });
+    const call = async (type: string, extra: object = {}) => {
+      const id = `${type}-${Math.random()}`;
+      session.send({ type, id, ...extra });
+      return session.waitFor((e) => e.type === "response" && e.id === id, 40_000);
+    };
+    return {
+      session,
+      prompt: async (message: string) => {
+        const settled = () => session.events.filter((e) => e.type === "agent_settled").length;
+        const before = settled();
+        await call("prompt", { message });
+        await session.waitFor(() => settled() > before, 30_000);
+        return seen.findLast((r) => r.kind === "turn")!.body;
+      },
+      compact: async (customInstructions?: string) => {
+        const result = await call("compact", { customInstructions });
+        file = ((await call("get_state")).data as { sessionFile: string }).sessionFile;
+        return result as unknown as { success: boolean; data?: { summary: string } };
+      },
+      close: () => session.close(),
+    };
+  };
+  const entries = () => readFileSync(file!, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((e) => e.type === "compaction");
+  return { open, seen, entries, settings, kinds: () => seen.map((r) => r.kind), close: () => server.close() };
+}
+
+const has = (body: Body, text: string) => JSON.stringify(body.input).includes(text);
+
+test("a checkpoint replaces the summary, survives a restart and is compacted again", { timeout: 120_000 }, async () => {
+  const h = await harness();
+  let pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    const turn = await pi.prompt("SECOND-MESSAGE");
+    assert.equal((await pi.compact()).success, true);
+    const sent = h.seen.at(-1)!;
+    assert.equal(sent.kind, "compact");
+    assert.ok(has(sent.body, "FIRST-MESSAGE"));
+    assert.deepEqual(sent.body.tools, turn.tools, "the model's own tools and instructions are reused");
+    assert.deepEqual(sent.body.input[0], turn.input[0]);
+    assert.equal(sent.body.prompt_cache_key, turn.prompt_cache_key);
+
+    const next = await pi.prompt("THIRD-MESSAGE");
+    assert.equal(next.input.filter((i) => i.type === "compaction").length, 1);
+    assert.deepEqual(next.input.find((i) => i.type === "compaction"), checkpoint(1));
+    const at = next.input.findIndex((i) => i.type === "compaction");
+    assert.ok(JSON.stringify(next.input[at + 1]).includes("loop_pi_notice"), "the model is told its exact values may be incomplete");
+    assert.ok(JSON.stringify(sent.body.input.at(-2)).includes("Carry forward"), "the request says what must survive");
+    const typed = next.input.filter((i) => i.role === "user").map((i) => JSON.stringify(i.content));
+    assert.ok(typed[0].includes("FIRST-MESSAGE") && typed.at(-1)!.includes("THIRD-MESSAGE"), "the user's own messages are kept word for word");
+    assert.ok(!has(next, "REPLY-1") && !has(next, "loop-pi native checkpoint"), "neither the old replies nor the marker is sent");
+    await pi.close();
+
+    pi = h.open();
+    const resumed = await pi.prompt("FOURTH-MESSAGE");
+    assert.deepEqual(resumed.input.find((i) => i.type === "compaction"), checkpoint(1));
+    assert.equal((await pi.compact()).success, true);
+    const again = h.seen.at(-1)!;
+    assert.equal(again.kind, "compact");
+    assert.deepEqual(again.body.input.find((i) => i.type === "compaction"), checkpoint(1));
+    assert.equal(again.body.input.filter((i) => JSON.stringify(i).includes("FIRST-MESSAGE")).length, 1);
+    const last = await pi.prompt("FIFTH-MESSAGE");
+    for (const text of ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH"]) {
+      assert.equal(last.input.filter((i) => JSON.stringify(i).includes(`${text}-MESSAGE`)).length, 1, `${text} is sent once`);
+    }
+    assert.deepEqual(last.input.filter((i) => i.type === "compaction"), [checkpoint(2)]);
+    assert.deepEqual(h.entries().map((e) => e.details.item.id), ["cmp_1", "cmp_2"]);
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("a resumed session can be compacted before its first request", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  let pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    await pi.compact();
+    await pi.prompt("THIRD-MESSAGE");
+    await pi.compact();
+    await pi.prompt("FOURTH-MESSAGE");
+    await pi.close();
+    pi = h.open();
+    assert.equal((await pi.compact()).success, true);
+    const { kind, body } = h.seen.at(-1)!;
+    assert.equal(kind, "compact");
+    assert.deepEqual(body.input.find((i) => i.type === "compaction"), checkpoint(2));
+    assert.ok(["developer", "system"].includes(body.input[0].role ?? ""));
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("a refused first checkpoint falls back to pi's summary", { timeout: 60_000 }, async () => {
+  const h = await harness({ answer: { compact: () => refuse } });
+  const pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    const result = await pi.compact();
+    assert.equal(result.success, true);
+    assert.ok(result.data!.summary.includes("PI-SUMMARY"), result.data!.summary);
+    assert.ok(has(await pi.prompt("THIRD-MESSAGE"), "PI-SUMMARY"));
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("a later refusal has the model write the checkpoint out as text", { timeout: 60_000 }, async () => {
+  const h = await harness({ answer: { compact: (n) => (n === 1 ? reply(checkpoint(1)) : refuse) } });
+  const pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    await pi.compact();
+    await pi.prompt("THIRD-MESSAGE");
+    const result = await pi.compact();
+    assert.equal(result.data?.summary, "HANDOVER-TEXT");
+    const handover = h.seen.at(-1)!;
+    assert.equal(handover.kind, "handover");
+    assert.equal(handover.body.tool_choice, "none");
+    assert.deepEqual(handover.body.input.find((i) => i.type === "compaction"), checkpoint(1));
+    const next = await pi.prompt("FOURTH-MESSAGE");
+    assert.ok(has(next, "HANDOVER-TEXT") && !next.input.some((i) => i.type === "compaction"));
+    assert.ok(!h.kinds().includes("pi-summary"), "pi's summariser never sees the marker");
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("when nothing can read the checkpoint the session is left as it was", { timeout: 60_000 }, async () => {
+  const h = await harness({ answer: { compact: (n) => (n === 1 ? reply(checkpoint(1)) : reply()), handover: () => refuse } });
+  const pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    await pi.compact();
+    await pi.prompt("THIRD-MESSAGE");
+    assert.equal((await pi.compact()).success, false);
+    assert.equal(h.entries().length, 1);
+    const next = await pi.prompt("FOURTH-MESSAGE");
+    assert.deepEqual(next.input.find((i) => i.type === "compaction"), checkpoint(1));
+    assert.ok(has(next, "THIRD-MESSAGE"));
+    assert.ok(!h.kinds().includes("pi-summary"));
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("turned off, a new session is untouched and one with a checkpoint moves back to text", { timeout: 90_000 }, async () => {
+  const off = await harness({ enabled: false });
+  let pi = off.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    assert.ok((await pi.compact()).data!.summary.includes("PI-SUMMARY"));
+    assert.ok(!off.kinds().includes("compact"));
+  } finally {
+    await pi.close();
+    await off.close();
+  }
+  const h = await harness();
+  pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    await pi.compact();
+    h.settings(false);
+    assert.deepEqual((await pi.prompt("THIRD-MESSAGE")).input.find((i) => i.type === "compaction"), checkpoint(1));
+    assert.equal((await pi.compact()).data?.summary, "HANDOVER-TEXT");
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("/compact with instructions writes text that follows them", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  const pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    await pi.compact();
+    await pi.prompt("THIRD-MESSAGE");
+    await pi.compact("KEEP-ONLY-THIS");
+    assert.ok(h.seen.at(-1)!.kind === "handover" && has(h.seen.at(-1)!.body, "KEEP-ONLY-THIS"));
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("a lane compacts natively at the lanes' speed tier", { timeout: 60_000 }, async () => {
+  const runDir = freshDir("native-compaction-run-");
+  writeFileSync(join(runDir, "speed.json"), JSON.stringify({ root: "standard", lanes: "fast" }));
+  const h = await harness({ extension: LANE, env: { PI_SUBAGENT_CHILD: "1", LOOP_PI_RUN_DIR: runDir } });
+  const pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    assert.equal((await pi.compact()).success, true);
+    assert.equal(h.seen.at(-1)!.kind, "compact");
+    assert.equal(h.seen.at(-1)!.body.service_tier, "priority");
+    assert.deepEqual((await pi.prompt("THIRD-MESSAGE")).input.find((i) => i.type === "compaction"), checkpoint(1));
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("the oldest user messages are dropped once they pass the budget", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  const pi = h.open();
+  try {
+    await pi.prompt("OLDEST " + "a".repeat(100_000));
+    await pi.prompt("MIDDLE " + "b".repeat(100_000));
+    await pi.prompt("NEWEST " + "c".repeat(100_000));
+    await pi.prompt("LATEST");
+    await pi.compact();
+    const [{ details }] = h.entries();
+    assert.deepEqual(details.retained.map((i: Item) => /OLDEST|MIDDLE|NEWEST|LATEST/.exec(JSON.stringify(i.content))?.[0]), ["MIDDLE", "NEWEST", "LATEST"]);
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("only an explicit false turns it off", () => {
+  assert.equal(nativeCompactionEnabled({}), true);
+  assert.equal(nativeCompactionEnabled(null), true);
+  assert.equal(nativeCompactionEnabled({ loopPi: { nativeCompaction: { enabled: "no" } } }), true);
+  assert.equal(nativeCompactionEnabled({ loopPi: { nativeCompaction: { enabled: false } } }), false);
+});

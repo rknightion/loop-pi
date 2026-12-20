@@ -1494,10 +1494,39 @@ The frozen version-1 state-log bodies are `watch {op: "start" | "stop", what: st
 
 The protocol event table is owned by the protocol source. No authority fences, budgets, pins or model selection are changed.
 
+## Native compaction
+
+`extensions/native-compaction/` is installed by loop-state (root) and loop-guard/lane.ts (children). pi
+still decides when to compact and what to keep. For a model on the `openai-responses` API,
+`session_before_compact` sends the history pi would have summarised with a trailing
+`{type: "compaction_trigger"}` item, and OpenAI answers with one encrypted `compaction` item. A message just
+before the trigger says what must survive: without it, checkpoints recalled fewer ids and reasons than a
+text summary and stated more of them wrongly.
+
+- **Request.** It reuses the last agent request's instructions, tools, effort and cache key, and takes
+  the speed tier of its role (`speed/tier.ts`), because requests through `ctx.modelRegistry` never reach
+  `before_provider_request`. In the root it runs after the return cap and harness-hold rewrites.
+- **Kept beside it.** As Codex does, the user's own messages (a lane's brief included) are kept word for
+  word ahead of the checkpoint, newest first up to 64,000 tokens, text only. Extension notices, replies and
+  tool results are not. A short notice after the checkpoint tells the model to check exact values against
+  the run folder's files, then pi's recent tail follows as usual.
+- **Storage.** The compaction entry's `details` is `{kind: "loop-pi-native-compaction", v: 1, model, item, retained}`;
+  its `summary` is a marker, `[loop-pi native checkpoint <id>] ...`. Never edit either.
+- **Replay.** `before_provider_request` puts the retained messages and the item in the marker's place on every later request,
+  including after a resume. It does not depend on the setting. Only OpenAI can read the checkpoint.
+- **Failure.** Three attempts. A session with no checkpoint then gets a text summary as below. One that
+  holds a checkpoint has the model write the checkpoint and the new history out as text; if that fails
+  too the compaction is cancelled and the session is unchanged. pi's own summariser never gets the
+  marker as a previous summary, because it would lose everything the checkpoint holds.
+- **Text on request.** `/compact <instructions>` writes a text summary that follows the instructions.
+- **Setting.** `loopPi.nativeCompaction: {enabled}`, on unless exactly `false`. Turned off, a session that
+  holds a checkpoint moves back to text at its next compaction.
+
 ## Root context compaction
 
 loop-pi adds no compaction trigger. Pi compacts a root when its context passes
-`contextWindow - compaction.reserveTokens`, or on overflow, and writes the summary itself. After each
+`contextWindow - compaction.reserveTokens`, or on overflow. The text summary rules here apply when
+"Native compaction" above did not supply a checkpoint. After each
 compaction `loop-state` re-injects the state digest (`session_compact`); the append-only state log stays
 authoritative for admits, dispatches, returns, parks and budgets. No authority is inferred from a
 model summary. Continuation still freezes the accepted charter text, its SHA-256 and source path at arm
