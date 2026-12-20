@@ -1,17 +1,52 @@
-# loop-pi
+# loop-pi - Multi-agent coding loop harness for pi
 
-loop-pi runs long, multi-agent coding loops on the [pi coding agent](https://github.com/earendil-works/pi)
-with [pi-subagents](https://github.com/nicobailon/pi-subagents). A loop is one root session that
-plans the job and dispatches lanes (child sessions, each with one agent file and one task), waits
-for them without spending model calls, and closes out with an audit of what changed on the remote.
+[![CI](https://github.com/rknightion/loop-pi/actions/workflows/ci.yml/badge.svg)](https://github.com/rknightion/loop-pi/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/rknightion/loop-pi/badge)](https://scorecard.dev/viewer/?uri=github.com/rknightion/loop-pi)
+[![Docs: pi appendix](https://img.shields.io/badge/docs-pi%20appendix-003f40.svg)](https://rob-knight.com/loop/protocol/pi/)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-A pi extension can keep the root idle until a worker returns, a timer fires or a watcher
-reports a change. Waiting for one of those events takes no model calls.
+loop-pi is a multi-agent coding loop harness (extensions, agent home template and CLI tools) for
+the [pi coding agent](https://github.com/earendil-works/pi) with
+[pi-subagents](https://github.com/nicobailon/pi-subagents). A loop is one root session that plans
+the job and dispatches lanes (child sessions, each with one agent file and one task), waits for
+them without spending model calls, recovers automatically from transient provider errors, and
+closes out with an audit of what changed on the remote.
 
-Read the [run brief](https://rob-knight.com/loop/protocol/) and its
-[pi appendix](https://rob-knight.com/loop/protocol/pi/). Start `loop-pi` inside the repository.
-The launcher creates `LOOP_PI_RUN_DIR`, runs preflight and snapshots remote state.
-Use `--plain` for an ordinary session without those steps.
+Unlike a polling loop or a shared working tree, writer lanes run in retained git worktrees behind a
+mistake guard and `nopush` fence, while a pi extension keeps the root idle until a worker returns,
+a timer fires or a watcher reports a change. Waiting for one of those events takes no model calls.
+
+Read the [run brief](https://rob-knight.com/loop/protocol/), its
+[pi appendix](https://rob-knight.com/loop/protocol/pi/) and the
+[extension seams contract](extensions/SEAMS.md).
+
+## How a loop runs
+
+```mermaid
+flowchart LR
+    Launch["loop-pi launcher (preflight + audit begin)"] --> Root["Root session (pi + loop extensions)"]
+    Root -->|"async dispatch"| Writers["Writer lanes (worker, composer, senior in git worktrees)"]
+    Root -->|"async dispatch"| Readers["Reader lanes (reviewer, scout - read-only)"]
+    Writers -->|"nopush + loop-guard (local commit SHA)"| Wakes["Event wakes (lane returns, timers, watchers)"]
+    Readers --> Wakes
+    Wakes -->|"zero-token idle wait"| Root
+    Root -->|"/loop-closeout"| Audit["loop-pi-audit closeout (remote ref, tag and release diff)"]
+```
+
+## Quick start
+
+Requires Node 22.19+, npm, Python 3.15+ (via [uv](https://docs.astral.sh/uv/) or Homebrew) and git
+on macOS or Linux. See [Install and configuration](#install-and-configuration) for cross-repository
+isolated installs, provider credentials and private overlays.
+
+```sh
+git clone https://github.com/rknightion/loop-pi && cd loop-pi
+uv run --locked python bin/loop-pi-install --home ~/.loop-pi --launcher loop-pi
+loop-pi --version
+```
+
+Start `loop-pi` inside the target repository. The launcher creates `LOOP_PI_RUN_DIR`, runs
+preflight and snapshots remote state. Use `--plain` for an ordinary session without those steps.
 
 pi takes a plain-text prompt. It has no `/loop` command. For a new run, give it one run folder
 with today's date and the first unused number. Replace the example paths and goal as needed.
@@ -26,7 +61,21 @@ No charter or launch file is needed.
 
 ## What is in it
 
-The pi extensions, a home template and the CLI tools:
+| Component | Role |
+|---|---|
+| `extensions/loop-guard` | Fences plainly typed mistakes in the root and every lane (`git push` from lanes, force pushes, backgrounding, model overrides, heavy gate locks) |
+| `extensions/loop-wait` | Event-driven timers (`wake_at`), process watchers (`watch_start`, `watch_process`) and `/loop-closeout` so idle waits spend zero model calls |
+| `extensions/loop-continuation` | Turn-ending backstop for named run folders, automatic root error recovery with backoff and optional closeout audit/transcript hooks |
+| `extensions/request-ceiling` | Bounds per-request inactivity (15 min) and wall time (75 min), adds retry jitter and stops immediately on policy/auth refusals |
+| `extensions/loop-status` | Live TUI status panel (state, timers, lanes, model-time share, speed tiers, plan usage) and OSC 7501 terminal status reporting |
+| `extensions/loop-questions` | Non-blocking (in loops) or blocking (`--plain`) structured `ask_user` prompts docked above the editor |
+| `extensions/lane-worktrees` | Provisions and retains git worktrees for writer lanes, tracks disposable scratch paths and captures lane patches |
+| `extensions/loop-state` | Caps oversized lane returns at 16 KB and maintains the charter-era v3 state log and post-compaction digest |
+| `extensions/speed` & `extensions/plan-usage` | Runtime OpenAI speed tiers (`Standard`, `Fast`, `Ultrafast`) and optional ChatGPT plan-usage gauge |
+| `@grafana/agento11y-pi` | Pinned OpenTelemetry Agent Observability extension for root and lane telemetry (off when unconfigured) |
+| `home/` & `bin/` | Six role-specific agent definitions, dedicated home template, `loop-pi-install`, `loop-pi-preflight`, `loop-pi-audit`, `loop-gate-lock` and `loop-state` |
+
+Detailed behaviour of each piece:
 
 - `extensions/loop-guard` fences plainly typed mistakes in the root and every lane: force and
   delete pushes, any `git push` from a lane (only the root pushes), lane `gh release` mutations,
@@ -144,7 +193,7 @@ The pi extensions, a home template and the CLI tools:
 `extensions/SEAMS.md` is the contract between the extensions: event names, file layout, the hook
 script payload and the settings keys.
 
-## Install
+## Install and configuration
 
 You need Node 22.19 or later, npm, Python 3.15 or later and git, on macOS or Linux. The checkout pins
 `.python-version` to 3.15 for [uv](https://docs.astral.sh/uv/). Use uv for commands run from the
@@ -155,12 +204,6 @@ message saying how to install 3.15. uv is only asked for a path, from `/` with i
 config cleared, so a project in the current directory never picks the interpreter. `bin/leak-scan` is the
 exception: it stays version-agnostic so the git
 hooks keep scanning on a host without 3.15.
-
-```sh
-git clone https://github.com/rknightion/loop-pi && cd loop-pi
-uv run --locked python bin/loop-pi-install --home ~/.loop-pi --launcher loop-pi
-loop-pi --version
-```
 
 For an install that will run across repositories, use a trusted Python 3.15 such as Homebrew's.
 Run `python3.15 -I bin/loop-pi-install` with the same arguments, using the absolute interpreter
