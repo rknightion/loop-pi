@@ -1351,9 +1351,13 @@ source sends a `loop-*` custom message type the set does not name.
   allocates nothing; its run and relative cwd are recorded like any retained run). The refusal
   says to add `worktree: true` and `Landing: returns candidate`, and is evaluated before the
   conflicting-shape and shared-cwd passes below, so those shapes no longer reach native allocation
-  for implementation agents. `scout` and `reviewer` launches, briefs with no header, workflows and
+  for implementation agents. A brief whose header `parseBrief` cannot read is refused for those agents
+  only when the launch asks for its own worktree (`worktree: true` or `isolation: "worktree"`, top level
+  or in `options`), since the package would delete that tree on return; the refusal gives the exact header
+  form and allocates nothing. It does not depend on the `loop-pi-proto` marker. `scout` and `reviewer`
+  launches, implementation briefs with no readable header and no worktree of their own, workflows and
   multi-agent shapes, `action` calls (resume, status, ...) and sessions without a run directory are not
-  subject to it.
+  subject to either refusal.
   Governed named single-agent tool launches not intercepted for root-owned
   retention (including omitted worktree flags resolved by package defaults and missing or
   unsupported Landing) by the remaining agents (`scout`, `reviewer`) bind version-1 lane metadata with an opaque `r<32hex>l<32hex>` key derived

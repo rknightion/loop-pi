@@ -270,7 +270,8 @@ Only the root launches or resumes lanes. For writing lanes (`worker`, `composer`
 With `LOOP_PI_RUN_DIR` set, the root creates the writer's worktree before launch and keeps it
 and its branch after every return. This works without the historical `loop-pi-proto` marker.
 A writer with a lane header must request this allocation or name a `cwd` inside its retained
-tree. Workflows and tasks without the header keep their native handling. For a repair, use
+tree. A writer asking for its own worktree with a header that cannot be read is refused, and the
+refusal shows the exact form. Workflows keep their native handling. For a repair, use
 `subagent {action: "resume", id: "<latest run id>", message: "<repair brief path>"}` in the
 owning session. Keep the new run id for the next repair. Run `/loop-closeout` when finished.
 It removes clean terminal worktrees, keeps unmerged branches and lists dirty or live trees
