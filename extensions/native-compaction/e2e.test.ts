@@ -280,7 +280,13 @@ test("a lane compacts natively at the lanes' speed tier", { timeout: 60_000 }, a
     assert.equal((await pi.compact()).success, true);
     assert.equal(h.seen.at(-1)!.kind, "compact");
     assert.equal(h.seen.at(-1)!.body.service_tier, "priority");
-    assert.deepEqual((await pi.prompt("THIRD-MESSAGE")).input.find((i) => i.type === "compaction"), checkpoint(1));
+    const next = await pi.prompt("THIRD-MESSAGE");
+    assert.deepEqual(next.input.find((i) => i.type === "compaction"), checkpoint(1));
+    assert.equal(next.service_tier, "priority");
+    writeFileSync(join(runDir, "speed.json"), JSON.stringify({ root: "standard", lanes: "standard" }));
+    assert.equal((await pi.compact()).success, true);
+    assert.equal(h.seen.at(-1)!.kind, "compact");
+    assert.equal(h.seen.at(-1)!.body.service_tier, undefined, "a change of speed applies to the next compaction");
   } finally {
     await pi.close();
     await h.close();

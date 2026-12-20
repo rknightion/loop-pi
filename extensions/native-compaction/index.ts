@@ -121,7 +121,11 @@ export function installNativeCompaction(pi: ExtensionAPI, opts: { tier: () => Ti
 
   pi.on("before_provider_request", ({ payload }, ctx) => {
     if (!isBody(payload)) return undefined;
-    if (inTurn) shape = { ...payload, input: payload.input.slice(0, leadLength(payload.input)) };
+    if (inTurn) {
+      shape = { ...payload, input: payload.input.slice(0, leadLength(payload.input)) };
+      // The tier is read again for each compaction, so a change of speed applies to it.
+      delete shape.service_tier;
+    }
     // Replay does not depend on the setting: a session that holds a checkpoint always needs it.
     if (!payload.input.some(hasMarker)) return undefined;
     const checkpoint = currentCheckpoint(ctx);
