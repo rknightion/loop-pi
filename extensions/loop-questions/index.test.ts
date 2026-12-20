@@ -297,7 +297,7 @@ test("PI_SUBAGENT_CHILD=1 disables loop-questions completely", () => {
   }
 });
 
-test("async mode queues immediately, auto-opens on empty editor, delivers followUp + owner-input on submit", async () => {
+test("async mode queues immediately, auto-opens on empty editor, delivers a steer message + owner-input on submit", async () => {
   const h = createHarness({ runDir: "/tmp/run-1" });
   await h.fire("session_start");
 
@@ -332,7 +332,7 @@ test("async mode queues immediately, auto-opens on empty editor, delivers follow
   assert.equal(h.query(), null);
   assert.equal(h.changedEvents.at(-1)?.reason, "answered");
   assert.equal(h.sentUserMessages.length, 1);
-  assert.deepEqual(h.sentUserMessages[0].options, { deliverAs: "followUp" });
+  assert.deepEqual(h.sentUserMessages[0].options, { deliverAs: "steer" });
   const replyText = String(h.sentUserMessages[0].content);
   assert.match(replyText, /^<loop_pi_question_reply batch="q-[0-9a-f]{8}">/);
   assert.ok(replyText.includes('rollout ("Rollout"): Canaries first (Recommended)'));

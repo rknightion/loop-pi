@@ -315,7 +315,7 @@ function formatAnswerLines(question: QuestionItem, answer: QuestionAnswer | unde
   return [firstLine, ...otherLines.map((line) => `  ${line}`)];
 }
 
-/** Structured reply envelope delivered as an owner follow-up message for async batches. */
+/** Structured reply envelope delivered as an owner steer message for async batches. */
 export function formatReplyEnvelope(batch: QuestionBatch, answers: readonly QuestionAnswer[]): string {
   const byId = new Map(answers.map((a) => [a.id, a]));
   const lines = [`<loop_pi_question_reply batch="${batch.batchId}">`];

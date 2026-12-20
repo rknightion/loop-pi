@@ -204,6 +204,82 @@ test(
   },
 );
 
+test(
+  "PTY: an async answer steers into a root that keeps calling tools instead of waiting for it to stop",
+  { timeout: 120_000 },
+  () => {
+    const runDir = freshDir("loop-questions-run-steer-");
+    const chainLength = 12;
+    const bash = (n: number) => ({
+      name: "bash",
+      args: { command: `sleep 2; echo CHAIN_OUT_${n}` },
+    });
+    const script = writeFauxScript([
+      {
+        match: "ASK_CHAIN",
+        once: true,
+        toolCalls: [
+          {
+            name: "ask_user",
+            args: {
+              questions: [
+                {
+                  id: "deploy",
+                  header: "Deploy",
+                  question: "Ship canary now?",
+                  options: [{ label: "Ship canary", recommended: true }, { label: "Wait" }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      // The reply rule comes before the chain rules: once the reply is in context the root answers it.
+      { match: "<loop_pi_question_reply batch=", once: true, text: "CHAIN_SAW_REPLY", toolCalls: [bash(99)] },
+      { match: "CHAIN_OUT_99", once: true, text: "CHAIN_END_AFTER_REPLY" },
+      { match: "Queued question batch", once: true, text: "CHAIN_MARK_1", toolCalls: [bash(1)] },
+      ...Array.from({ length: chainLength - 1 }, (_, i) => ({
+        match: `CHAIN_OUT_${i + 1}\\b`,
+        once: true,
+        text: `CHAIN_MARK_${i + 2}`,
+        toolCalls: [bash(i + 2)],
+      })),
+      { match: `CHAIN_OUT_${chainLength}\\b`, once: true, text: "CHAIN_END" },
+      { match: ".*", text: "ok" },
+    ]);
+
+    const { result, loggedRequests } = runPtySession({
+      runDir,
+      fauxScriptPath: script,
+      extensions: [FAUX_EXTENSION, ROOT_EXTENSION, CONTINUATION_EXTENSION, STATUS_EXTENSION, QUESTIONS_EXTENSION],
+      steps: [
+        { wait: "\x1b\\]7501;state=idle", quiet: 3, timeout: 60, send: "ASK_CHAIN\r" },
+        // The async question returns immediately, auto-opens its overlay and the root starts its chain.
+        { wait: `${BLOCKED_Q_RE}[\\s\\S]*Ship canary|Ship canary[\\s\\S]*${BLOCKED_Q_RE}`, timeout: 30, send: null },
+        // Mid-chain (the run never ends here): answer with option 1 while the root keeps calling tools.
+        { wait: "CHAIN_MARK_3", timeout: 30, send_raw: "1" },
+        // Whichever mode delivered the reply, the root eventually shows it and the run settles.
+        { wait: "CHAIN_SAW_REPLY|CHAIN_END", timeout: 60, send: null },
+        { wait: "\x1b\\]7501;state=idle:app=pi", quiet: 1.0, timeout: 60, send: null },
+      ],
+    });
+
+    assert.equal(result.status, 0, `PTY step failed; stderr=${result.stderr}`);
+    const requests = loggedRequests.split("\n").filter((line) => line.trim() !== "");
+    // The queued tool result also names the tag, so look for the reply envelope itself.
+    const firstWithReply = requests.findIndex((line) => line.includes("<loop_pi_question_reply batch="));
+    assert.ok(firstWithReply >= 0, "the owner answer never reached a model request");
+    assert.equal(
+      requests[firstWithReply].includes("CHAIN_END"),
+      false,
+      "the owner answer reached the model only after the tool-call chain had ended: it was queued behind a busy root",
+    );
+    // The reply landed while the chain was still running, so the chain's own tail never ran.
+    assert.equal(requests.some((line) => line.includes(`CHAIN_OUT_${chainLength}`)), false);
+    assert.ok(requests.some((line) => line.includes("CHAIN_OUT_99")));
+  },
+);
+
 test("PTY: /q dismiss clears OSC 7501 back to idle immediately", { timeout: 120_000 }, () => {
   const runDir = freshDir("loop-questions-run-dismiss-");
   const script = writeFauxScript([
