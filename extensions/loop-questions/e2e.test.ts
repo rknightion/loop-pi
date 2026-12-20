@@ -248,7 +248,11 @@ test("PTY: /q dismiss clears OSC 7501 back to idle immediately", { timeout: 120_
         timeout: 30,
         send_raw: "\x1b",
       },
-      { wait: "DISMISS_QUEUED_ACK", quiet: 0.6, timeout: 15, send: "/q dismiss\r" },
+      // A buffered final letter and Enter can accept a stale argument completion instead of
+      // submitting the command. Let the editor render the full argument before pressing Enter.
+      { wait: "DISMISS_QUEUED_ACK", quiet: 0.6, timeout: 15, send: "/q dismiss" },
+      // Match the editor cursor too. The command hint contains "/q dismiss [all]".
+      { wait: "/q dismiss\x1b\\[7m", timeout: 15, send_raw: "\r" },
       {
         wait: `${BLOCKED_Q_RE}[\\s\\S]*\x1b\\]7501;state=idle:app=pi`,
         timeout: 15,
