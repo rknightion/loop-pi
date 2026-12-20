@@ -72,11 +72,11 @@ test("an abort cancels the compaction and keeps no partial summary", async () =>
   assert.deepEqual(await h.fire(), { cancel: true });
 });
 
-test("a child lane is left to pi", () => {
+test("a child lane is left to pi", async () => {
   const h = harness(() => ({ stopReason: "stop", text: "SHORT" }));
   process.env.PI_SUBAGENT_CHILD = "1";
   try {
-    assert.equal(h.fire(), undefined);
+    assert.equal(await h.fire(), undefined);
   } finally {
     delete process.env.PI_SUBAGENT_CHILD;
   }

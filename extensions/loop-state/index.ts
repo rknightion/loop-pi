@@ -25,6 +25,8 @@ import { capNotifyMessage, type CompletionInfo, completionInfo, contentText, NOT
 import { subagentFields } from "../loop-guard/subagent-view.ts";
 import { registerHarnessHold } from "./harness-hold.ts";
 import { compactWithinLimit, SUMMARY_LIMIT_CHARS } from "./summary-limit.ts";
+import { installNativeCompaction } from "../native-compaction/index.ts";
+import { readSpeed } from "../speed/tier.ts";
 
 export const DIGEST_CUSTOM_TYPE = "loop-state-digest";
 const CLI_TIMEOUT_MS = 10_000;
@@ -81,6 +83,7 @@ function replaysPendingNotice(message: { role?: string; customType?: string; con
 }
 
 export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) => ReturnType<typeof setTimeout> = (job) => setTimeout(job, 60_000)) {
+  const native = installNativeCompaction(pi, { tier: () => readSpeed(process.env.LOOP_PI_RUN_DIR)?.root ?? "standard" });
   let sessionId = "";
   let shuttingDown = false;
   let cwd = process.cwd();
@@ -681,7 +684,7 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
 
   // Native compaction summarises the stored messages and never runs the request hooks: neutralise the
   // same held notices there, or the summary could carry the owner-stop text forward.
-  pi.on("session_before_compact", (event, ctx) => {
+  pi.on("session_before_compact", async (event, ctx) => {
     // A notice stored whole (a pending replay, or one appended with no message_end) is capped here
     // too, so the summary request reads what the model request reads.
     try {
@@ -709,6 +712,8 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     } catch (error) {
       warn(`harness hold (compaction): ${String(error)}`);
     }
+    const compacted = await native.compact(event, ctx);
+    if (compacted) return compacted;
     // A loop root's oversized summary is rewritten under a limit; every other compaction is pi's own.
     if (process.env.PI_SUBAGENT_CHILD === "1" || (event.preparation.previousSummary?.length ?? 0) <= SUMMARY_LIMIT_CHARS) return undefined;
     const log = resolveLog();

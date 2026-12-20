@@ -67,6 +67,7 @@ No charter or launch file is needed.
 | `extensions/loop-wait` | Event-driven timers (`wake_at`), process watchers (`watch_start`, `watch_process`) and `/loop-closeout` so idle waits spend zero model calls |
 | `extensions/loop-continuation` | Turn-ending backstop for named run folders, automatic root error recovery with backoff and optional closeout audit/transcript hooks |
 | `extensions/request-ceiling` | Bounds per-request inactivity (15 min) and wall time (75 min), adds retry jitter and stops immediately on policy/auth refusals |
+| `extensions/native-compaction` | Has OpenAI compact the root's and the lanes' context into an encrypted checkpoint, with a text summary as the fallback |
 | `extensions/loop-status` | Live TUI status panel (state, timers, lanes, model-time share, speed tiers, plan usage) and OSC 7501 terminal status reporting |
 | `extensions/loop-questions` | Non-blocking (in loops) or blocking (`--plain`) structured `ask_user` prompts docked above the editor |
 | `extensions/lane-worktrees` | Provisions and retains git worktrees for writer lanes, tracks disposable scratch paths and captures lane patches |
@@ -241,6 +242,7 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 | `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model, and the fallback when a session selects one outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
+| `nativeCompaction` | `{"enabled": true}` | have OpenAI compact the context into an encrypted checkpoint that only OpenAI models can read; `false` goes back to text summaries. Sessions that already hold a checkpoint keep working either way; see `extensions/SEAMS.md` "Native compaction" |
 | `planUsage` | `{"enabled": false, "minIntervalMs": 300000}` | show the ChatGPT plan usage in the root's loop panel and let a quota failure wait for a used-up window's reset; at most one status read per `minIntervalMs` (floor 60000); see `extensions/SEAMS.md` "Plan usage" |
 | `telemetry` | `{"exportTimeoutMs": 2000}` | the request timeout (500 to 2000 ms) the launcher gives the telemetry extension, so a session's exit flush (about twice it) stays under pi-subagents' 5 s child shutdown bound; see `extensions/SEAMS.md` "Telemetry" |
 
