@@ -1886,7 +1886,11 @@ run).
   indented by two spaces with closing-tag tokens escaped) and queue through `loop-wait/core.ts`'s
   `DeliveryQueue` across `session_before_compact` / `session_compact` / `session_compact_failed` and
   `session_before_tree` / `session_tree` (using `FLUSH_RETRY_DELAYS_MS`). On actual delivery, it
-  emits `loop-pi:owner-input` and calls `pi.sendUserMessage(reply, { deliverAs: "followUp" })`.
+  emits `loop-pi:owner-input` and calls `pi.sendUserMessage(reply, { deliverAs: "steer" })`. Not `"followUp"`:
+  that waits until the root makes no more tool calls, so a root that keeps running lanes and waits never
+  sees the answer. `"steer"` lands after the current turn's tool calls, before the next model request,
+  and starts a turn when idle. A transient compaction or branch error from pi's prompt path requeues it
+  unchanged.
 - **Sync mode.** Uses an ephemeral in-memory `activeSyncQuestion` slot (never persisted to
   `loop-questions-state`), included in `loop-questions:query` so OSC 7501 reports `blocked:question`.
   If an async overlay is open, it is minimised first (keeping its draft). `Esc`/`Ctrl+C`/`x`,

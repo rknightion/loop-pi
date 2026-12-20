@@ -162,7 +162,7 @@ Detailed behaviour of each piece:
   compact banner docks above the editor, OSC 7501 stays pinned to `blocked:question`, and
   background lanes, automatic lane refills and unblocked turns continue. Open or reopen the
   overlay with `Ctrl+Q` or `/q`, minimise with `Esc` without aborting streaming, or dismiss with
-  `x` or `/q dismiss [all]`. Answers arrive as a `<loop_pi_question_reply>` follow-up message.
+  `x` or `/q dismiss [all]`. Answers arrive as a `<loop_pi_question_reply>` message at the next turn boundary, even while the root keeps calling tools.
   Pass `blocking: true` (the default in `--plain` sessions) to await the answer in-place. An
   `UNATTENDED` file in the active run folder refuses prompting and directs the root to `PARKED.md`.
 - `extensions/lane-worktrees` retains lane worktrees when `LOOP_PI_RUN_DIR` is set, tracks

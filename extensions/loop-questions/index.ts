@@ -244,6 +244,10 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
           // A listener error must never block reply delivery.
         }
       };
+      // "steer" lands after the current turn's tool calls, before the next model request, so a root that
+      // keeps calling tools still sees the answer; "followUp" would wait until it stopped calling tools.
+      // Both go through pi's prompt() path, so steer throws the same compaction/branch errors as followUp
+      // and this retry matches them unchanged. Idle, either mode starts a turn.
       const requeueIfTransient = (error: unknown): void => {
         const message = error instanceof Error ? error.message : String(error);
         if (item.retries < MAX_DELIVERY_RETRIES && /compaction|branch/i.test(message)) {
@@ -252,7 +256,7 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
         }
       };
       try {
-        const pending = pi.sendUserMessage(item.text, { deliverAs: "followUp" });
+        const pending = pi.sendUserMessage(item.text, { deliverAs: "steer" });
         emitOwnerInput();
         void Promise.resolve(pending).catch(requeueIfTransient);
       } catch (error) {
@@ -502,7 +506,7 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     description:
       "Ask the owner 1 to 6 structured questions (single-select or multi-select; an Other free-text choice is always added). " +
       "Non-blocking by default in loop runs (queues the prompt and returns immediately so lanes and independent work continue; " +
-      "answers arrive later in a <loop_pi_question_reply> follow-up message). Pass blocking: true only when no independent work " +
+      "answers arrive at the next turn boundary in a <loop_pi_question_reply> message). Pass blocking: true only when no independent work " +
       "can proceed until answered. Refuses prompting and directs to PARKED.md when an UNATTENDED file is present.",
     promptSnippet:
       "ask_user(questions, blocking?) - ask the owner structured questions (non-blocking by default in loops; blocking: true only for hard gates)",
@@ -575,7 +579,7 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
               type: "text",
               text:
                 `Queued question batch ${batch.batchId} (${batch.questions.length} question(s); ${totalPending} total pending). ` +
-                "Continue unblocked work; answers will arrive in a <loop_pi_question_reply> follow-up message.",
+                "Continue unblocked work; answers will arrive in a <loop_pi_question_reply> message at the next turn boundary.",
             },
           ],
           details: {
