@@ -24,6 +24,7 @@ import { markNotices } from "./notice-marker.ts";
 import { capNotifyMessage, type CompletionInfo, completionInfo, contentText, NOTIFY_CUSTOM_TYPE, RETURN_CAP_BYTES } from "./return-cap.ts";
 import { subagentFields } from "../loop-guard/subagent-view.ts";
 import { registerHarnessHold } from "./harness-hold.ts";
+import { compactWithinLimit, SUMMARY_LIMIT_CHARS } from "./summary-limit.ts";
 
 export const DIGEST_CUSTOM_TYPE = "loop-state-digest";
 const CLI_TIMEOUT_MS = 10_000;
@@ -680,7 +681,7 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
 
   // Native compaction summarises the stored messages and never runs the request hooks: neutralise the
   // same held notices there, or the summary could carry the owner-stop text forward.
-  pi.on("session_before_compact", (event) => {
+  pi.on("session_before_compact", (event, ctx) => {
     // A notice stored whole (a pending replay, or one appended with no message_end) is capped here
     // too, so the summary request reads what the model request reads.
     try {
@@ -708,7 +709,19 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     } catch (error) {
       warn(`harness hold (compaction): ${String(error)}`);
     }
-    return undefined;
+    // A loop root's oversized summary is rewritten under a limit; every other compaction is pi's own.
+    if (process.env.PI_SUBAGENT_CHILD === "1" || (event.preparation.previousSummary?.length ?? 0) <= SUMMARY_LIMIT_CHARS) return undefined;
+    const log = resolveLog();
+    if (!log) return undefined;
+    // An aborted request resolves with partial text, so the signal is read on both paths.
+    return compactWithinLimit(event, ctx, log).then(
+      (compaction) => (event.signal.aborted ? { cancel: true } : compaction && { compaction }),
+      (error: unknown) => {
+        if (event.signal.aborted) return { cancel: true };
+        warn(`summary limit: ${String(error)}; using pi's compaction`);
+        return undefined;
+      },
+    );
   });
 
   pi.on("session_compact", (_event, ctx) => {
