@@ -7,12 +7,14 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { hermeticFixtureEnv, scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
-import laneWorktrees from "./index.ts";
+import laneWorktrees, { PATCH_STATE_CUSTOM_TYPE } from "./index.ts";
 
 scrubCallerProcessEnv();
 import { relativeGitdir } from "./metadata.ts";
 import { evaluateSubagentCall } from "../loop-guard/rules.ts";
 import { landParkEvents, laneBranch, lanePath, nativeLaneKey, parseLaneBrief, safeLaneId } from "./core.ts";
+import { STATE_CUSTOM_TYPE } from "./core.ts";
+import { applyDelta, type Collections, PATCH_STATE_DELTA_CUSTOM_TYPE, STATE_DELTA_CUSTOM_TYPE } from "./state-journal.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -22,6 +24,9 @@ const fresh = (prefix: string) => {
   return d;
 };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: hermeticFixtureEnv(), encoding: "utf8", timeout: 10_000 }).trim();
+
+/** The trees one state entry carries: all of them in a full entry, the changed ones in a delta. */
+const recordedTrees = (data: any): any[] => (Array.isArray(data?.trees) ? data.trees : (data?.set?.trees ?? []).map((pair: [string, unknown]) => pair[1]));
 
 function setup(opts: { marker?: boolean } = {}) {
   const repo = fresh("lw-repo-");
@@ -49,7 +54,7 @@ function setup(opts: { marker?: boolean } = {}) {
     on: (n: string, h: any) => handlers.set(n, h),
     appendEntry: (customType: string, data: any) => {
       entries.push({ customType, data });
-      for (const tree of data.trees ?? []) allocations.set(tree.lane, { path: tree.path, branch: tree.branch });
+      for (const tree of recordedTrees(data)) allocations.set(tree.lane, { path: tree.path, branch: tree.branch });
     },
     events: {
       on: (n: string, h: any) => {
@@ -97,9 +102,20 @@ function setup(opts: { marker?: boolean } = {}) {
         ctx,
       );
     },
+    /** The state a resume rebuilds from the entries so far: full entries replace, deltas change keys. */
+    state() {
+      const c: Collections = { trees: new Map(), nativeNames: new Map() };
+      for (const e of entries) {
+        if (e.customType === STATE_CUSTOM_TYPE) {
+          c.trees = new Map((e.data.trees ?? []).map((t: any) => [t.lane, t]));
+          c.nativeNames = new Map((e.data.nativeNames ?? []).map((n: any) => [n.key, n]));
+        } else if (e.customType === STATE_DELTA_CUSTOM_TYPE) applyDelta(c, e.data);
+      }
+      return { trees: [...c.trees.values()] as any[], nativeNames: [...c.nativeNames.values()] as any[] };
+    },
     /** A reload or resume: a new session_start over the persisted state entries. */
-    reload() {
-      const branch = entries.map((e) => ({ type: "custom", customType: e.customType, data: JSON.parse(JSON.stringify(e.data)) }));
+    reload(upto = entries.length) {
+      const branch = entries.slice(0, upto).map((e) => ({ type: "custom", customType: e.customType, data: JSON.parse(JSON.stringify(e.data)) }));
       handlers.get("session_start")!({ type: "session_start", reason: "reload" }, { ...ctx, sessionManager: { ...ctx.sessionManager, getBranch: () => branch } });
     },
     /** The root runs `loop-state append ... land|park` in bash after `event` was appended to the log. */
@@ -327,7 +343,7 @@ for (const route of ["worktree flag", "explicit retained cwd"] as const) {
           assert.equal(again.input.worktree, false);
           assert.equal(again.input.cwd, cwd);
           await s.end(again.id, { runId: "run-2" });
-          const recorded = s.entries.at(-1)!.data.trees[0];
+          const recorded = s.state().trees[0];
           assert.equal(recorded.base, pin, "compare against the allocation base, not the lane's current HEAD");
           assert.equal(recorded.runCwds["run-2"], "sub");
         } else {
@@ -636,7 +652,7 @@ test("aliases, opaque allocation and relative gitdir preserve launch fences and 
       const pointer = readFileSync(join(s.path(lane), ".git"), "utf8").trim().slice(8);
       assert.equal(isAbsolute(pointer), false);
       assert.equal(realpathSync(resolve(s.path(lane), pointer)), realpathSync(git(s.path(lane), "rev-parse", "--absolute-git-dir")));
-      const recorded = s.entries.at(-1)!.data.trees.find((t: any) => t.lane === lane);
+      const recorded = s.state().trees.find((t: any) => t.lane === lane);
       assert.equal(recorded.task, "T-" + lane);
       assert.equal(recorded.path, s.path(lane));
       assert.ok(recorded.gitdirPreimage.startsWith("gitdir: /"));
@@ -880,7 +896,7 @@ test("nested cwd resume refuses links, non-directories and missing cwd evidence,
         await s.end(a.id, { runId: "nested-run" });
         const path = s.path("L1");
         if (replacement === "missing-evidence") {
-          for (const entry of s.entries) for (const tree of entry.data.trees ?? []) delete tree.runCwds;
+          for (const entry of s.entries) for (const tree of recordedTrees(entry.data)) delete tree.runCwds;
         } else {
           rmSync(join(path, "sub"), { recursive: true });
           if (replacement === "file") writeFileSync(join(path, "sub"), "not a directory");
@@ -900,7 +916,7 @@ test("nested cwd resume refuses links, non-directories and missing cwd evidence,
           const asyncDir = join(fresh("lw-resume-status-"), "nested-run");
           mkdirSync(asyncDir);
           writeFileSync(join(asyncDir, "status.json"), JSON.stringify({ state: "complete" }));
-          for (const entry of s.entries) for (const tree of entry.data.trees ?? []) tree.asyncDirs = { "nested-run": asyncDir };
+          for (const entry of s.entries) for (const tree of recordedTrees(entry.data)) tree.asyncDirs = { "nested-run": asyncDir };
           s.reload();
         }
         const refused = await s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: "nested-resume", input: { action: "resume", id: "nested-run" } }, s.ctx);
@@ -934,7 +950,7 @@ test("each run retains its own cwd and ambiguous resume prefixes are refused acr
       assert.equal(refused?.block, true);
       assert.match(refused.reason, target === "shared-" ? /ambiguous/ : /cwd/);
     }
-    const tree = s.entries.at(-1)!.data.trees.find((t: any) => t.lane === "L1");
+    const tree = s.state().trees.find((t: any) => t.lane === "L1");
     assert.deepEqual(tree.runCwds, { "shared-a": "sub", "shared-b": "" });
     // An exact root-cwd run remains resumable even though another run's nested cwd was removed.
     const allowed = await s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: "exact", input: { action: "resume", id: "shared-b" } }, s.ctx);
@@ -1125,9 +1141,9 @@ test("a rebuild whose rollback fails is recorded, never repeated, and reported a
     assert.equal(s.path("L1"), old, "the lane keeps its recorded allocation");
     const kept = listed().filter((p) => realpathSync(p) !== realpathSync(s.repo) && realpathSync(p) !== realpathSync(old));
     assert.equal(kept.length, 1, `one failed rebuild left behind\n${listed().join("\n")}`);
-    const recordedTrees = () => (s.entries.filter((e) => Array.isArray(e.data?.trees)).at(-1)?.data.trees ?? []) as { lane: string; path: string }[];
-    const record = recordedTrees().find((t) => realpathSync(t.path) === realpathSync(kept[0]));
-    assert.ok(record, `the kept rebuild is a recorded allocation\n${JSON.stringify(recordedTrees())}`);
+    const recordedLanes = () => s.state().trees as { lane: string; path: string }[];
+    const record = recordedLanes().find((t) => realpathSync(t.path) === realpathSync(kept[0]));
+    assert.ok(record, `the kept rebuild is a recorded allocation\n${JSON.stringify(recordedLanes())}`);
     assert.notEqual(record.lane, "L1", "it is kept under its own key, never the lane's");
 
     // A second resume, after a reload as well, makes no second orphan.
@@ -1164,7 +1180,7 @@ test("a failed rebuild the operator removed stops blocking the lane once git no 
     s.emit("subagent:async-complete", { runId: "run-1" });
     const resume = (id: string) => s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input: { action: "resume", id: "run-1" } }, s.ctx);
     assert.equal((await resume("resume-1"))?.block, true);
-    const trees = () => (s.entries.filter((e) => Array.isArray(e.data?.trees)).at(-1)?.data.trees ?? []) as { lane: string; path: string; branch: string; rebuildOf?: string }[];
+    const trees = () => s.state().trees as { lane: string; path: string; branch: string; rebuildOf?: string }[];
     const record = trees().find((t) => t.rebuildOf === "L1");
     assert.ok(record, "the failed rebuild is recorded");
     rmSync(hook);
@@ -1229,7 +1245,7 @@ test("native naming is opaque, scoped and retains exact task/run identity throug
     const input = { action: "resume", id: "native-call-1" };
     assert.equal(await s.handlers.get("tool_call")!({ toolName: "subagent", toolCallId: "revive-native", input }, s.ctx), undefined);
     await s.end("revive-native", { runId: "revived-native" });
-    const names = s.entries.at(-1)!.data.nativeNames;
+    const names = s.state().nativeNames;
     assert.deepEqual(names, [{ key: nativeLaneKey(realpathSync(s.runDir), "N1", task), lane: "N1", task, runs: ["native-call-1", "native-call-2", "native-call-3", "revived-native"] }]);
     assert.notEqual(nativeLaneKey(s.runDir, "N1", task), nativeLaneKey(s.runDir, "N2", task));
     assert.notEqual(nativeLaneKey(s.runDir, "N1", task), nativeLaneKey(s.runDir, "N1", task + "x"));
@@ -1463,7 +1479,7 @@ test("a governed implementation lane may name an explicit cwd inside the tree al
       assert.equal(again.input.label, "L1", "a launch into the retained cwd is named by its lane id");
       await s.end(again.id, { runId: `again-${basename(cwd)}` });
     }
-    const recorded = s.entries.at(-1)!.data.trees.find((t: any) => t.lane === "L1");
+    const recorded = s.state().trees.find((t: any) => t.lane === "L1");
     assert.equal(recorded.runCwds["again-sub"], "sub", "the run is bookkept like any retained-lane run");
     assert.equal(existsSync(join(s.runDir, "worktrees")), true);
     assert.deepEqual(branches(s.repo).sort(), [s.branch("L1"), s.branch("L2")].sort(), "no further allocation");
@@ -1546,5 +1562,141 @@ test("scout, reviewer, ungoverned, workflow and resume calls are not subject to 
     assert.equal(result, undefined);
   } finally {
     plain.restore();
+  }
+});
+
+// The session holds the extension's state as full copies and deltas (state-journal.ts). Nothing may be lost
+// to a resume, a fork, a crash between writes, an old entry or a retention sweep.
+const stateBytes = (entries: { customType: string; data: unknown }[], ...types: string[]) =>
+  entries.filter((e) => types.includes(e.customType)).reduce((sum, e) => sum + JSON.stringify(e.data).length, 0);
+const withAsyncRoot = async (run: (root: string) => Promise<void>) => {
+  const root = fresh("lw-async-");
+  const previous = process.env.PI_SUBAGENTS_TEMP_ROOT;
+  process.env.PI_SUBAGENTS_TEMP_ROOT = root;
+  try {
+    await run(root);
+  } finally {
+    if (previous === undefined) delete process.env.PI_SUBAGENTS_TEMP_ROOT;
+    else process.env.PI_SUBAGENTS_TEMP_ROOT = previous;
+  }
+};
+
+test("the state written to the session grows with the number of lane changes, not with its square", async () => {
+  const s = setup();
+  await withAsyncRoot(async (root) => {
+    try {
+      const treeBytes: number[] = [];
+      const patchBytes: number[] = [];
+      for (let i = 1; i <= 40; i++) {
+        const l = await s.launch(brief(`G${i}`, `T${i}`));
+        assert.equal(l.result, undefined);
+        await s.end(l.id, { runId: `run-${i}`, asyncDir: join(root, `run-${i}`) });
+        if (i === 20 || i === 40) {
+          treeBytes.push(stateBytes(s.entries, STATE_CUSTOM_TYPE, STATE_DELTA_CUSTOM_TYPE));
+          patchBytes.push(stateBytes(s.entries, PATCH_STATE_CUSTOM_TYPE, PATCH_STATE_DELTA_CUSTOM_TYPE));
+        }
+      }
+      // Twice the lanes is twice the changes: about twice the bytes. A full copy per change gives about four times.
+      assert.ok(treeBytes[1] / treeBytes[0] < 2.7, `lane-worktrees-state grew ${(treeBytes[1] / treeBytes[0]).toFixed(2)}x for twice the lanes`);
+      assert.ok(patchBytes[1] / patchBytes[0] < 2.7, `lane-patches-state grew ${(patchBytes[1] / patchBytes[0]).toFixed(2)}x for twice the lanes`);
+      assert.ok(s.entries.some((e) => e.customType === STATE_DELTA_CUSTOM_TYPE), "between full copies only what changed is written");
+    } finally {
+      s.restore();
+    }
+  });
+});
+
+test("every lane is recovered from the session at any cut and after a land: resume, fork and a crash between writes", async () => {
+  const s = setup();
+  try {
+    const marks: number[] = [];
+    for (let i = 1; i <= 8; i++) {
+      const l = await s.launch(brief(`R${i}`, `T${i}`));
+      await s.end(l.id, { runId: `run-${i}` });
+      marks.push(s.entries.length);
+    }
+    await s.loopState({ ev: "land", task: "T2", sha: "x", gate: "g", mode: "after-green" });
+    assert.equal(existsSync(s.path("R2")), false, "a land releases the lane once its run is over");
+    const known = async (lane: string) => {
+      const { result } = await s.launch(brief(lane, "T-other"));
+      return result?.block === true;
+    };
+    // A session cut after lane i's last write (a fork, or a crash before the next write) still holds lanes 1 to i.
+    for (let i = 1; i <= 8; i += 1) {
+      s.reload(marks[i - 1]);
+      for (let lane = 1; lane <= i; lane++) assert.equal(await known(`R${lane}`), true, `cut at lane ${i} lost R${lane}`);
+    }
+    s.reload();
+    assert.equal(await known("R2"), false, "a released lane stays released across a resume");
+    for (const lane of [1, 3, 4, 5, 6, 7, 8]) assert.equal(await known(`R${lane}`), true, `R${lane}`);
+    assert.ok(s.entries.some((e) => e.customType === STATE_DELTA_CUSTOM_TYPE), "the cuts above fell on deltas");
+  } finally {
+    s.restore();
+  }
+});
+
+test("a session written with full entries only still loads, and the new entries continue it", async () => {
+  const s = setup();
+  try {
+    const oldTree = (lane: string, task: string) => ({ lane, task, path: join(s.runDir, "worktrees", lane), branch: `loop/old-${lane}`, repo: s.repo, runs: [] });
+    const old = { trees: [oldTree("A1", "TA"), oldTree("A2", "TB")], lastSeq: null, retiredRuns: ["released-run"], nativeNames: [{ key: "k1", lane: "A3", task: "TC", runs: [] }] };
+    s.entries.push({ customType: STATE_CUSTOM_TYPE, data: old });
+    s.reload();
+    for (const lane of ["A1", "A2"]) {
+      const { result } = await s.launch(brief(lane, "T-other"));
+      assert.match(String(result?.reason), /already belongs to another task/, lane);
+    }
+    const resume = await s.launch("", { action: "resume", id: "released-run" });
+    assert.match(String(resume.result?.reason), /explicitly released/, "retired runs load");
+
+    const fresh9 = await s.launch(brief("A9", "T9"));
+    assert.equal(fresh9.result, undefined);
+    await s.end(fresh9.id, { runId: "run-9" });
+    assert.equal(s.entries[0].data, old, "the old entry is left as it was");
+    s.reload();
+    for (const lane of ["A1", "A2", "A9"]) assert.equal((await s.launch(brief(lane, "T-other"))).result?.block, true, lane);
+    const resumeAgain = await s.launch("", { action: "resume", id: "released-run" });
+    assert.match(String(resumeAgain.result?.reason), /explicitly released/);
+  } finally {
+    s.restore();
+  }
+});
+
+test("after a switch to another branch of the session the next write is a full copy", async () => {
+  const s = setup();
+  try {
+    for (let i = 1; i <= 3; i++) {
+      const l = await s.launch(brief(`S${i}`, `T${i}`));
+      await s.end(l.id, { runId: `run-${i}` });
+    }
+    assert.equal(s.entries.at(-1)!.customType, STATE_DELTA_CUSTOM_TYPE);
+    await s.handlers.get("session_tree")!({ type: "session_tree", newLeafId: "x", oldLeafId: "y" }, s.ctx);
+    const l = await s.launch(brief("S4", "T4"));
+    await s.end(l.id, { runId: "run-4" });
+    const full = s.entries.findLast((e) => e.customType === STATE_CUSTOM_TYPE);
+    assert.deepEqual(full?.data.trees.map((t: { lane: string }) => t.lane).sort(), ["S1", "S2", "S3", "S4"], "the whole state, not what changed since the other branch");
+  } finally {
+    s.restore();
+  }
+});
+
+test("closeout after a resume from deltas sweeps every retained lane and reports each", async () => {
+  const s = setup();
+  try {
+    for (let i = 1; i <= 6; i++) {
+      const l = await s.launch(brief(`C${i}`, `T${i}`));
+      await s.end(l.id, {});
+    }
+    assert.ok(s.entries.some((e) => e.customType === STATE_DELTA_CUSTOM_TYPE));
+    s.reload();
+    const lines: string[] = [];
+    const pending: Promise<unknown>[] = [];
+    s.emit("loop-closeout", { lines, pending });
+    await Promise.all(pending);
+    for (let i = 1; i <= 6; i++) assert.equal(existsSync(s.path(`C${i}`)), false, `C${i}`);
+    assert.deepEqual(branches(s.repo), []);
+    assert.match(lines[0], /removed 6 worktree\(s\)/);
+  } finally {
+    s.restore();
   }
 });

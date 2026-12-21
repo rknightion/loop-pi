@@ -1378,7 +1378,18 @@ source sends a `loop-*` custom message type the set does not name.
   Failed launches undo only their own allocation and delete its branch only if it still points to
   the recorded allocation base. After session start, earlier runs remain live
   until their async `status.json` is terminal; absent status keeps them. Merged branches may be
-  removed on authorised release, unmerged branches retained. State entry: `lane-worktrees-state`.
+  removed on authorised release, unmerged branches retained. State entries: `lane-worktrees-state` holds the
+  whole state (`trees`, `lastSeq`, `retiredRuns`, `nativeNames`) and is the only shape older sessions have;
+  `lane-worktrees-state-delta` holds only the keys changed since the previous entry (`set`: per collection
+  `[key, value]` pairs; `del`: per collection removed keys; collections `trees` by lane, `nativeNames` by key,
+  `retiredRuns` by run id, `lastSeq` under the empty key). `lane-patches-state` and
+  `lane-patches-state-delta` (collection `runs` by run id) work the same way. Entries are folded in branch
+  order: a full entry replaces everything, a delta changes keys, and an unknown collection or malformed part is
+  skipped. A full entry is written first after a session start or a switch of branch, and again whenever the
+  deltas since the last one outgrow it, so the bytes written grow with the number of changes, not with its
+  square. A write that fails leaves the baseline alone, so the next one carries its change; a cut after any
+  entry restores the state as of that entry. A reader that predates the delta types ignores them and restores
+  from the last full entry.
   With a run directory, a new governed (header-parsed) single-agent launch of `worker`, `composer`, `senior` or
   `senior-escalation` is refused unless it is retained: `worktree: true` (or `isolation: "worktree"`,
   with no conflicting `worktree: false` or other isolation) together with a parseable `Landing:` line,
