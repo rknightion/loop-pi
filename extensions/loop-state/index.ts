@@ -172,12 +172,17 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
 
   // loop-wait retains a durable outbox until this append succeeds. Reply synchronously
   // with a promise, so shutdown can drain it without dropping suppressed terminal wakes.
+  // A run folder has no state log, so its events are done with at once; before a launch is
+  // known they stay pending, because that launch may still name a log.
   pi.events.on("loop-wait:state-event", (raw) => {
     const request = raw as { event: Record<string, unknown>; reply(recorded: Promise<boolean>): void };
     let recorded = false;
     const pending = enqueue(async () => {
       const log = resolveLog();
-      if (!log) return;
+      if (!log) {
+        recorded = launchReport() !== null;
+        return;
+      }
       const result = await append(request.event, log);
       recorded = result.code === 0;
       if (!recorded) warn(`watch event not recorded: ${result.stderr.trim()}`);
@@ -195,15 +200,22 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     return "loop-state";
   }
 
-  function resolveLog(): string | null {
-    if (logPath) return logPath;
+  /** The armed launch's closeout path, or null when no launch is armed. */
+  function launchReport(): string | null {
     let reportPath: unknown;
     pi.events.emit("loop-continuation:query-launch", {
       reply: (reply: { reportPath?: unknown } | null | undefined) => {
         reportPath = reply?.reportPath;
       },
     });
-    if (typeof reportPath !== "string" || reportPath === "") return null;
+    return typeof reportPath === "string" && reportPath !== "" ? reportPath : null;
+  }
+
+  /** The state log the launch names, or null: none is armed, or it is a run folder, which has none. */
+  function resolveLog(): string | null {
+    if (logPath) return logPath;
+    const reportPath = launchReport();
+    if (reportPath === null) return null;
     const derived = deriveLogPath(isAbsolute(reportPath) ? reportPath : resolve(cwd, reportPath));
     if (derived) logPath = derived;
     return derived;
