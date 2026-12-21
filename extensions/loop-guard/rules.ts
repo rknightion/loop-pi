@@ -2580,15 +2580,23 @@ function isForcePush(pushArgs: string[]): boolean {
 // The reaper separately checks the closed draft and unchanged remote tip.
 const SCRATCH_BRANCH = /^(?:refs\/heads\/)?(run-\d{8}-\d+)\/[A-Za-z0-9._/-]+-never-merge$/;
 
-/** Allow only a root's deletion of its own run's scratch branches, without extra options or refspecs. */
-function isScratchDelete(pushArgs: string[], scratchRun: LaneContext["scratchRun"]): boolean {
+/** The one strict delete form both root delete rules accept: exactly one `--delete` or `-d`, a plain
+ *  remote name, then branch words; nothing else is checked here (each rule judges the branches). */
+function strictDelete(pushArgs: string[]): { remote: string; branches: string[] } | undefined {
   const deletes = pushArgs.filter((tok) => tok === "--delete" || tok === "-d");
   const rest = pushArgs.filter((tok) => tok !== "--delete" && tok !== "-d");
-  if (deletes.length !== 1 || rest.length < 2) return false;
+  if (deletes.length !== 1 || rest.length < 2) return undefined;
   const [remote, ...branches] = rest;
-  if (!/^[A-Za-z0-9._-]+$/.test(remote) || remote.startsWith("-")) return false;
+  if (!/^[A-Za-z0-9._-]+$/.test(remote) || remote.startsWith("-")) return undefined;
+  return { remote, branches };
+}
+
+/** Allow only a root's deletion of its own run's scratch branches, without extra options or refspecs. */
+function isScratchDelete(pushArgs: string[], scratchRun: LaneContext["scratchRun"]): boolean {
+  const form = strictDelete(pushArgs);
+  if (!form) return false;
   const run = scratchRun?.();
-  return !!run && branches.every((b) => SCRATCH_BRANCH.exec(b)?.[1] === run && !b.includes(".."));
+  return !!run && form.branches.every((b) => SCRATCH_BRANCH.exec(b)?.[1] === run && !b.includes(".."));
 }
 
 function isBulkAdd(addArgs: string[]): boolean {
@@ -2622,6 +2630,17 @@ function isCommitDashA(commitArgs: string[]): boolean {
   return false;
 }
 
+const LISTED_DELETE_WHOLE_CALL =
+  "loop-guard: a branch delete the owner listed (branch-deletes.txt) must be the whole bash call: run " +
+  "`git push <remote> --delete <branch>...` on its own, optionally after one `cd <path> &&` (an absolute, ./ or " +
+  "../ path), with no other command, pipe, quote, variable, substitution or redirection.";
+
+/** The whole bash command of an owner-listed delete: one plain `git push` of bare words, optionally after one
+ *  `cd` to a literal absolute, ./ or ../ path. Anything else in the call (another command, an operator, a
+ *  quote, a variable, a newline) does not match, so the remote the guard checked is the one the push uses. */
+const LISTED_DELETE_CALL =
+  /^[ \t]*(?:cd[ \t]+(?:\/|\.\/|\.\.\/)[A-Za-z0-9._/-]*[ \t]*&&[ \t]*)?git[ \t]+push(?:[ \t]+[A-Za-z0-9._/-]+)+[ \t]*$/;
+
 /** The three every-role git subcommand checks (force push, bulk add, commit
  *  -a), applied to one resolved `gitArgs` reading (subcommand + its own
  *  args). Returns the block Decision for the first violation found, or null
@@ -2630,9 +2649,20 @@ function isCommitDashA(commitArgs: string[]): boolean {
  *  invocation (course correction, main thread, 2026-09-27: a `-c
  *  alias.<name>=<value>` whose <name> shadows a real built-in is ignored by
  *  real git, so relying on the expanded reading alone would miss it). */
-function checkGitPushAddCommit(gitArgs: string[], role: Role, lane: LaneContext): Decision | null {
+function checkGitPushAddCommit(gitArgs: string[], role: Role, lane: LaneContext, listedCwd?: string): Decision | null {
   const sub = gitArgs[0];
   if (sub === "push" && role === "root" && isScratchDelete(gitArgs.slice(1), lane.scratchRun)) return null;
+  // An owner-listed delete (SEAMS "Push authority"): the root, the strict delete form, and a directory the
+  // caller could name because the delete is the whole tool call. The callback returns the refusal, or
+  // undefined to allow.
+  if (sub === "push" && role === "root" && lane.listedDelete) {
+    const form = strictDelete(gitArgs.slice(1));
+    if (form && listedCwd === undefined) return block(LISTED_DELETE_WHOLE_CALL);
+    if (form && listedCwd !== undefined) {
+      const refusal = lane.listedDelete(form.remote, form.branches, listedCwd);
+      return refusal === undefined ? null : block(refusal);
+    }
+  }
   if (sub === "push" && isForcePush(gitArgs.slice(1))) {
     return block("loop-guard: force-push forms are blocked for every role (SEAMS.md push grant).");
   }
@@ -2856,6 +2886,10 @@ const LANE_FORBIDDEN_REASON =
 export interface LaneContext {
   /** The root's protocol run folder name, queried only for scratch branch deletion. */
   scratchRun?: () => string | undefined;
+  /** The root's owner-listed branch deletes: the refusal for `git push <remote> --delete <branch>...` run in
+   *  `cwd`, or undefined when every branch is approved. Built by root.ts (listed-delete.ts does the file
+   *  and git reads); without it, or for a lane, every delete other than a scratch branch stays blocked. */
+  listedDelete?: (remote: string, branches: string[], cwd: string) => string | undefined;
   /** Explicit LOOP.md heavy gates; prose mutexes are never inferred. */
   gates?: GateDeclarations;
   /** The working directory, for resolving relative write targets. */
@@ -4125,7 +4159,12 @@ export function evaluateBashCommand(
       const literalGitArgs = gitArguments(stripped);
       const cDirs = [...wrapperChdirs(rawSegment), ...gitCDirs(stripped)];
       const segDirs = parsed.segmentDirs.get(rawSegment) ?? fallbackDirs;
-      const literalDecision = checkGitPushAddCommit(literalGitArgs, role, lane);
+      // Only a bare `git push` that is the whole call (no env prefix, wrapper, global option such as -C or -c, or
+      // other command before or after it, so nothing can repoint the remote after the check) run in one
+      // known directory may use an owner-listed delete: the check reads that directory's remote.
+      const plainGitPush = stripped.length === rawSegment.length && rawSegment[0] === "git" && stripped[1] === "push";
+      const listedCwd = plainGitPush && LISTED_DELETE_CALL.test(command) && segDirs.length === 1 ? segDirs[0].currentDir : undefined;
+      const literalDecision = checkGitPushAddCommit(literalGitArgs, role, lane, listedCwd);
       if (literalDecision) return literalDecision;
       for (const dir of segDirs) {
         const literalCodex = codexStagedPath(literalGitArgs, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);
@@ -4149,7 +4188,7 @@ export function evaluateBashCommand(
         const aliasDecision = fallbackScan(resolved.aliasText ?? rawSegment.join(" "), role, 0, lane);
         if (aliasDecision.block) return aliasDecision;
       } else {
-        const aliasExpandedDecision = checkGitPushAddCommit(resolved.args, role, lane);
+        const aliasExpandedDecision = checkGitPushAddCommit(resolved.args, role, lane, listedCwd);
         if (aliasExpandedDecision) return aliasExpandedDecision;
         for (const dir of segDirs) {
           const expandedCodex = codexStagedPath(resolved.args, cDirs, dir.currentDir, dir.relSubdir, lane.repoRoot);
