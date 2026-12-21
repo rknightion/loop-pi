@@ -20,7 +20,7 @@
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
-      "minimatch": "11.0.19",
+      "minimatch": "11.0.20",
       "semver": "7.8.6"
     }
   },
