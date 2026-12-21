@@ -185,11 +185,13 @@ public statement of those contracts.
   file). `<run dir>` is `$LOOP_PI_RUN_DIR` and must carry `loop-pi-proto`, so the root cannot write the list
   (SEAMS "Run-dir files") and only the owner can list a branch; it must be a regular file under 64 KiB, never
   a link. `extensions/loop-guard/listed-delete.ts` allows the delete only when every branch is listed for
-  the repository the remote resolves to (the remote's single fetch and push URL must agree on `owner/repo`;
-  a network URL must have exactly that path, a local path names its last two segments), is not `main`,
-  `master` or the remote's default branch (read with `git ls-remote --symref`, bounded to 10 s), and
-  still sits at the listed sha. Any list, binding, remote or read problem refuses, and the refusal says to
-  add `<owner>/<repo> <branch> <tip sha>` to the list. Lanes, force pushes, `:refspec` deletes, `--mirror`,
+  the repository the remote resolves to (the remote's single fetch and push URL must agree on `owner/repo`
+  and on host, both local or the same network host; a network URL must have exactly that path, a local
+  path names its last two segments), is not `main`, `master` or the remote's default branch, and still
+  sits at the listed sha. Tips and default branch come from `git ls-remote --symref -- <push URL>`, bounded
+  to 10 s, against the resolved push URL itself (the endpoint the delete hits), never the remote name. Any list, binding, remote or read problem refuses, and the refusal says to
+  add `<owner>/<repo> <branch> <tip sha>` to the list, taking the sha from the push URL
+  (`git ls-remote "$(git remote get-url --push <remote>)" refs/heads/<branch>`). Lanes, force pushes, `:refspec` deletes, `--mirror`,
   `--force-with-lease`, `-C`/`-c` forms, env prefixes and the unparseable-command fallback stay blocked.
   rules.ts stays pure: root.ts supplies the check as `LaneContext.listedDelete`; the lane entry never does. The root guard still
   overwrites the entire `extensionBindings` tool input with

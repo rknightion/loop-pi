@@ -190,6 +190,56 @@ test("the remote must resolve to one repository, and the listed tip must still b
   await refused("git push origin --delete old-a", /moved since it was listed/);
 });
 
+/** A remote that fetches from `remote` and pushes to a second bare repository with the same owner/repo suffix. */
+async function splitRemote() {
+  const pushSide = join(scratch, "pushside", "acme", "widgets.git");
+  await mkdir(pushSide, { recursive: true });
+  git(pushSide, "init", "--bare", "-b", "main");
+  for (const branch of ["main", "old-a", "old-b"]) git(work, "push", "-q", pushSide, `${tips.get(branch)}:refs/heads/${branch}`);
+  git(work, "remote", "add", "split", remote);
+  git(work, "remote", "set-url", "--push", "split", pushSide);
+  return pushSide;
+}
+
+test("the tips and default branch are read from the push endpoint, not the fetch endpoint", async () => {
+  const pushSide = await splitRemote();
+  try {
+    await list(line("old-a"), line("old-b"));
+    // Both sides agree: allowed.
+    const same = await rootBash()("git push split --delete old-a old-b");
+    assert.notEqual(same?.block, true, same?.reason);
+    // The push side's old-b moved on although the fetch side still shows the listed tip.
+    git(work, ...IDENTITY, "commit", "--allow-empty", "-m", "moved");
+    git(work, "push", "-q", pushSide, "HEAD:refs/heads/old-b");
+    assert.equal(git(remote, "rev-parse", "refs/heads/old-b"), tips.get("old-b"));
+    await refused("git push split --delete old-b", /'old-b' is at [0-9a-f]{40} on the remote.*moved since it was listed.*get-url --push/s);
+    // The push side's default branch is old-a: refused even though it is listed and the fetch side's default is main.
+    git(pushSide, "symbolic-ref", "HEAD", "refs/heads/old-a");
+    await refused("git push split --delete old-a", /default branch of acme\/widgets/);
+  } finally {
+    git(work, "remote", "remove", "split");
+    await rm(join(scratch, "pushside"), { recursive: true, force: true });
+  }
+});
+
+test("a fetch and push URL on different hosts, or one local and one not, are refused", async () => {
+  await list(line("old-a"));
+  try {
+    git(work, "remote", "add", "hosts", "https://one.example/acme/widgets.git");
+    git(work, "remote", "set-url", "--push", "hosts", "https://two.example/acme/widgets.git");
+    await refused("git push hosts --delete old-a", /does not resolve to a single owner\/repo/);
+    git(work, "remote", "set-url", "--push", "hosts", remote);
+    await refused("git push hosts --delete old-a", /does not resolve to a single owner\/repo/);
+    git(work, "remote", "set-url", "--push", "hosts", "git@two.example:acme/widgets.git");
+    await refused("git push hosts --delete old-a", /does not resolve to a single owner\/repo/);
+    git(work, "remote", "set-url", "hosts", remote);
+    git(work, "remote", "set-url", "--push", "hosts", "https://two.example/acme/widgets.git");
+    await refused("git push hosts --delete old-a", /does not resolve to a single owner\/repo/);
+  } finally {
+    git(work, "remote", "remove", "hosts");
+  }
+});
+
 test("main, master and the remote's default branch are never deleted, even when listed", async () => {
   await list(line("main"), line("master"), line("trunk"), line("old-a"));
   await refused("git push origin --delete main", /never deleted/);

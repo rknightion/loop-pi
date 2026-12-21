@@ -96,8 +96,24 @@ export function slugOfUrl(url: string): string | undefined {
   return SLUG.test(slug) ? slug : undefined;
 }
 
-/** The repository `remote` names in `cwd`, only when its fetch and push URL are single and agree. */
-function remoteSlug(cwd: string, remote: string): string | undefined {
+/** The host (lower case, with an explicit port, without credentials) a remote URL names; "" for a local
+ *  path or file URL. Call only on a URL `slugOfUrl` accepted. */
+function hostOfUrl(url: string): string {
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)/.exec(url);
+  if (scheme) return scheme[1].toLowerCase() === "file" ? "" : scheme[2].replace(/^[^@]*@/, "").toLowerCase();
+  if (url.startsWith("/")) return "";
+  return /^(?:[^@/:]+@)?([^@/:]+):/.exec(url)?.[1].toLowerCase() ?? "";
+}
+
+interface RemoteEndpoint {
+  slug: string;
+  /** The single push URL: the endpoint the delete runs against, so it is the one read. */
+  pushUrl: string;
+}
+
+/** The repository `remote` names in `cwd`: its fetch and push URL must each be single and agree on
+ *  owner/repo and on host (local or the same network host). */
+function remoteEndpoint(cwd: string, remote: string): RemoteEndpoint | undefined {
   const fetchUrl = git(cwd, ["remote", "get-url", "--all", remote]);
   const pushUrl = git(cwd, ["remote", "get-url", "--push", "--all", remote]);
   if (!fetchUrl.ok || !pushUrl.ok) return undefined;
@@ -105,7 +121,9 @@ function remoteSlug(cwd: string, remote: string): string | undefined {
   const pushLines = pushUrl.out.split("\n").filter(Boolean);
   if (fetchLines.length !== 1 || pushLines.length !== 1) return undefined;
   const slug = slugOfUrl(fetchLines[0]);
-  return slug !== undefined && slug === slugOfUrl(pushLines[0]) ? slug : undefined;
+  if (slug === undefined || slug !== slugOfUrl(pushLines[0])) return undefined;
+  if (hostOfUrl(fetchLines[0]) !== hostOfUrl(pushLines[0])) return undefined;
+  return { slug, pushUrl: pushLines[0] };
 }
 
 export interface ListedDeleteRequest {
@@ -126,12 +144,13 @@ export function listedDeleteRefusal(req: ListedDeleteRequest): string | undefine
   }
   const how = (slug: string, branch: string) =>
     `To delete ${branch}, the owner adds the line "${slug} ${branch} <tip sha>" to ${join(runDir, BRANCH_DELETES_FILE)} ` +
-    `(sha from \`git ls-remote ${remote} refs/heads/${branch}\`); the root cannot write that file.`;
+    `(sha from \`git ls-remote "$(git remote get-url --push ${remote})" refs/heads/${branch}\`, the endpoint the delete runs against); the root cannot write that file.`;
   const list = readList(runDir);
   if (typeof list === "string") return `${list} ${how("<owner>/<repo>", branches[0] ?? "<branch>")}`;
-  const slug = remoteSlug(cwd, remote);
-  if (slug === undefined) {
-    return `loop-guard: remote '${remote}' in ${cwd} does not resolve to a single owner/repo, so no listed branch can be matched; deletion refused.`;
+  const endpoint = remoteEndpoint(cwd, remote);
+  const slug = endpoint?.slug;
+  if (endpoint === undefined || slug === undefined) {
+    return `loop-guard: remote '${remote}' in ${cwd} does not resolve to a single owner/repo on one host (fetch and push URL must agree), so no listed branch can be matched; deletion refused.`;
   }
   const listed = list.get(slug);
   const unlisted = branches.find((b) => !validBranch(b) || listed?.has(b) !== true);
@@ -140,7 +159,8 @@ export function listedDeleteRefusal(req: ListedDeleteRequest): string | undefine
   }
   const named = branches.find((b) => ALWAYS_PROTECTED.has(b));
   if (named !== undefined) return `loop-guard: '${named}' is never deleted, even when listed.`;
-  const found = git(cwd, ["ls-remote", "--symref", remote, "HEAD", ...branches.map((b) => `refs/heads/${b}`)]);
+  // Read the push endpoint itself, never the remote name, so the tips and default branch are the ones the delete hits.
+  const found = git(cwd, ["ls-remote", "--symref", "--", endpoint.pushUrl, "HEAD", ...branches.map((b) => `refs/heads/${b}`)]);
   if (!found.ok) return `loop-guard: could not read remote '${remote}' to check the listed tips; deletion refused.`;
   const tips = new Map<string, string>();
   let defaultBranch: string | undefined;
