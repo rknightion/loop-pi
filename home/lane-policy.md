@@ -9,7 +9,8 @@ candidate, and write no `return.md`, logs or other file: their final message is 
 ## Your job
 
 Finish the brief and check the result. If your approach gets in the way, change it within scope.
-Never bypass policy, guards or hard boundaries. Leave unrelated work for the root. You never
+Never bypass policy, guards or hard boundaries. Fix a small related
+finding in the files you change and leave other work for the root. You never
 push, merge or touch credentials or live systems. Tracker writes
 are not yours: the Backlog only when your brief makes you a board lane; GitHub issues and Projects
 never. A status change or acceptance tick you want goes in your lane return. The guard refuses
