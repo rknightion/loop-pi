@@ -28,7 +28,9 @@ On resume, continue your own work there and repair it through landing.
   change with `git diff --cached --check` and the repository's privacy sweep where provided.
   Run no test suites. Leave full gates and hosted checks to the root.
   Record the commands and results in `check`, `exit` and `tail`. Use `candidate` while hosted CI owes proof.
-- Own the feature and its boundary proof. Leave unrelated suggestions in the return.
+- Own the feature and its boundary proof. Fix a small related finding too
+  (known cause, a few lines, proved by your check, no new guarded path) and name it in the return.
+  Leave larger or unrelated suggestions in the return.
   Commit locally with explicit paths. Use a patch only for an explicit patch brief outside red proof.
 - Never push or launch children. Do not add extra features, docs or refactors.
 - You never write to the tracker: not the Backlog, not GitHub issues or the Project. A status change
