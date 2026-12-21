@@ -12,8 +12,31 @@ export interface LaneBrief {
   landing: string;
 }
 
-const LANDING_RE = /^Landing:\s*(returns candidate|pushes branch \S+|lands-after-green)\s*$/m;
+const LANDING_RE = /^Landing:\s*(returns candidate|returns diagnosis|pushes branch \S+|lands-after-green)\s*$/m;
+const LANDING_LINE_RE = /^Landing:.*$/m;
 const LANE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** Every refusal about the brief or the checkout starts with this, so a root does not read it as a permission block. */
+export const BRIEF_REFUSAL_PREFIX =
+  "Not launched: the brief or checkout needs correcting. This is not a permission block. Fix it and relaunch the same lane.";
+
+/** A brief or checkout refusal: the fixed opening, then the specific reason and remedy. */
+export function briefRefusal(detail: string): string {
+  return `${BRIEF_REFUSAL_PREFIX} ${detail}`;
+}
+
+/** The `Landing:` lines the extension accepts, each alone on its line, with nothing after it. */
+const LANDING_FORMS =
+  "`Landing: returns candidate`, `Landing: returns diagnosis` (a read-only diagnosis that returns findings, no change to land), " +
+  "`Landing: pushes branch <name>` or `Landing: lands-after-green`";
+
+/** What is wrong with the brief's own `Landing:` line, cut to a readable length; "" when it is accepted. */
+function landingGot(task: unknown): string {
+  if (typeof task !== "string" || LANDING_RE.test(task)) return "";
+  const line = LANDING_LINE_RE.exec(task)?.[0].trim() ?? "";
+  if (!line) return " The brief has no `Landing:` line.";
+  return ` The brief's line was \`${line.length > 100 ? `${line.slice(0, 100)}...` : line}\`; put nothing after the form on that line.`;
+}
 
 /** A brief whose header names the lane and task and whose `Landing:` is a candidate or a branch. */
 export function parseLaneBrief(task: unknown): LaneBrief | null {
@@ -28,22 +51,26 @@ export function parseLaneBrief(task: unknown): LaneBrief | null {
 export const IMPLEMENTATION_AGENTS: ReadonlySet<string> = new Set(["worker", "composer", "senior", "senior-escalation"]);
 
 /** The refusal for a governed implementation launch that would not run in a retained lane tree. */
-export function unretainedLaneReason(agent: string, lane: string): string {
-  return `lane-worktrees: governed ${agent} lane '${lane}' would not run in a retained lane worktree, so it would share the root checkout ` +
-    "(or a package worktree deleted when it finishes) and its gate cannot run from its own tree. Re-dispatch it as " +
-    "`subagent {agent, task, worktree: true}` and put a `Landing: returns candidate` line in the brief " +
-    "(`Landing: pushes branch <name>` and `Landing: lands-after-green` also qualify), or pass an explicit `cwd` inside this lane's " +
-    "retained worktree. Scout and reviewer lanes need neither.";
+export function unretainedLaneReason(agent: string, lane: string, task?: unknown): string {
+  return briefRefusal(
+    `lane-worktrees: governed ${agent} lane '${lane}' would not run in a retained lane worktree, so it would share the root checkout ` +
+    "(or a package worktree deleted when it finishes) and its gate cannot run from its own tree. Launch it as " +
+    "`subagent {agent, task, worktree: true}` with one of these lines on its own in the brief: " + LANDING_FORMS + ". " +
+    "Or pass an explicit `cwd` inside this lane's own retained worktree (same lane id and task); a `cwd` inside another lane's tree does not count. " +
+    "Scout and reviewer lanes need neither." + (task === undefined ? "" : landingGot(task)),
+  );
 }
 
 /** The refusal for an implementation launch that asks for its own worktree but whose header cannot be read. */
 export function unreadableHeaderReason(agent: string, task: unknown): string {
   const first = typeof task === "string" ? (task.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "") : "";
   const seen = first.length > 100 ? `${first.slice(0, 100)}...` : first;
-  return `lane-worktrees: the brief header of this ${agent} launch cannot be read, so its worktree would not be retained and would be deleted ` +
+  return briefRefusal(
+    `lane-worktrees: the brief header of this ${agent} launch cannot be read, so its worktree would not be retained and would be deleted ` +
     `when the lane returns. The first non-empty line of \`task\` must be exactly \`${BRIEF_HEADER_FORM}\`: the \`Lane:\` line comes first, ` +
-    "Tier is only `routine` or `guarded`, ids have no spaces and the `(<title>)` is optional. Put `Landing: returns candidate` on a later line. " +
-    `Got: \`${seen}\`. Relaunch with the header corrected.`;
+    "Tier is only `routine` or `guarded`, ids have no spaces and the `(<title>)` is optional. Put one of these on a later line, alone: " + LANDING_FORMS + ". " +
+    `Got: \`${seen}\`. Relaunch with the header corrected.`,
+  );
 }
 
 /** A lane id that is one safe path component and one git ref component. */

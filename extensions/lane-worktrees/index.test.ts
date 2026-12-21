@@ -11,6 +11,7 @@ import laneWorktrees from "./index.ts";
 
 scrubCallerProcessEnv();
 import { relativeGitdir } from "./metadata.ts";
+import { evaluateSubagentCall } from "../loop-guard/rules.ts";
 import { landParkEvents, laneBranch, lanePath, nativeLaneKey, parseLaneBrief, safeLaneId } from "./core.ts";
 
 const dirs: string[] = [];
@@ -1321,6 +1322,109 @@ test("a governed implementation lane without a retained worktree is refused with
     assert.equal(existsSync(join(s.runDir, "worktrees")), false, "a refusal allocates nothing");
   } finally {
     s.restore();
+  }
+});
+
+const REFUSAL_OPENING = "Not launched: the brief or checkout needs correcting. This is not a permission block. Fix it and relaunch the same lane.";
+const ACCEPTED_LANDING_LINES = ["Landing: returns candidate", "Landing: returns diagnosis", "Landing: pushes branch <name>", "Landing: lands-after-green"];
+
+test("a read-only diagnosis lane has a Landing form and is retained like any governed lane", async () => {
+  assert.deepEqual(parseLaneBrief(brief("D1", "T1", "returns diagnosis")), { lane: "D1", task: "T1", landing: "returns diagnosis" });
+  assert.equal(parseLaneBrief(brief("D1", "T1", "returns diagnosis only, read-only")), null, "words after the form stay refused");
+  const s = setup();
+  try {
+    let n = 0;
+    for (const agent of IMPLEMENTATION_AGENTS) {
+      const lane = `D${++n}`;
+      const { input, result } = await s.launch(brief(lane, `T${n}`, "returns diagnosis"), { agent, worktree: true });
+      assert.equal(result, undefined, agent);
+      assert.equal(input.cwd, s.path(lane), "a diagnosis lane gets its own retained tree");
+      assert.equal(input.worktree, false);
+    }
+  } finally {
+    s.restore();
+  }
+});
+
+test("each brief or checkout refusal opens with the not-a-permission-block wording and shows the accepted Landing lines", async () => {
+  const s = setup({ marker: false });
+  try {
+    const header = (landing: string, tier = "guarded") => `Lane: N1 · Task: T1 · Tier: ${tier}\nLanding: ${landing}\nObjective: x`;
+    // The five shapes a root met: a diagnosis form with no worktree, a cwd in another lane's tree,
+    // an unreadable header, and two Landing lines with words after the form.
+    const first = await s.launch(brief("O1", "T1"), { agent: "senior", worktree: true });
+    assert.equal(first.result, undefined);
+    await s.end(first.id, { runId: "run-o1" });
+    const cases: [string, string, Record<string, unknown>, RegExp | undefined][] = [
+      ["diagnosis without a worktree", brief("N1", "T1", "returns diagnosis"), { agent: "senior" }, undefined],
+      ["cwd inside another lane's retained tree", brief("N2", "T1"), { agent: "senior", cwd: s.path("O1") }, /another lane's tree does not count/],
+      ["unreadable header", header("returns candidate", "docs"), { agent: "senior", worktree: true }, /Got: `Lane: N1 · Task: T1 · Tier: docs`/],
+      ["words after the diagnosis form", header("returns diagnosis only, read-only"), { agent: "senior", worktree: true }, /put nothing after the form/],
+      ["words after the candidate form", header("returns candidate only, no live operations."), { agent: "worker", worktree: true }, /put nothing after the form/],
+    ];
+    for (const [name, task, extra, more] of cases) {
+      const { input, result } = await s.launch(task, extra);
+      const reason = String(result?.reason);
+      assert.equal(result?.block, true, name);
+      assert.ok(reason.startsWith(REFUSAL_OPENING), `${name}: ${reason}`);
+      for (const line of ACCEPTED_LANDING_LINES) assert.ok(reason.includes(line), `${name} must show ${line}`);
+      if (more) assert.match(reason, more, name);
+      assert.equal(input.cwd, extra.cwd, `${name}: a refused call is not healed or rewritten`);
+    }
+  } finally {
+    s.restore();
+  }
+});
+
+test("the other refusals about the brief or checkout carry the same opening", async () => {
+  const s = setup({ marker: false });
+  try {
+    const refused = async (name: string, task: string, extra: Record<string, unknown>) => {
+      const { result } = await s.launch(task, extra);
+      assert.equal(result?.block, true, name);
+      assert.ok(String(result?.reason).startsWith(REFUSAL_OPENING), `${name}: ${String(result?.reason)}`);
+    };
+    await refused("lane id that cannot name a directory", brief("../x", "T9"), { worktree: true });
+    await refused("base that is a revision expression", brief("B1", "T1"), { worktree: true, baseRef: "HEAD~1" });
+    await refused("lane given twice", brief("B2", "T1"), { agent: "scout", lane: { version: 1, key: "a" }, options: { lane: { version: 1, key: "b" } } });
+    await refused("malformed lane metadata", brief("B3", "T1"), { agent: "scout", lane: { version: 2, key: "a" } });
+    const outside = fresh("lw-nongit-");
+    await refused("cwd outside any repository", brief("B4", "T1"), { worktree: true, cwd: outside });
+
+    const first = await s.launch(brief("B5", "T1"), { worktree: true });
+    assert.equal(first.result, undefined);
+    await s.end(first.id, { runId: "run-b5" });
+    await refused("lane id that belongs to another task", brief("B5", "T2"), { worktree: true });
+    await refused("cwd missing inside the lane's own tree", brief("B5", "T1"), { worktree: true, cwd: join(s.path("B5"), "no-such-dir") });
+
+    writeFileSync(join(s.repo, "dirty.txt"), "uncommitted");
+    await refused("dirty checkout", brief("B6", "T1"), { worktree: true });
+  } finally {
+    s.restore();
+  }
+});
+
+test("a refusal that is not about the brief or checkout does not claim it is, and neither does a guard refusal", async () => {
+  const s = setup({ marker: false });
+  try {
+    const live = await s.launch(brief("P1", "T1"), { worktree: true });
+    assert.equal(live.result, undefined);
+    const again = await s.launch(brief("P1", "T1"), { worktree: true });
+    assert.equal(again.result?.block, true);
+    assert.match(String(again.result?.reason), /already live/);
+    assert.equal(String(again.result?.reason).includes("not a permission block"), false, "lane ownership is not a brief fault");
+
+    const resume = await s.launch("", { action: "resume", id: "no-such-run" });
+    assert.equal(String(resume.result?.reason ?? "").includes("not a permission block"), false);
+  } finally {
+    s.restore();
+  }
+  for (const decision of [
+    evaluateSubagentCall({ agent: "not-a-roster-agent", task: "x" }),
+    evaluateSubagentCall({ agent: "worker", task: "x", machine: "other" }),
+  ]) {
+    assert.equal(decision.block, true);
+    assert.equal(String(decision.reason).includes("not a permission block"), false, "a true guard refusal keeps its own wording");
   }
 });
 

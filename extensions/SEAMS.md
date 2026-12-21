@@ -1331,8 +1331,8 @@ source sends a `loop-*` custom message type the set does not name.
   detached for root incidents; failures are ignored.
 - **Lane worktrees** (`lane-worktrees/`): the root uses `LOOP_PI_RUN_DIR` for retention, including
   runs without the historical `loop-pi-proto` marker. Named single-agent `subagent` launches requesting
-  `isolation: "worktree"` or `worktree: true` with `Landing: returns candidate`, `pushes branch` or
-  `lands-after-green` use root-owned retention. Allocation binds the retained cwd and explicitly
+  `isolation: "worktree"` or `worktree: true` with `Landing: returns candidate`, `returns diagnosis` (a
+  read-only diagnosis lane), `pushes branch` or `lands-after-green` use root-owned retention. Allocation binds the retained cwd and explicitly
   sets `worktree: false` to suppress native package allocation. Before a fresh retained allocation,
   `baseRef: origin/<branch>` (or `refs/remotes/origin/<branch>`) fetches that branch and pins the
   resulting commit. A full commit ID is resolved locally or fetched by ID from `origin`, then
@@ -1386,7 +1386,8 @@ source sends a `loop-*` custom message type the set does not name.
   it takes the single-flight, allocation-ownership and confinement checks of a resume, is refused while
   that lane has a live or pending run, and has `isolation` replaced by `worktree: false` so the package
   allocates nothing; its run and relative cwd are recorded like any retained run). The refusal
-  says to add `worktree: true` and `Landing: returns candidate`, and is evaluated before the
+  says to add `worktree: true` and one of the accepted `Landing:` lines, names the brief's own line when it
+  has words after the form, and is evaluated before the
   conflicting-shape and shared-cwd passes below, so those shapes no longer reach native allocation
   for implementation agents. A brief whose header `parseBrief` cannot read is refused for those agents
   only when the launch asks for its own worktree (`worktree: true` or `isolation: "worktree"`, top level
@@ -1395,6 +1396,14 @@ source sends a `loop-*` custom message type the set does not name.
   launches, implementation briefs with no readable header and no worktree of their own, workflows and
   multi-agent shapes, `action` calls (resume, status, ...) and sessions without a run directory are not
   subject to either refusal.
+  Accepted `Landing:` lines are `returns candidate`, `returns diagnosis`, `pushes branch <name>` and
+  `lands-after-green`, each alone on its line: words after a form are refused, and the refusal prints all
+  four. Every refusal in this extension about the brief or the checkout (unretained or unreadable brief,
+  unusable lane id or lane metadata, lane id already bound to another task, no repository, dirty checkout,
+  unusable base or cwd) begins with the same sentence: "Not launched: the brief or checkout needs correcting.
+  This is not a permission block. Fix it and relaunch the same lane." The specific reason and remedy follow.
+  Refusals about lane ownership, allocation integrity and resume do not carry it, and nor do
+  loop-guard's refusals.
   Governed named single-agent tool launches not intercepted for root-owned
   retention (including omitted worktree flags resolved by package defaults and missing or
   unsupported Landing) by the remaining agents (`scout`, `reviewer`) bind version-1 lane metadata with an opaque `r<32hex>l<32hex>` key derived
