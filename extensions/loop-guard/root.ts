@@ -25,6 +25,7 @@ import { isSubagentWakeRun } from "../loop-continuation/state.ts";
 import { awsProfileIsSso, bashProtectedPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
 import { capturePushExecutions, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush, type PushExecutionEvidence } from "./push-log.ts";
 import { guardBlock } from "./guard-tag.ts";
+import { listedDeleteRefusal } from "./listed-delete.ts";
 
 const ASYNC_COMPLETE_EVENT = "subagent:async-complete";
 
@@ -233,6 +234,7 @@ export default function (pi: ExtensionAPI) {
         });
         return run;
       },
+      listedDelete: (remote, branches, cwd) => listedDeleteRefusal({ runDir, cwd, remote, branches }),
       gates,
       cwd: ctx.cwd,
       inWorktree: worktreeContains(ctx.cwd),

@@ -79,7 +79,8 @@ No charter or launch file is needed.
 Detailed behaviour of each piece:
 
 - `extensions/loop-guard` fences plainly typed mistakes in the root and every lane: force and
-  delete pushes, any `git push` from a lane (only the root pushes), lane `gh release` mutations,
+  delete pushes (the root may delete its own run's scratch branches, and branches the owner lists in the
+  run folder's `branch-deletes.txt`), any `git push` from a lane (only the root pushes), lane `gh release` mutations,
   backgrounding with `&`, `nohup`, `disown` or `setsid`, a `subagent` call overriding the pinned
   model or run deadline, models outside the configured family, and declared heavy gates run through
   `loop-gate-lock <name>` (`- gate: <name> | <exact command>` under `LOOP.md` `## Mutexes`). It also

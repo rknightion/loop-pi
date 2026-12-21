@@ -177,7 +177,21 @@ public statement of those contracts.
   `run-<YYYYMMDD>-<n>/<lane>-<kind>-never-merge` (for example `red`, `measure` or `baseline`).
   The guard gets the run folder from the `loop-continuation:query-launch` report path and refuses
   other runs, unbound sessions, extra options and other refspec forms. The reaper checks that the
-  draft is closed unmerged and the branch tip still matches before deletion. The root guard still
+  draft is closed unmerged and the branch tip still matches before deletion.
+  **Owner-listed deletes:** the root may also run the same strict form (one `--delete` or `-d`, a plain
+  remote name, bare branch names, no other option, refspec or wrapper, run directly in a known directory)
+  for branches the owner approved in `<run dir>/branch-deletes.txt`, one `<owner>/<repo> <branch> <full
+  40-hex sha>` per line (whole-line `#` comments and blank lines allowed; any other line refuses the whole
+  file). `<run dir>` is `$LOOP_PI_RUN_DIR` and must carry `loop-pi-proto`, so the root cannot write the list
+  (SEAMS "Run-dir files") and only the owner can list a branch; it must be a regular file under 64 KiB, never
+  a link. `extensions/loop-guard/listed-delete.ts` allows the delete only when every branch is listed for
+  the repository the remote resolves to (the remote's single fetch and push URL must agree on `owner/repo`;
+  a network URL must have exactly that path, a local path names its last two segments), is not `main`,
+  `master` or the remote's default branch (read with `git ls-remote --symref`, bounded to 10 s), and
+  still sits at the listed sha. Any list, binding, remote or read problem refuses, and the refusal says to
+  add `<owner>/<repo> <branch> <tip sha>` to the list. Lanes, force pushes, `:refspec` deletes, `--mirror`,
+  `--force-with-lease`, `-C`/`-c` forms, env prefixes and the unparseable-command fallback stay blocked.
+  rules.ts stays pure: root.ts supplies the check as `LaneContext.listedDelete`; the lane entry never does. The root guard still
   overwrites the entire `extensionBindings` tool input with
   `{"loop-pi.guard/1":{"agent":<selected agent>,"runDir"?:<run dir>}}` after validating the launch
   and removes any copy inside `options`; the binding carries identity and run dir only and grants
