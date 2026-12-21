@@ -27,7 +27,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { CustomEntry, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { deriveLogPath, parseBrief } from "../loop-state/core.ts";
-import { IMPLEMENTATION_AGENTS, landParkEvents, laneBranch, lanePath, launchedRunId, nativeLaneKey, parseLaneBrief, safeLaneId, STATE_CUSTOM_TYPE, unreadableHeaderReason, unretainedLaneReason } from "./core.ts";
+import { briefRefusal, IMPLEMENTATION_AGENTS, landParkEvents, laneBranch, lanePath, launchedRunId, nativeLaneKey, parseLaneBrief, safeLaneId, STATE_CUSTOM_TYPE, unreadableHeaderReason, unretainedLaneReason } from "./core.ts";
 import { relativeGitdir } from "./metadata.ts";
 import { captureLanePatches, decideLanePatches, type PatchRun } from "./retention.ts";
 import { registerScratch, RECEIPT_FILE, SCRATCH_KINDS, teardown, type ReceiptEntry } from "./teardown.ts";
@@ -245,18 +245,19 @@ export default function (pi: ExtensionAPI) {
   async function bindRetainedCwd(callId: string, input: Record<string, unknown>, tree: Tree, requested: string, baseRef: unknown) {
     const lane = tree.lane;
     const refuse = (why: string) => ({ block: true as const, reason: `lane-worktrees: ${why}` });
+    const refuseBrief = (why: string) => ({ block: true as const, reason: briefRefusal(`lane-worktrees: ${why}`) });
     if (allocating.has(lane) || releasing.has(lane) || isLive(tree) || tree.release) return refuse("a lane allocation or run is already live; use disjoint lane ownership.");
     allocating.add(lane);
     try {
       if (!await verifyAllocation(tree.identity, runDir()!, tree.path, tree.repo, tree.branch, git)) return refuse(`${tree.path} is not this lane's recorded allocation; refusing reuse.`);
       const nested = relative(real(tree.path), real(requested));
-      if (!verifyRunCwd(tree.path, nested)) return refuse("the requested cwd is missing, linked or invalid inside the retained worktree.");
+      if (!verifyRunCwd(tree.path, nested)) return refuseBrief("the requested cwd is missing, linked or invalid inside the retained worktree; name a directory inside this lane's own worktree.");
       // `isLive` counts this call's own `allocating` entry, so look at the other signals directly.
       if (releasing.has(lane) || tree.release || !trees.has(lane) || [...pending.values()].some((p) => p.lane === lane) || tree.runs.some((id) => runLive(tree, id))) {
         return refuse("the allocation became live or was released during verification.");
       }
       const pinRefusal = consumeRetainedPin(input, baseRef, tree);
-      if (pinRefusal) return refuse(pinRefusal);
+      if (pinRefusal) return refuseBrief(pinRefusal);
       deleteSubagentField(input, "isolation");
       deleteSubagentField(input, "worktree");
       deleteSubagentField(input, "cwd");
@@ -871,7 +872,7 @@ export default function (pi: ExtensionAPI) {
         return await bindRetainedCwd(event.toolCallId, input, tree, resolve(ctx.cwd, fields.cwd as string), fields.baseRef);
       }
       const retained = !conflicting && parseLaneBrief(input.task) !== null && (fields.isolation === "worktree" || fields.worktree === true);
-      if (!retained) return { block: true, reason: unretainedLaneReason(input.agent, governed.lane) };
+      if (!retained) return { block: true, reason: unretainedLaneReason(input.agent, governed.lane, input.task) };
     }
     if (conflicting) return;
     patchCalls.set(event.toolCallId, { lane: governed.lane, task: governed.task });
@@ -884,13 +885,13 @@ export default function (pi: ExtensionAPI) {
       // Never turn a malformed caller lane into a valid launch. Other fields remain untouched for
       // the package's full validator (including unknown fields, mode, claims and outputPaths).
       if (declared !== undefined && (!declared || typeof declared !== "object" || Array.isArray(declared) || declared.version !== 1 || typeof declared.key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(declared.key.trim()))) {
-        return { block: true, reason: "lane-worktrees: invalid governed native lane metadata; omit lane or supply a version-1 lane with a valid key." };
+        return { block: true, reason: briefRefusal("lane-worktrees: invalid governed native lane metadata; omit lane or supply a version-1 lane with a valid key.") };
       }
       // pi-subagents refuses a lane given at the top level and in `options` with different values;
       // refuse it here too rather than collapse the two into one valid launch.
       const nested = (input.options as Record<string, unknown> | undefined)?.lane;
       if (input.lane !== undefined && nested !== undefined && !isDeepStrictEqual(input.lane, nested)) {
-        return { block: true, reason: "lane-worktrees: `lane` is given at the top level and in options with different values; give it once." };
+        return { block: true, reason: briefRefusal("lane-worktrees: `lane` is given at the top level and in options with different values; give it once.") };
       }
       const key = nativeLaneKey(real(dir), governed.lane, governed.task);
       // One lane, at the top level: a caller's `options.lane` would conflict with the bound key.
@@ -903,13 +904,13 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     if (!safeLaneId(brief.lane)) {
-      return { block: true, reason: `lane-worktrees: lane id '${brief.lane}' cannot name a worktree directory or branch; use letters, digits, '.', '_' and '-'.` };
+      return { block: true, reason: briefRefusal(`lane-worktrees: lane id '${brief.lane}' cannot name a worktree directory or branch; use letters, digits, '.', '_' and '-'.`) };
     }
     const previous = trees.get(brief.lane);
     if (allocating.has(brief.lane) || releasing.has(brief.lane) || (previous && (isLive(previous) || previous.release))) {
       return { block: true, reason: "lane-worktrees: a lane allocation or run is already live; use disjoint lane ownership." };
     }
-    if (previous && previous.task !== brief.task) return { block: true, reason: "lane-worktrees: this lane id already belongs to another task." };
+    if (previous && previous.task !== brief.task) return { block: true, reason: briefRefusal("lane-worktrees: this lane id already belongs to another task; use the task it was launched with or a new lane id.") };
     allocating.add(brief.lane);
     let created = false;
     let branchCreated = false;
@@ -921,14 +922,14 @@ export default function (pi: ExtensionAPI) {
     try {
       const requested = typeof fields.cwd === "string" && fields.cwd ? resolve(ctx.cwd, fields.cwd) : ctx.cwd;
       repo = await toplevel(requested);
-      if (!repo) return { block: true, reason: `lane-worktrees: ${requested} is not inside a git repository, so the lane worktree cannot be made.` };
-      if (previous && real(previous.repo) !== real(repo)) return { block: true, reason: "lane-worktrees: this lane belongs to another repository." };
+      if (!repo) return { block: true, reason: briefRefusal(`lane-worktrees: ${requested} is not inside a git repository, so the lane worktree cannot be made; launch from, or give a cwd inside, the repository.`) };
+      if (previous && real(previous.repo) !== real(repo)) return { block: true, reason: briefRefusal("lane-worktrees: this lane belongs to another repository; launch it from that repository or use a new lane id.") };
       let base: { commit: string; pinned: boolean } | undefined;
       if (!previous) {
         const status = await git(repo, ["status", "--porcelain", "--untracked-files=all"]);
-        if (status.code !== 0 || status.stdout.trim()) return { block: true, reason: "lane-worktrees: worktree isolation requires a clean git working tree." };
+        if (status.code !== 0 || status.stdout.trim()) return { block: true, reason: briefRefusal("lane-worktrees: worktree isolation requires a clean git working tree; commit or stash the changes in the checkout, then relaunch.") };
         const resolved = await allocationBase(repo, fields.baseRef ?? "HEAD", ctx.signal);
-        if ("reason" in resolved) return { block: true, reason: `lane-worktrees: ${resolved.reason}` };
+        if ("reason" in resolved) return { block: true, reason: briefRefusal(`lane-worktrees: ${resolved.reason}`) };
         if (ctx.signal?.aborted) return { block: true, reason: "lane-worktrees: launch aborted during base preflight." };
         base = resolved;
       }
@@ -964,7 +965,7 @@ export default function (pi: ExtensionAPI) {
       if (!verifyRunCwd(path, nested)) throw new Error("candidate cwd is missing, linked or invalid");
       if (previous) {
         const pinRefusal = consumeRetainedPin(input, fields.baseRef, previous);
-        if (pinRefusal) return { block: true, reason: `lane-worktrees: ${pinRefusal}` };
+        if (pinRefusal) return { block: true, reason: briefRefusal(`lane-worktrees: ${pinRefusal}`) };
       }
       if (lastSeq === null) lastSeq = landParkEvents(readLog(), 0).maxSeq;
       deleteSubagentField(input, "isolation");
