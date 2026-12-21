@@ -50,6 +50,24 @@ jobs:
           fi
           decide false "only docs/ or root *.md changed"
 
+  # On a push to main, says whether the merged pull request already tested this exact tree: the push
+  # is the merge of one pull request that was up to date with main, the trees are equal, and that
+  # pull request's ci-success and Python test checks passed on its head. The Linux test jobs then
+  # skip. Any doubt gives 'false' and they run. On other events it answers 'false'.
+  tested:
+    name: tested
+    permissions:
+      contents: read
+      pull-requests: read # the pull request merged by this push
+      checks: read # that pull request's check runs
+    uses: rknightion/.github/.github/workflows/changes.yml@32bf4f299b26c1840e487e2f443c0736224b450a # main, after v1.52.3: adds tested-check
+    with:
+      # ci-success alone also passes for a documentation-only pull request, which skips the tests;
+      # naming a test job makes that case run them here.
+      tested-check: |
+        ci-success
+        just test-python
+
   static:
     name: static
     runs-on: ubuntu-26.04
@@ -102,8 +120,8 @@ jobs:
   # the whole suite. A shard that fails fails this job, and ci-success requires it.
   test-node:
     name: just test-node (${{ matrix.shard }})
-    needs: changes
-    if: needs.changes.outputs.heavy != 'false'
+    needs: [changes, tested]
+    if: needs.changes.outputs.heavy != 'false' && needs.tested.outputs.tested_tree != 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -154,8 +172,8 @@ jobs:
   # tree and so run once, not once per shard.
   test-python:
     name: just test-python
-    needs: changes
-    if: needs.changes.outputs.heavy != 'false'
+    needs: [changes, tested]
+    if: needs.changes.outputs.heavy != 'false' && needs.tested.outputs.tested_tree != 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -222,6 +240,8 @@ jobs:
       - name: just test-python
         run: just test-python
 
+  # Not skipped for a tested tree: a pull request runs only the macOS subset, so the push to main is
+  # the one full macOS run.
   macos-test:
     name: just test (macOS)
     needs: changes
@@ -330,12 +350,13 @@ jobs:
   # The single required check. It fails unless every gate above succeeded. The Node test shards (the
   # matrix reports one aggregate result, which is not success if any shard failed or was cancelled),
   # the Python job and macOS may be skipped only on a pull request when the changes job succeeded and
-  # decided that only docs/** or root *.md changed. actionlint runs on pull requests only, so it may
-  # be skipped off a pull request.
+  # decided that only docs/** or root *.md changed. The Node and Python jobs may also be skipped on a
+  # push when the tested job succeeded and said the merged pull request already tested this tree.
+  # actionlint runs on pull requests only, so it may be skipped off a pull request.
   ci-success:
     name: ci-success
     if: always()
-    needs: [changes, static, test-node, test-python, macos-test, history-scans, secret-scan, actionlint, zizmor]
+    needs: [changes, tested, static, test-node, test-python, macos-test, history-scans, secret-scan, actionlint, zizmor]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -348,14 +369,18 @@ jobs:
           printf '%s\n' "${RESULTS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           printf '%s\n' "${RESULTS}" | jq -e --arg event "${EVENT_NAME}" '
             . as $n
-            | ($n.changes.result == "success")
+            | ($n.tested.result == "success" and ($n.tested.outputs.tested_tree | IN("true", "false"))) as $verdict
+            | ($verdict and $event == "push" and $n.tested.outputs.tested_tree == "true") as $tested
+            | ($n.changes.result == "success") and $verdict
               and ([$n.static, $n["history-scans"], $n["secret-scan"], $n.zizmor] | all(.result == "success"))
               and ($n.actionlint.result == "success"
                    or ($n.actionlint.result == "skipped" and $event != "pull_request"))
               and ($n["test-node"].result == "success"
-                   or ($n["test-node"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false"))
+                   or ($n["test-node"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false")
+                   or ($n["test-node"].result == "skipped" and $tested))
               and ($n["test-python"].result == "success"
-                   or ($n["test-python"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false"))
+                   or ($n["test-python"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false")
+                   or ($n["test-python"].result == "skipped" and $tested))
               and ($n["macos-test"].result == "success"
                    or ($n["macos-test"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false"))
           ' > /dev/null
