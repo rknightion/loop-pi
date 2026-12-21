@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type Step, startResponsesServer } from "../call-timing/test-support/responses-server.ts";
-import { cleanupAll, freshDir, startPiRpc } from "../loop-guard/rpc-test-helpers.ts";
+import { cleanupAll, freshDir, PI_SUBAGENTS_PACKAGE_DIR, startPiRpc } from "../loop-guard/rpc-test-helpers.ts";
 import { nativeCompactionEnabled } from "./index.ts";
 
 const STATE = fileURLToPath(new URL("../loop-state/index.ts", import.meta.url));
@@ -36,7 +36,7 @@ const say = (text: string) => reply({ id: "msg_1", type: "message", role: "assis
 const checkpoint = (n: number) => ({ id: `cmp_${n}`, type: "compaction", encrypted_content: `ENCRYPTED-${n}` });
 const refuse: Step[] = [{ http: 400, body: { error: { code: "refused", type: "invalid_request_error", message: "scripted refusal" } } }];
 
-interface Opts { extension?: string; enabled?: boolean; env?: Record<string, string>; answer?: Partial<Record<Kind, (n: number) => Step[]>> }
+interface Opts { extension?: string; probe?: string; settings?: object; compat?: object; enabled?: boolean; env?: Record<string, string>; answer?: Partial<Record<Kind, (n: number) => Step[]>> }
 
 async function harness(opts: Opts = {}) {
   const seen: { kind: Kind; body: Body }[] = [];
@@ -55,19 +55,22 @@ async function harness(opts: Opts = {}) {
   const provider = join(agentDir, "provider.ts");
   writeFileSync(provider, `export default function (pi) {
   pi.registerProvider("fixture", { baseUrl: ${JSON.stringify(server.baseUrl)}, apiKey: "test", api: "openai-responses",
-    models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 }] });
+    models: [{ id: "fixture", name: "Fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000, compat: ${JSON.stringify(opts.compat ?? {})} }] });
 }`);
+  const probe = join(agentDir, "probe.ts");
+  if (opts.probe) writeFileSync(probe, opts.probe);
   const settings = (enabled: boolean) => writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
     retry: { enabled: false, provider: { maxRetries: 0 } },
     compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 2000 },
     // The lane guard renames a model outside the family, which would keep its requests from being reused.
     loopPi: { nativeCompaction: { enabled }, modelFamily: { provider: "fixture", pattern: "^fixture$", name: "fixture" } },
+    ...opts.settings,
   }));
   settings(opts.enabled ?? true);
   let file: string | undefined;
   const open = () => {
     const session = startPiRpc({
-      extensions: [provider, opts.extension ?? STATE],
+      extensions: [provider, opts.extension ?? STATE, ...(opts.probe ? [probe] : [])],
       extraArgs: ["--provider", "fixture", "--model", "fixture"],
       sessionArgs: file ? ["--session", file] : ["--session-dir", sessions],
       env: opts.env, agentDir, subagentTempRoot: freshDir(), cwd, fauxScriptPath: "",
@@ -139,6 +142,56 @@ test("a checkpoint replaces the summary, survives a restart and is compacted aga
     }
     assert.deepEqual(last.input.filter((i) => i.type === "compaction"), [checkpoint(2)]);
     assert.deepEqual(h.entries().map((e) => e.details.item.id), ["cmp_1", "cmp_2"]);
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+// The prompt cache matches from the first token, so any item sent differently makes the provider read the
+// rest of the conversation again at full price. Each prompt below adds one thing pi hands to compaction
+// in another form than the model was sent: a grammar tool call, a wrapped notice from loop-pi and from
+// pi-subagents, a prompt-section update, and a view-only report the model never saw.
+const PROBE = `export default function (pi) {
+  pi.registerTool({ name: "code", label: "Code", description: "Run code",
+    parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"], additionalProperties: false },
+    constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /[\\\\s\\\\S]+/" } },
+    async execute() { return { content: [{ type: "text", text: "CODE-RESULT" }], details: {} }; } });
+  const notices = { LOOP_NOTICE: ["loop-wake"], LANE_NOTICE: ["subagent-notify"], VIEW_ONLY: ["subagent-slash-text-result", { viewOnly: true }] };
+  pi.on("before_agent_start", (e) => {
+    if (e.prompt.includes("NEW_SECTION")) e.systemPromptOptions.sections.probe = "SECTION-UPDATE";
+    for (const [name, [customType, details]] of Object.entries(notices)) {
+      if (e.prompt.includes(name)) return { message: { customType, content: name + "-TEXT", display: true, details } };
+    }
+  });
+}`;
+
+test("the compaction request starts with exactly what the model was last sent", { timeout: 120_000 }, async () => {
+  const h = await harness({
+    probe: PROBE,
+    compat: { supportsOpenAIGrammarTools: true, supportsMidConvoSystemMessages: true },
+    settings: { packages: [PI_SUBAGENTS_PACKAGE_DIR], defaultProjectTrust: "never", subagents: { agentExcludeDirs: ["~/.agents"] } },
+    answer: { turn: (n) => (n === 1 || n === 8 ? reply({ id: `ctc_${n}`, type: "custom_tool_call", call_id: `call_${n}`, name: "code", input: `run(${n})`, status: "completed" }) : say(`REPLY-${n}`)) },
+  });
+  const pi = h.open();
+  const compacted = async (sent: Body) => {
+    assert.equal((await pi.compact()).success, true);
+    const { kind, body } = h.seen.at(-1)!;
+    assert.equal(kind, "compact");
+    const history = body.input.slice(0, -2);
+    const differs = history.findIndex((item, i) => JSON.stringify(item) !== JSON.stringify(sent.input[i]));
+    assert.deepEqual(history[differs], sent.input[differs], `item ${differs} of ${history.length} was sent differently`);
+    return JSON.stringify(history);
+  };
+  try {
+    for (const message of ["ONE", "TWO LOOP_NOTICE", "THREE LANE_NOTICE", "FOUR VIEW_ONLY", "FIVE NEW_SECTION"]) await pi.prompt(message);
+    const first = await compacted(await pi.prompt("SIX"));
+    for (const text of ["custom_tool_call_output", "<loop_pi_notice", "<pi_subagents_notice", "SECTION-UPDATE", "SIX"]) assert.ok(first.includes(text), `${text} is in the compacted history`);
+    assert.ok(!first.includes("VIEW_ONLY-TEXT"), "a report the model never saw stays out");
+
+    await pi.prompt("SEVEN LANE_NOTICE");
+    const second = await compacted(await pi.prompt("EIGHT"));
+    for (const text of ["ENCRYPTED-1", "call_8", "<pi_subagents_notice", "EIGHT"]) assert.ok(second.includes(text), `${text} is in the second compacted history`);
   } finally {
     await pi.close();
     await h.close();

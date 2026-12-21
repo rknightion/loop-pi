@@ -98,18 +98,54 @@ function leadLength(input: Item[]): number {
   return first < 0 ? input.length : first;
 }
 
+const textOf = (item: Item): string =>
+  typeof item.content === "string" ? item.content : Array.isArray(item.content) ? item.content.map((part: { text?: unknown }) => (typeof part?.text === "string" ? part.text : "")).join("") : "";
+
+/** Whether an item the model was sent is this item from the stored messages: a call may have another type, and a notice a wrapper. */
+function sameItem(sent: Item, stored: Item): boolean {
+  if (sent.call_id !== undefined || stored.call_id !== undefined) return sent.call_id === stored.call_id && "output" in sent === "output" in stored;
+  if (sent.role !== stored.role || sent.type !== stored.type) return false;
+  const text = textOf(stored);
+  if (!text) return JSON.stringify(sent) === JSON.stringify(stored);
+  const was = textOf(sent);
+  return was === text || (/^<\w+_notice /.test(was) && was.includes(`\n${text}\n</`));
+}
+
+/** Items a request carries that are not stored messages: prompt updates, tool changes and effort changes. */
+const isUpdate = (item: Item) => item.role === "developer" || item.role === "system" || (item.role === undefined && ["configuration_update", "tool_search_call", "tool_search_output"].includes(String(item.type)));
+
+/**
+ * The stored history as the model was last sent it. pi hands compaction the stored messages, without the
+ * request hooks' wrappers, the tool declarations or the prompt updates between them, and one item that
+ * differs costs the prompt cache for everything after it. From the first item that has no match, the
+ * stored form is used.
+ */
+function asSent(sent: Item[], stored: Item[]): Item[] {
+  let from = 0;
+  let done = 0;
+  for (; done < stored.length; done++) {
+    let at = from;
+    while (at < sent.length && isUpdate(sent[at]) && !sameItem(sent[at], stored[done])) at++;
+    if (at >= sent.length) break;
+    if (sameItem(sent[at], stored[done])) from = at + 1;
+    // A message a request hook left out: the model never saw it, and the next one matches.
+    else if (stored[done].role !== "user" || done + 1 >= stored.length || !sameItem(sent[at], stored[done + 1])) break;
+  }
+  return [...sent.slice(0, from), ...stored.slice(done)];
+}
+
 export interface NativeCompaction {
   /** A `session_before_compact` handler; undefined leaves the compaction to the caller, then to pi. */
   compact(event: SessionBeforeCompactEvent, ctx: ExtensionContext): Promise<SessionBeforeCompactResult | undefined>;
 }
 
 export function installNativeCompaction(pi: ExtensionAPI, opts: { tier: () => Tier; retryDelayMs?: number }): NativeCompaction {
-  // The last agent request without its conversation: reusing it keeps the model's instructions, tools,
-  // effort and cached prefix for the compaction request.
-  let shape: Body | undefined;
+  // The last agent request as sent: reusing it keeps the model's instructions, tools, effort and cached
+  // prefix for the compaction request.
+  let last: Body | undefined;
   let inTurn = false;
   pi.on("session_start", () => {
-    shape = undefined;
+    last = undefined;
     inTurn = false;
   });
   pi.on("turn_start", () => {
@@ -121,19 +157,20 @@ export function installNativeCompaction(pi: ExtensionAPI, opts: { tier: () => Ti
 
   pi.on("before_provider_request", ({ payload }, ctx) => {
     if (!isBody(payload)) return undefined;
-    if (inTurn) {
-      shape = { ...payload, input: payload.input.slice(0, leadLength(payload.input)) };
-      // The tier is read again for each compaction, so a change of speed applies to it.
-      delete shape.service_tier;
-    }
     // Replay does not depend on the setting: a session that holds a checkpoint always needs it.
-    if (!payload.input.some(hasMarker)) return undefined;
-    const checkpoint = currentCheckpoint(ctx);
-    if (!checkpoint) ctx.ui.notify("native compaction: this session's checkpoint is missing; earlier context was not sent", "error");
-    return checkpoint && { ...payload, input: restore(payload.input, checkpoint) };
+    const marked = payload.input.some(hasMarker);
+    const checkpoint = marked ? currentCheckpoint(ctx) : undefined;
+    if (marked && !checkpoint) ctx.ui.notify("native compaction: this session's checkpoint is missing; earlier context was not sent", "error");
+    const sent = checkpoint ? { ...payload, input: restore(payload.input, checkpoint) } : payload;
+    if (inTurn) {
+      last = { ...sent };
+      // The tier is read again for each compaction, so a change of speed applies to it.
+      delete last.service_tier;
+    }
+    return checkpoint && sent;
   });
 
-  async function request(event: SessionBeforeCompactEvent, ctx: ExtensionContext, checkpoint: Checkpoint | undefined, last: Item[], extra: Item = {}) {
+  async function request(event: SessionBeforeCompactEvent, ctx: ExtensionContext, checkpoint: Checkpoint | undefined, ending: Item[], extra: Item = {}) {
     const model = ctx.model!;
     const { previousSummary, messagesToSummarize, turnPrefixMessages } = event.preparation;
     const messages = convertToLlm([
@@ -149,12 +186,11 @@ export function installNativeCompaction(pi: ExtensionAPI, opts: { tier: () => Ti
       onPayload: (payload) => {
         if (!isBody(payload)) throw new Error("the provider exposed no Responses request");
         const lead = leadLength(payload.input);
-        const same = shape?.model === payload.model ? shape : undefined;
-        const body = {
-          ...(same ?? payload),
-          ...extra,
-          input: [...(same?.input ?? payload.input.slice(0, lead)), ...restore(payload.input.slice(lead), checkpoint), ...last],
-        };
+        const stored = restore(payload.input.slice(lead), checkpoint);
+        const same = last?.model === payload.model ? last : undefined;
+        const sentLead = same ? leadLength(same.input) : 0;
+        const history = same ? [...same.input.slice(0, sentLead), ...asSent(same.input.slice(sentLead), stored)] : [...payload.input.slice(0, lead), ...stored];
+        const body = { ...(same ?? payload), ...extra, input: [...history, ...ending] };
         return withTier(body, opts.tier(), model.id) ?? body;
       },
       onProviderStreamEvent: (data) => {
