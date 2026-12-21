@@ -8,6 +8,8 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { FAUX_EXTENSION, PI_SUBAGENTS_PACKAGE_DIR, cleanupAll, freshDir, startPiRpc, waitForCondition, writeFauxScript } from "../loop-guard/rpc-test-helpers.ts";
 import { hermeticFixtureEnv } from "../test-support/hermetic-env.ts";
+import { STATE_CUSTOM_TYPE } from "./core.ts";
+import { applyDelta, type Collections, STATE_DELTA_CUSTOM_TYPE } from "./state-journal.ts";
 
 after(() => cleanupAll());
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -127,7 +129,14 @@ test("native governed default allocation keeps the full private brief out of ref
     session.send({ id: "state", type: "get_state" });
     const state = await session.waitFor((e) => e.type === "response" && e.id === "state", 10_000);
     const rootFile = (state.data as { sessionFile: string }).sessionFile;
-    const mapping = readFileSync(rootFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((e) => e.type === "custom" && e.customType === "lane-worktrees-state").at(-1).data.nativeNames;
+    // The session holds full copies and deltas of the state: fold them in order, as a resume does.
+    const names: Collections = { nativeNames: new Map() };
+    for (const e of readFileSync(rootFile, "utf8").trim().split("\n").map((line) => JSON.parse(line))) {
+      if (e.type !== "custom") continue;
+      if (e.customType === STATE_CUSTOM_TYPE) names.nativeNames = new Map((e.data.nativeNames ?? []).map((n: { key: string }) => [n.key, n]));
+      else if (e.customType === STATE_DELTA_CUSTOM_TYPE) applyDelta(names, e.data);
+    }
+    const mapping = [...names.nativeNames.values()];
     assert.deepEqual(mapping, [{ key: status.lane.key, lane: "N1", task: privateTask(901), runs: [details.runId] }]);
     proof.mapping = mapping;
     await waitForCondition(() => session.events.some((e) => JSON.stringify(e).includes("NATIVE_DONE")) ? true : undefined, 30_000);

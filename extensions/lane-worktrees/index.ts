@@ -31,6 +31,7 @@ import { IMPLEMENTATION_AGENTS, landParkEvents, laneBranch, lanePath, launchedRu
 import { relativeGitdir } from "./metadata.ts";
 import { captureLanePatches, decideLanePatches, type PatchRun } from "./retention.ts";
 import { registerScratch, RECEIPT_FILE, SCRATCH_KINDS, teardown, type ReceiptEntry } from "./teardown.ts";
+import { applyDelta, type Collections, PATCH_STATE_DELTA_CUSTOM_TYPE, STATE_DELTA_CUSTOM_TYPE, StateJournal } from "./state-journal.ts";
 
 export const PATCH_STATE_CUSTOM_TYPE = "lane-patches-state";
 export const PATCH_DECISION_EVENT = "lane-worktrees:patch-decision";
@@ -272,10 +273,18 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
+  // The session holds a full copy now and then and only the changed keys between (state-journal.ts).
+  const journal = new StateJournal();
+  const patchJournal = new StateJournal();
+
   function persist() {
-    const data: Persisted = { trees: [...trees.values()], lastSeq, retiredRuns: [...retiredRuns], nativeNames: [...nativeNames.values()] };
     try {
-      pi.appendEntry(STATE_CUSTOM_TYPE, data);
+      const now: Collections = { trees, nativeNames, retiredRuns: new Map([...retiredRuns].map((id) => [id, true])), lastSeq: new Map([["", lastSeq]]) };
+      journal.write(now, (delta) => {
+        if (delta) return pi.appendEntry(STATE_DELTA_CUSTOM_TYPE, delta);
+        const data: Persisted = { trees: [...trees.values()], lastSeq, retiredRuns: [...retiredRuns], nativeNames: [...nativeNames.values()] };
+        pi.appendEntry(STATE_CUSTOM_TYPE, data);
+      });
     } catch {
       // State persistence is best effort.
     }
@@ -301,7 +310,10 @@ export default function (pi: ExtensionAPI) {
 
   function persistPatches() {
     try {
-      pi.appendEntry(PATCH_STATE_CUSTOM_TYPE, { runs: [...patchRuns.values()] });
+      patchJournal.write({ runs: patchRuns }, (delta) => {
+        if (delta) return pi.appendEntry(PATCH_STATE_DELTA_CUSTOM_TYPE, delta);
+        pi.appendEntry(PATCH_STATE_CUSTOM_TYPE, { runs: [...patchRuns.values()] });
+      });
     } catch (error) {
       // A journal failure must not prevent byte capture or existing allocation bookkeeping.
       warn(`patch correlation persistence failed: ${String(error)}`);
@@ -743,6 +755,12 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  // Moving to another branch of the session leaves what is in memory unrelated to what that branch holds.
+  pi.on("session_tree", () => {
+    journal.invalidate();
+    patchJournal.invalidate();
+  });
+
   pi.on("session_start", (_event, ctx) => {
     lastCtx = ctx;
     sessionKey = ctx.sessionManager.getSessionFile?.() ?? ctx.sessionManager.getSessionId();
@@ -756,22 +774,34 @@ export default function (pi: ExtensionAPI) {
     live.clear();
     unknown.clear();
     lastSeq = null;
+    journal.invalidate();
+    patchJournal.invalidate();
+    // The branch in order: a full copy (the original entry shape) replaces, a delta changes keys.
+    const state: Collections = { trees, nativeNames, retiredRuns: new Map(), lastSeq: new Map() };
+    const patches: Collections = { runs: patchRuns };
     for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type === "custom" && entry.customType === PATCH_STATE_CUSTOM_TYPE) {
+      if (entry.type !== "custom") continue;
+      if (entry.customType === PATCH_STATE_CUSTOM_TYPE) {
         patchRuns.clear();
         for (const run of (entry as CustomEntry<{ runs?: PatchRun[] }>).data?.runs ?? []) patchRuns.set(run.runId, run);
-      }
-      if (entry.type === "custom" && entry.customType === STATE_CUSTOM_TYPE) {
+      } else if (entry.customType === PATCH_STATE_DELTA_CUSTOM_TYPE) {
+        applyDelta(patches, (entry as CustomEntry<unknown>).data);
+      } else if (entry.customType === STATE_CUSTOM_TYPE) {
         const data = (entry as CustomEntry<Persisted>).data;
         trees.clear();
         for (const tree of data?.trees ?? []) trees.set(tree.lane, tree);
-        retiredRuns.clear();
-        for (const id of data?.retiredRuns ?? []) retiredRuns.add(id);
+        state.retiredRuns.clear();
+        for (const id of data?.retiredRuns ?? []) state.retiredRuns.set(id, true);
         nativeNames.clear();
         for (const name of data?.nativeNames ?? []) nativeNames.set(name.key, name);
-        lastSeq = typeof data?.lastSeq === "number" ? data.lastSeq : null;
+        state.lastSeq.set("", typeof data?.lastSeq === "number" ? data.lastSeq : null);
+      } else if (entry.customType === STATE_DELTA_CUSTOM_TYPE) {
+        applyDelta(state, (entry as CustomEntry<unknown>).data);
       }
     }
+    for (const id of state.retiredRuns.keys()) retiredRuns.add(id);
+    const seq = state.lastSeq.get("");
+    lastSeq = typeof seq === "number" ? seq : null;
     // This runtime saw none of these runs start, so it cannot see them end: liveness is unknown.
     for (const tree of trees.values()) for (const id of tree.runs) unknown.add(id);
     // Upgrade reconciliation includes allocations persisted before durable patch capture existed.
