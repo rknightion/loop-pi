@@ -767,6 +767,47 @@ test("lanes never push: the lane reads the run dir from its binding when the env
   }
 });
 
+test("lane push refusal text: no refusal tells the lane to push or merge", { timeout: 30_000 }, async () => {
+  const { repo, runDir, log } = fixture();
+  writeFileSync(join(repo, "LOOP.md"), "## Mutexes\n- gate: ship | git -c alias.ship='!git push origin main' ship\n");
+  const saved = { run: process.env.LOOP_PI_RUN_DIR, bindings: process.env.PI_SUBAGENT_EXTENSION_BINDINGS };
+  delete process.env.PI_SUBAGENT_EXTENSION_BINDINGS;
+  process.env.LOOP_PI_RUN_DIR = runDir;
+  try {
+    const handlers = new Map<string, ((event: any, ctx: any) => any)[]>();
+    laneExtension({ events: { on() { return () => {}; }, emit() {} }, on: (event: string, h: any) => void handlers.set(event, [...(handlers.get(event) ?? []), h]) } as any);
+    const ctx = { cwd: repo, ui: { notify: () => {} } };
+    const refuse = async (toolName: string, command: string): Promise<string> => {
+      let last: any;
+      for (const h of handlers.get("tool_call") ?? []) last = await h({ type: "tool_call", toolCallId: "p", toolName, input: { command } }, ctx);
+      assert.equal(last?.block, true, `${toolName}: ${command}`);
+      return last.reason;
+    };
+    // A spelling the command rules allow, so the lane guard's own refusal answers.
+    const FIND_EXEC_PUSH = "find . -exec git push origin main \\;";
+    const commands = ["loop-gate-lock ship", FIND_EXEC_PUSH, "git push origin main", "gh pr merge 7 --squash", SUBPROCESS_PUSH, ...EXEC_PUSHES];
+    for (const command of commands) {
+      for (const toolName of ["bash", "watch_process"]) {
+        const reason = await refuse(toolName, command);
+        assert.doesNotMatch(reason, /run (the push|it|remote moves) as/, `${toolName}: ${command}`);
+      }
+    }
+    for (const toolName of ["bash", "watch_process"]) {
+      const reason = await refuse(toolName, FIND_EXEC_PUSH);
+      assert.match(reason, /lanes never push/);
+      assert.match(reason, /[Cc]ommit your work and return the branch/);
+      assert.match(reason, /edit or write tool/);
+    }
+    assert.match(await refuse("bash", "loop-gate-lock ship"), /lanes never push/);
+    assert.equal(readLog(log).length, 0);
+  } finally {
+    if (saved.run === undefined) delete process.env.LOOP_PI_RUN_DIR;
+    else process.env.LOOP_PI_RUN_DIR = saved.run;
+    if (saved.bindings === undefined) delete process.env.PI_SUBAGENT_EXTENSION_BINDINGS;
+    else process.env.PI_SUBAGENT_EXTENSION_BINDINGS = saved.bindings;
+  }
+});
+
 test("lane id: a custom-message run before the brief does not latch an empty lane id (pi 1.2.0+ before_agent_start union)", { timeout: 30_000 }, async () => {
   const { repo, runDir } = fixture();
   const saved = { run: process.env.LOOP_PI_RUN_DIR, bindings: process.env.PI_SUBAGENT_EXTENSION_BINDINGS };
