@@ -44,7 +44,8 @@ test("live v3 returns validate patch evidence and complete exit without restrict
     },
   } as any);
   bus.set("loop-continuation:query-launch", [(d: any) => d.reply({ reportPath: join(dir, "closeout-fixture.md") })]);
-  const rows = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(s => JSON.parse(s)) : [];
+  // The state CLI may still be appending, so read only the lines that are complete.
+  const rows = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map(s => JSON.parse(s)) : [];
   try {
     handlers.get("session_start")({}, ctx);
     const cases = [
