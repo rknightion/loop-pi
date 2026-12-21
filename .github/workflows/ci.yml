@@ -97,8 +97,63 @@ jobs:
       - name: Verify pinned runtime versions in documentation
         run: node --test extensions/version-text.test.ts
 
-  test:
-    name: just test
+  # The extension tests are split by test file across shards with node's --test-shard. Every shard
+  # runs the same recipe the no-argument `just test-node` runs in full, so the union of the shards is
+  # the whole suite. A shard that fails fails this job, and ci-success requires it.
+  test-node:
+    name: just test-node (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.heavy != 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/3", "2/3", "3/3"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # renovate: datasource=node-version depName=node
+          node-version: "26.15.1"
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Set up just
+        uses: rknightion/.github/.github/actions/setup-just@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+
+      - name: Set up uv
+        uses: rknightion/.github/.github/actions/setup-uv@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+
+      - name: Sync locked Python tools
+        run: uv sync --locked
+
+      - name: Require Python 3.15
+        run: uv run --locked python -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 15))'
+
+      - name: just setup
+        run: just setup
+
+      - name: just test-node (shard)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: just test-node "${SHARD}"
+
+  # The Python tool tests, plus the dependency provenance and audit checks, which look at the install
+  # tree and so run once, not once per shard.
+  test-python:
+    name: just test-python
     needs: changes
     if: needs.changes.outputs.heavy != 'false'
     runs-on: ubuntu-26.04
@@ -106,7 +161,6 @@ jobs:
     permissions:
       contents: read
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,8 +219,8 @@ jobs:
       - name: Audit the shipped dependency tree
         run: just audit
 
-      - name: just test
-        run: just test
+      - name: just test-python
+        run: just test-python
 
   macos-test:
     name: just test (macOS)
@@ -273,14 +327,15 @@ jobs:
       actions: read
     uses: rknightion/.github/.github/workflows/zizmor.yml@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
 
-  # The single required check. It fails unless every gate above succeeded; test and macOS may be
-  # skipped only on a pull request when the changes job succeeded and decided that only docs/** or
-  # root *.md changed; actionlint runs on pull requests only, so it may be skipped off a pull
-  # request.
+  # The single required check. It fails unless every gate above succeeded. The Node test shards (the
+  # matrix reports one aggregate result, which is not success if any shard failed or was cancelled),
+  # the Python job and macOS may be skipped only on a pull request when the changes job succeeded and
+  # decided that only docs/** or root *.md changed. actionlint runs on pull requests only, so it may
+  # be skipped off a pull request.
   ci-success:
     name: ci-success
     if: always()
-    needs: [changes, static, test, macos-test, history-scans, secret-scan, actionlint, zizmor]
+    needs: [changes, static, test-node, test-python, macos-test, history-scans, secret-scan, actionlint, zizmor]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -297,8 +352,10 @@ jobs:
               and ([$n.static, $n["history-scans"], $n["secret-scan"], $n.zizmor] | all(.result == "success"))
               and ($n.actionlint.result == "success"
                    or ($n.actionlint.result == "skipped" and $event != "pull_request"))
-              and ($n.test.result == "success"
-                   or ($n.test.result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false"))
+              and ($n["test-node"].result == "success"
+                   or ($n["test-node"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false"))
+              and ($n["test-python"].result == "success"
+                   or ($n["test-python"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false"))
               and ($n["macos-test"].result == "success"
                    or ($n["macos-test"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false"))
           ' > /dev/null

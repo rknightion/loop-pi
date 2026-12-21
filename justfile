@@ -41,16 +41,22 @@ typecheck:
 
 # Run the extension tests (faux provider, no live model) and the Python tool tests
 [group('check')]
-test:
-    uv run --locked npm test
-    just test-python
+test: test-node test-python
+
+# Run the extension tests (faux provider, no live model). CI splits them by test file across shards:
+# pass shard as INDEX/TOTAL (for example 2/3) to run one slice; with no argument it runs every file.
+# The npm test script turns TEST_SHARD into node's --test-shard, which must come before the file pattern.
+[group('check')]
+test-node shard="":
+    TEST_SHARD={{ quote(shard) }} uv run --locked npm test
 
 # The macOS-only leg on pull requests: what differs by platform (the Python tools and their path,
-# interpreter and git handling, the push log and the launch-detect/arm code that branches on
-# process.platform). The full suite runs on Linux every time and on macOS for pushes to main and manual runs.
+# interpreter and git handling, the push log, the launch-detect/arm code that branches on
+# process.platform, the watch shell that must run on bash 3.2 and the PTY question flow). The full
+# suite runs on Linux every time and on macOS for pushes to main and manual runs.
 [group('check')]
 test-macos:
-    uv run --locked node --import ./extensions/test-support/hermetic-preload.ts --test --test-reporter=spec extensions/loop-guard/push-log.test.ts extensions/loop-continuation/arm.test.ts extensions/loop-continuation/cli.test.ts extensions/loop-guard/launcher-pin.e2e.test.ts
+    uv run --locked node --import ./extensions/test-support/hermetic-preload.ts --test --test-reporter=spec extensions/loop-guard/push-log.test.ts extensions/loop-continuation/arm.test.ts extensions/loop-continuation/cli.test.ts extensions/loop-guard/launcher-pin.e2e.test.ts extensions/loop-wait/core.test.ts extensions/loop-questions/e2e.test.ts
     just test-python
 
 # Run the Python tool tests under the checkout's locked interpreter, spread over the cores: each test
