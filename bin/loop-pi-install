@@ -682,7 +682,7 @@ def loop_run_lines(
         f"if ! '{prefix}/bin/loop-pi-audit' begin \"$repo\" >&2; then",
         '  rm -f "$run_dir/.audit.lock" "$run_dir/audit-before.json"',
         '  rmdir "$run_dir" 2>/dev/null || true',
-        f'  echo "{name}: cannot take the audit snapshot of $repo; not starting." >&2',
+        f'  echo "{name}: cannot take the audit snapshot of $repo; not starting.{hint}" >&2',
         "  exit 78",
         "fi",
         f'echo "{name}: run dir $run_dir" >&2',

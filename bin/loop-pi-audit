@@ -168,6 +168,11 @@ def git_remotes(repo: str) -> list[str]:
 
 def git_ls_remote_refs(repo: str, remote: str) -> dict:
     """{"available": True, "refs": {ref: sha, ...}} or {"available": False, "reason": ...}."""
+    print(
+        f"loop-pi-audit: checking remote {remote} of {repo} (git ls-remote)...",
+        file=sys.stderr,
+        flush=True,
+    )
     try:
         result = run(["git", "-C", repo, "ls-remote", "--symref", remote], timeout=120)
     except subprocess.TimeoutExpired:
@@ -290,6 +295,11 @@ def gh_release_list_in(repo: str) -> dict:
         }
     if shutil.which("gh") is None:
         return {"available": False, "reason": "gh is not installed"}
+    print(
+        f"loop-pi-audit: listing releases of {repo} (gh release list)...",
+        file=sys.stderr,
+        flush=True,
+    )
     try:
         result = subprocess.run(
             [

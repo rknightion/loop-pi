@@ -182,7 +182,7 @@ def check_no_pi_project_files(repo: str, failures: list[str]) -> None:
     for path, label in checks:
         if os.path.isfile(path):
             failures.append(
-                f"{repo} carries {label}, which would load into every child regardless of trust."
+                f"{repo} carries {label}, which would load into every child in a trusted project."
             )
 
     for subdir, label in (
@@ -191,7 +191,7 @@ def check_no_pi_project_files(repo: str, failures: list[str]) -> None:
     ):
         if os.path.isdir(subdir) and any(os.scandir(subdir)):
             failures.append(
-                f"{repo} carries files under {label}, which would load into every child regardless of trust."
+                f"{repo} carries files under {label}, which would load into every child in a trusted project."
             )
 
     agents_dir = os.path.join(repo, ".agents")
@@ -223,7 +223,8 @@ def check_pi_gitignored(repo: str, failures: list[str]) -> None:
         return
     if result.returncode == 1:
         failures.append(
-            f"{repo} does not gitignore .pi/; pi-subagents writes .pi/subagents/ into the checkout."
+            f"{repo} does not gitignore .pi/; pi-subagents writes .pi/subagents/ into the checkout. "
+            "Add .pi/ to .git/info/exclude, or to .gitignore and commit it."
         )
 
 
@@ -415,6 +416,11 @@ def check_enabled_models(
     if not missing:
         return
 
+    print(
+        "loop-pi-preflight: refreshing the pi model catalogue (`pi update --models`)...",
+        file=sys.stderr,
+        flush=True,
+    )
     refresh_error = refresh_pi_models(node, pi_cli, agent_dir)
     available, reason = list_pi_models(node, pi_cli, agent_dir)
     if available is None:
