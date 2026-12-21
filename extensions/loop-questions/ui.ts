@@ -234,7 +234,7 @@ export function createQuestionOverlay(
       editingOther = false;
       editor.focused = false;
       if (trimmed === "") {
-        if (question.multiSelect && existing) {
+        if (existing) {
           if (existing.selected.length > 0) {
             answers.set(question.id, { id: question.id, header: question.header, selected: [...existing.selected] });
           } else {
@@ -341,7 +341,19 @@ export function createQuestionOverlay(
         ? theme.fg("accent", theme.bold(submitRaw))
         : theme.fg("muted", submitRaw),
     );
-    return truncateToWidth(parts.join(" "), innerWidth, "…");
+
+    // One row: show a run of tabs around the selected one, with ‹ and › for those left out.
+    const row = (first: number, last: number) =>
+      `${first > 0 ? "‹ " : ""}${parts.slice(first, last + 1).join(" ")}${last < parts.length - 1 ? " ›" : ""}`;
+    const fits = (first: number, last: number) => visibleWidth(row(first, last)) <= innerWidth;
+    let first = currentTab;
+    let last = currentTab;
+    for (;;) {
+      if (last < parts.length - 1 && fits(first, last + 1)) last++;
+      else if (first > 0 && fits(first - 1, last)) first--;
+      else break;
+    }
+    return truncateToWidth(row(first, last), innerWidth, "…");
   };
 
   const computeMaxOverlayRows = (): number | null => {
@@ -369,6 +381,16 @@ export function createQuestionOverlay(
       headerLines.push(boxLine(renderTabs(innerWidth), innerWidth, border));
       headerLines.push(boxDivider(safeWidth, border));
     }
+
+    // A choice that is wider than the box wraps under its own text, past the pointer and number.
+    const pushItem = (prefix: string, text: string) => {
+      const indent = visibleWidth(prefix);
+      wrapTextWithAnsi(text, Math.max(1, innerWidth - indent)).forEach((line, n) => {
+        // Close bold and colour, so that a style carried over a wrap does not reach the border.
+        const closed = line.includes("\x1b") ? `${line}\x1b[22;39m` : line;
+        bodyLines.push(boxLine(`${n === 0 ? prefix : " ".repeat(indent)}${closed}`, innerWidth, border));
+      });
+    };
 
     let focusStart = 0;
     let focusEnd = 1;
@@ -426,7 +448,7 @@ export function createQuestionOverlay(
               : "";
           const label = focused ? theme.fg("accent", theme.bold(opt.label)) : theme.fg("text", opt.label);
           const rec = opt.recommended ? ` ${theme.fg("success", "(Recommended)")}` : "";
-          bodyLines.push(boxLine(`${pointer}${keyHint}${marker}${label}${rec}`, innerWidth, border));
+          pushItem(`${pointer}${keyHint}${marker}`, `${label}${rec}`);
           if (opt.description) {
             for (const descLine of wrapTextWithAnsi(theme.fg("muted", opt.description), Math.max(8, innerWidth - 6))) {
               bodyLines.push(boxLine(`      ${descLine}`, innerWidth, border));
@@ -444,7 +466,7 @@ export function createQuestionOverlay(
           const preview = hasOther && currentAns?.otherText
             ? ` ${theme.fg("muted", `— ${currentAns.otherText.split(/\r?\n/)[0]}`)}`
             : "";
-          bodyLines.push(boxLine(`${pointer}${keyHint}${marker}${label}${preview}`, innerWidth, border));
+          pushItem(`${pointer}${keyHint}${marker}`, `${label}${preview}`);
         }
         if (focused && !editingOther) {
           focusStart = i === 0 ? 0 : itemStart;
@@ -471,7 +493,7 @@ export function createQuestionOverlay(
       : !question
         ? `Enter submit • ←/→/Tab tabs • x dismiss • ${escAction}`
         : directSubmit
-          ? `↑/↓ move • 1-${maxKey}/Enter pick • x dismiss • ${escAction}`
+          ? `↑/↓ move • 1-${maxKey}/Space/Enter pick • x dismiss • ${escAction}`
           : `↑/↓ move • 1-${maxKey}/Space/Enter select • ←/→/Tab tabs • x dismiss • ${escAction}`;
     footerLines.push(boxLine(theme.fg("dim", help), innerWidth, border));
     footerLines.push(boxBottom(safeWidth, border));
