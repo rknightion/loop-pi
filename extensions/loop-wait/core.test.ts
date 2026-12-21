@@ -167,7 +167,42 @@ describe("receipt IO", () => {
   });
 });
 
+// Watch commands run in bash, found the way pi's own bash tool finds it, so a command that works
+// there works as a watch. The tail checks fail on a host whose /bin/sh is dash (`[[: not found`,
+// `Bad substitution`, a syntax error on `(`).
+const BASH_SYNTAX_COMMAND =
+  "v=prefix-body; if [[ $v == prefix-* ]]; then echo \"stripped:${v#prefix-}\"; fi; arr=(a b c); echo \"count:${#arr[@]}\"; exit 7";
+const BASH_SYNTAX_TAIL = ["stripped:body", "count:3"];
+
 describe("runWatchProcess", () => {
+  test("runs the command in bash, so [[ ]], ${var#prefix} and arrays work (watch_process)", async () => {
+    const result = await runWatchProcess({ command: BASH_SYNTAX_COMMAND, deadlineS: 10, tailLines: 10 });
+    assert.deepEqual(result.tail, BASH_SYNTAX_TAIL);
+    assert.equal(result.exitCode, 7);
+    assert.equal(result.deadlineHit, false);
+  });
+
+  test("each bash-only construct works on its own (watch_process)", async () => {
+    const cases: [string, string][] = [
+      ['[[ abc == a* ]] && echo yes', "yes"],
+      ['v=prefix-body; echo "${v#prefix-}"', "body"],
+      ['v=abc; echo "${v^^}"', "ABC"],
+      ['arr=(a b); echo "${#arr[@]}"', "2"],
+      ['echo <(true) | grep -c /dev/fd', "1"],
+    ];
+    for (const [command, expected] of cases) {
+      const result = await runWatchProcess({ command, deadlineS: 10, tailLines: 10 });
+      assert.deepEqual(result.tail, [expected], command);
+      assert.equal(result.exitCode, 0, command);
+    }
+  });
+
+  test("reports the signal and no exit code when the command kills itself", async () => {
+    const result = await runWatchProcess({ command: "kill -TERM $$", deadlineS: 10, tailLines: 10 });
+    assert.equal(result.signal, "SIGTERM");
+    assert.equal(result.exitCode, null);
+  });
+
   test("returns the exit code and tail when the process exits before its deadline", async () => {
     const result = await runWatchProcess({ command: "printf 'one\\ntwo\\n'; exit 0", deadlineS: 10, tailLines: 10 });
     assert.equal(result.exitCode, 0);
@@ -193,6 +228,18 @@ describe("runWatchProcess", () => {
 });
 
 describe("WatchManager", () => {
+  test("runs the command in bash, so [[ ]], ${var#prefix} and arrays work (watch_start)", async () => {
+    const dir = freshDir();
+    const finals: Receipt[] = [];
+    const manager = new WatchManager({ runDir: dir, onFinal: (_id, r) => finals.push(r), onPersist: () => {} });
+    manager.start({ command: BASH_SYNTAX_COMMAND, deadlineS: 10, intervalS: 1, label: "bash-syntax" });
+    for (let i = 0; i < 100 && finals.length === 0; i++) await delay(50);
+    assert.equal(finals.length, 1);
+    assert.deepEqual(finals[0].tail, BASH_SYNTAX_TAIL);
+    assert.equal(finals[0].result?.exit_code, 7);
+    assert.equal(finals[0].phase, "failed");
+  });
+
   test("heartbeats the receipt and finalizes on exit", async () => {
     const dir = freshDir();
     const finals: Receipt[] = [];
@@ -336,7 +383,7 @@ describe("reconcile verifies process identity, not pid alone", () => {
 });
 
 describe("process group termination (compound commands)", () => {
-  // spawnWatched runs every command through `sh -c`; a compound command like `sleep 30 &
+  // spawnWatched runs every command through `bash -c`; a compound command like `sleep 30 &
   // echo $! > <file>; wait` backgrounds a real grandchild of that shell before the deadline,
   // abort or watch_stop kill fires, proving the fix reaches descendants and not just the shell.
   function backgroundGrandchildCommand(pidFile: string, sleepSeconds = 30): string {

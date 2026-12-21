@@ -1,6 +1,6 @@
 // loop-wait core: process spawning, receipt persistence, deadline/timer arithmetic and the
-// compaction-safe delivery queue. Pure Node.js, no pi imports, so it is testable in isolation
-// (see core.test.ts). lane.ts and root.ts wire this into pi's tool and event API.
+// compaction-safe delivery queue. Pure Node.js apart from pi's shell lookup (getShellConfig), so it
+// is testable in isolation (see core.test.ts). lane.ts and root.ts wire this into pi's tool and event API.
 //
 // Receipt contract (frozen in SEAMS.md / plan.md §2): <run-dir>/receipts/<watch-id>.json,
 // rewritten atomically (temp + rename) after every observation, with fields
@@ -12,6 +12,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { getShellConfig } from "@earendil-works/pi-coding-agent";
 
 export type WatchPhase = "starting" | "running" | "done" | "failed";
 
@@ -223,15 +224,25 @@ export interface SpawnedProcess {
   tail: TailBuffer;
   /** Equal to child.pid. Every watched command is spawned as the leader of its own process
    *  group (Node's `detached: true`), so `killProcessTree(pgid, { group: true })` reaches every
-   *  descendant of a compound `sh -c` command (e.g. `true && sleep 4321`), not just the shell
+   *  descendant of a compound shell command (e.g. `true && sleep 4321`), not just the shell
    *  itself. Node's `detached` here only affects process-group/session membership, not whether
    *  the child survives this process exiting; that is `background` above (via `unref()`). */
   pgid: number | null;
 }
 
+/** The shell every watched command runs in, resolved the way pi's own `bash` tool resolves it:
+ *  `/bin/bash`, else `bash` on PATH, else plain `sh` (so a host with no bash still runs the
+ *  command, with POSIX syntax only). The same `-c <command>` form as the bash tool, with no login
+ *  or interactive flag, so no profile or rc file is read. Both `watch_process` and `watch_start`
+ *  spawn through `spawnWatched`, so this is the one place that decides. */
+function watchShell(): { shell: string; args: string[] } {
+  const { shell, args } = getShellConfig();
+  return { shell, args };
+}
+
 export function spawnWatched(command: string, opts: SpawnOptions): SpawnedProcess {
-  const child = spawn(command, {
-    shell: true,
+  const { shell, args } = watchShell();
+  const child = spawn(shell, [...args, command], {
     cwd: opts.cwd,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -558,7 +569,7 @@ export class WatchManager {
    * that ends a watcher (natural exit, watch_stop, deadline, shutdown) goes through here so the
    * kill is never forgotten on any one path.
    *
-   * Kills the whole process group when we know this watcher owns one, so a compound `sh -c`
+   * Kills the whole process group when we know this watcher owns one, so a compound shell command
    * command's grandchildren die too, never just the shell pid: every watcher we start ourselves
    * has one (pgid), but an adopted watcher restored after a restart only if its pgid was
    * recorded before the restart — otherwise pid-only termination, since signalling a negative
