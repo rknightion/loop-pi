@@ -1097,14 +1097,15 @@ paths are exact, bash write detection is best-effort.
 - **Run-dir files** (root and lanes may not write them, except inside `worktrees/l<32 hex>/`):
   `loop-pi-proto`; `harness-facts.jsonl`
   `{v:1, ts, kind: compaction-failed|quota-exhausted|context-overflow, session, detail}`;
-  `push-log.jsonl` `{v:1, ts, actor: root|lane, agent, lane, repo, remote, ref, old, new}` written
-  by loop-guard after every successful push (`old` from `ls-remote` before it; `new` is the local
+  `push-log.jsonl` `{v:1, ts, actor: root, agent, lane, repo, remote, ref, old, new}` written
+  by the root guard only (lanes never push; `agent` and `lane` are null) after every successful
+  push (`old` from `ls-remote` before it; `new` is the local
   commit the refspec's source named, logged only when the remote ref now equals it, so a foreign
   push after it is never absorbed and a no-op push logs nothing) and every successful `gh pr merge`
   (`old` the remote base branch before, `new` the PR's merge commit, only when it is MERGED and the
   base branch equals it); `repo` is the main checkout (`dirname` of the common git dir, so linked
   worktrees match), `--show-toplevel` only as a fallback. Only a push spelled as its own shell
-  command is logged, so a lane's bash call that runs `git push` or `gh pr merge` inside an
+  command is logged. A lane's bash call that runs `git push` or `gh pr merge` inside an
   interpreter's code or stdin script, a git alias's shell body or unparseable text is refused, as is
   any push through `watch_process`; an undetected one (a script file, a task runner) is unlogged and
   the audit reports it UNGRANTED; `standing.md`;

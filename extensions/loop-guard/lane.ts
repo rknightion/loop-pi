@@ -16,7 +16,7 @@ import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { parseLaneBinding } from "./push-grant.ts";
 import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
 import { awsProfileIsSso, bashProtectedPath, isLoopControlToolPath, protoActive, repoRootOf, runDirFromEnv, toolWriteRefusal } from "./guard-paths.ts";
-import { laneIdFromBrief, planPushes, recordPushes, unloggedPushRefusal, type PlannedPush } from "./push-log.ts";
+import { laneIdFromBrief, unloggedPushRefusal } from "./push-log.ts";
 import { capLaneAssistantMessage } from "../loop-state/return-cap.ts";
 import { readSpeed, tierHook } from "../speed/tier.ts";
 import { installNativeCompaction } from "../native-compaction/index.ts";
@@ -33,7 +33,6 @@ export default function (pi: ExtensionAPI) {
   const runDir = runDirFromEnv() ?? binding.runDir;
   let protocolSeen = protoActive(runDir);
   const proto = () => (protocolSeen ||= protoActive(runDir));
-  const pendingPushes = new Map<string, PlannedPush[]>();
   let laneId: string | null | undefined;
 
   // Shared path for the builtin `bash` tool and loop-wait's `watch_process`
@@ -65,9 +64,9 @@ export default function (pi: ExtensionAPI) {
     const scripts = hookScriptsToRun(agentDir, ["backlog-guard.py", "staging-guard.py"]);
     const declaredCommands = wrappedGateCommands(command, gates);
     for (const declared of declaredCommands) {
-      // Explicit remote moves are never allowed as gates: their wrapper has no audit plan.
+      // Remote moves are never allowed as gates.
       const unlogged = unloggedPushRefusal(declared, "watch_process");
-      if (unlogged) return guardBlock("loop-lane", "loop-guard: declared gates may not run git push or gh pr merge; run remote moves as separate audited bash commands.");
+      if (unlogged) return guardBlock("loop-lane", unlogged);
     }
     for (const effective of [command, ...declaredCommands]) {
       const hooks = await runHookScripts(scripts, "bash", { command: effective }, ctx.cwd);
@@ -82,7 +81,7 @@ export default function (pi: ExtensionAPI) {
     return;
   };
 
-  // The lane id for the push log, from the brief's `Lane:` header (the first user prompt). pi 1.2.0+
+  // The lane id for the return cap, from the brief's `Lane:` header (the first user prompt). pi 1.2.0+
   // also fires this for extension-started runs (messageType "custom", no prompt); those must not latch it.
   pi.on("before_agent_start", (event) => {
     if (laneId !== undefined || event.messageType === "custom") return;
@@ -102,29 +101,14 @@ export default function (pi: ExtensionAPI) {
     return undefined;
   });
 
-  // Post-exec hook: a successful bash call that pushed appends to the run dir's push log.
-  pi.on("tool_execution_end", async (event) => {
-    const pushes = pendingPushes.get(event.toolCallId);
-    if (pushes === undefined) return;
-    pendingPushes.delete(event.toolCallId);
-    if (event.isError || runDir === undefined) return;
-    try {
-      await recordPushes(pushes, { runDir, actor: "lane", agent: binding.agent ?? null, lane: laneId ?? null });
-    } catch {
-      // The push log is evidence for the audit; a write failure never fails the tool call.
-    }
-  });
-
   pi.on("tool_call", async (event: ToolCallEvent, ctx: ExtensionContext): Promise<ToolCallEventResult | void> => {
     if (isToolCallEventType("bash", event)) {
       const verdict = await evaluateShellLikeToolCall(event.input.command, ctx, event.input as unknown as Record<string, unknown>);
       if (verdict?.block) return verdict;
       if (proto() && runDir !== undefined) {
-        // A push the log cannot see would land UNGRANTED at closeout: refuse it instead.
+        // Refuse a push or merge hidden from the command rules.
         const unlogged = unloggedPushRefusal(event.input.command, "bash");
         if (unlogged) return guardBlock("loop-lane", unlogged);
-        const pushes = await planPushes(event.input.command, ctx.cwd);
-        if (pushes.length) pendingPushes.set(event.toolCallId, pushes);
       }
       return verdict;
     }

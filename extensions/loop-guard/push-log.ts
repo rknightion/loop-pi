@@ -1,6 +1,6 @@
 // Push log writer (SEAMS S1): one line per remote branch a successful `git push` or `gh pr merge`
-// moved, appended to `<run dir>/push-log.jsonl` by the root (at `tool_execution_end`) and by every
-// lane (the lane guard's post-exec hook). Land evidence for the audit comes from here, not from
+// moved, appended to `<run dir>/push-log.jsonl` by the root (at `tool_execution_end`). Lanes never
+// push, so they write none. Land evidence for the audit comes from here, not from
 // root-written events.
 //
 // Before the command runs (the guard's `tool_call`), `planPushes` reads each named remote branch
@@ -12,10 +12,9 @@
 // push or a remote that cannot be read writes nothing. Root git pushes additionally require the
 // specific invocation's successful porcelain update, with exact old/new SHAs; a later shell
 // failure does not discard it. A skipped/rejected/up-to-date root push cannot absorb a foreign
-// same-source publication. Unconfirmed root git forms fail closed; lanes retain their successful
-// enclosing-call check.
+// same-source publication. Unconfirmed root git forms fail closed.
 //
-// `gh pr merge` (root, and lanes under an ops release surface) logs the same schema: `old` is the
+// `gh pr merge` logs the same schema: `old` is the
 // remote base branch before the merge, `new` the PR's merge commit, written only when the PR is
 // MERGED and the remote base branch equals that commit afterwards.
 //
@@ -23,9 +22,9 @@
 // matches the audit's repository path. Only a push spelled as its own shell command is logged: one
 // inside an interpreter's code or stdin script (`python3 - <<EOF ... subprocess.run(['git','push'])`),
 // a git alias's shell body or text the parser cannot read is not. `unloggedPushRefusal` lets the lane
-// guard refuse those before they run, so a push the log cannot see never lands from a lane. A push
-// from a script file, a task runner or an obfuscated spelling is not detected and is not logged;
-// the closeout audit then reports the move UNGRANTED (fails closed).
+// guard refuse those before they run. A push from a script file, a task runner or an obfuscated
+// spelling is not detected and is not logged; the closeout audit then reports the move UNGRANTED
+// (fails closed).
 
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -303,28 +302,21 @@ export function hiddenPush(command: string): boolean {
   return parsed.interpreterScripts.some((script) => textRunsPush(script));
 }
 
-/** The lane guard's refusal for a push the push log would not record, or undefined. Under protocol
- *  2 the closeout audit grants a default-branch move only through the log, so such a push would land
- *  UNGRANTED. `bash` logs literal pushes, so only hidden ones are refused there; `watch_process`
- *  logs none, so every push through it is refused. */
+const LANE_PUSH_REFUSAL =
+  "loop-guard: lanes never push or merge pull requests, including from a script, interpreter, alias or watcher; " +
+  "only the root moves the remote. Commit your work and return the branch to the root. If the text only mentions " +
+  "a push or merge as data, make the change with the edit or write tool instead.";
+
+/** The lane guard's refusal for a push or merge the parser-based rules do not see, or undefined.
+ *  `bash` literal pushes are left to the command rules, so only hidden ones are refused here;
+ *  through `watch_process` every push and merge is refused. The root guard uses the
+ *  `watch_process` answer for declared gates, with its own message. */
 export function unloggedPushRefusal(command: string, tool: "bash" | "watch_process"): string | undefined {
   if (tool === "watch_process") {
     const { pushes, merges } = commandTargets(command, process.cwd());
-    if (pushes.length || merges.length || hiddenPush(command)) {
-      return (
-        "loop-guard: a git push or gh pr merge through watch_process is not recorded in the push log, so the " +
-        "closeout audit would mark the move UNGRANTED. Run it as its own bash command instead."
-      );
-    }
-    return undefined;
+    if (pushes.length || merges.length) return LANE_PUSH_REFUSAL;
   }
-  if (!hiddenPush(command)) return undefined;
-  return (
-    "loop-guard: this command runs git push (or gh pr merge) inside a script, interpreter or alias, where the " +
-    "push log cannot see it, so the closeout audit would mark the move UNGRANTED. Do any other work first, then " +
-    "run the push as its own literal bash command, for example `git push origin main`. If the text only " +
-    "mentions git push as data, make the edit with the edit or write tool instead."
-  );
+  return hiddenPush(command) ? LANE_PUSH_REFUSAL : undefined;
 }
 
 function run(file: string, cwd: string, args: string[], extraEnv: Record<string, string> = {}, raw = false): Promise<string | undefined> {
@@ -732,7 +724,7 @@ async function mergeMoves(plan: PlannedPrMerge): Promise<Moved[]> {
 }
 
 /** Append verified remote moves. Root git plans require captured successful execution; the
- *  root excludes PR merge plans on failed calls. Lanes call only after an enclosing success. */
+ *  root excludes PR merge plans on failed calls. */
 export async function recordPushes(plans: PlannedPush[], meta: PushLogMeta, evidence?: PushExecutionEvidence): Promise<number> {
   const lines: string[] = [];
   for (const plan of plans) {
