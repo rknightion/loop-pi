@@ -177,29 +177,45 @@ public statement of those contracts.
   `run-<YYYYMMDD>-<n>/<lane>-<kind>-never-merge` (for example `red`, `measure` or `baseline`).
   The guard gets the run folder from the `loop-continuation:query-launch` report path and refuses
   other runs, unbound sessions, extra options and other refspec forms. The reaper checks that the
-  draft is closed unmerged and the branch tip still matches before deletion.
-  **Owner-listed deletes:** the root may also run the same strict form (one `--delete` or `-d`, a plain
-  remote name, bare branch names, no other option, refspec or wrapper, run directly in a known directory)
-  for branches the owner approved in `<run dir>/branch-deletes.txt`, one `<owner>/<repo> <branch> <full
-  40-hex sha>` per line (whole-line `#` comments and blank lines allowed; any other line refuses the whole
-  file). `<run dir>` is `$LOOP_PI_RUN_DIR` and must carry `loop-pi-proto`, so the root cannot write the list
-  (SEAMS "Run-dir files") and only the owner can list a branch; it must be a regular file under 64 KiB, never
-  a link. `extensions/loop-guard/listed-delete.ts` allows the delete only when every branch is listed for
-  the repository the remote resolves to (the remote's single fetch and push URL must agree on `owner/repo`
-  and on host, both local or the same network host; a network URL must have exactly that path, a local
-  path names its last two segments), is not `main`, `master` or the remote's default branch, and still
-  sits at the listed sha. Tips and default branch come from `git ls-remote --symref -- <push URL>`, bounded
-  to 10 s, against the resolved push URL itself (the endpoint the delete hits), never the remote name. Any list, binding, remote or read problem refuses, and the refusal says to
-  add `<owner>/<repo> <branch> <tip sha>` to the list, taking the sha from the push URL
-  (`git ls-remote "$(git remote get-url --push <remote>)" refs/heads/<branch>`). Lanes, force pushes, `:refspec` deletes, `--mirror`,
-  `--force-with-lease`, `-C`/`-c` forms, env prefixes and the unparseable-command fallback stay blocked.
-  rules.ts stays pure: root.ts supplies the check as `LaneContext.listedDelete`; the lane entry never does. The root guard still
+  draft is closed unmerged and the branch tip still matches before deletion. The root guard still
   overwrites the entire `extensionBindings` tool input with
   `{"loop-pi.guard/1":{"agent":<selected agent>,"runDir"?:<run dir>}}` after validating the launch
   and removes any copy inside `options`; the binding carries identity and run dir only and grants
   nothing. Lane `subagent` calls that supply any `extensionBindings` are refused before launch. This
   is an honest-mistake fence, not an OS security boundary. Installed homes adopt it only after a
   lock bump.
+  - **Owner-listed deletes:** the root may also delete branches the owner approved in
+    `<run dir>/branch-deletes.txt`, one `<owner>/<repo> <branch> <full 40-hex sha>` per line (whole-line `#`
+    comments and blank lines allowed; any other line refuses the whole file). `<run dir>` is
+    `$LOOP_PI_RUN_DIR` and must carry `loop-pi-proto`, so the root cannot write the list (see "Run-dir
+    files") and only the owner can list a branch. The file must be a regular file under 64 KiB, never a
+    link. rules.ts stays pure: root.ts supplies the check as `LaneContext.listedDelete`; the lane entry
+    never does.
+    - **Shape.** The delete must be the whole tool call: one plain `git push <remote> --delete <branch>...`
+      (or `-d`; bare words only, one delete flag, no other option or refspec), optionally after one
+      `cd <path> &&` where the path is literal and absolute, `./` or `../`. Any other command, pipe,
+      `;`, `||`, `&`, newline, group, substitution, quote, variable, redirection, env prefix, wrapper, `-C`
+      or `-c` refuses with a hint to run the delete on its own, so nothing in the call can repoint the
+      remote after the check. A command that gives no directory (the unparseable-command fallback) is refused.
+    - **Endpoint.** The remote's single fetch URL and single push URL (`git remote get-url [--push]
+      --all`) must agree on `owner/repo` and on host (both local, or the same network host). A network URL
+      must have exactly that path; a local path names its last two segments. Tips and the default branch
+      come from `git ls-remote --symref -- <push URL>`, bounded to 10 s, against the resolved push URL
+      itself (the endpoint the delete hits), never the remote name.
+    - **Configuration.** The delete is refused when the git configuration (includes honoured, read in the
+      push directory) holds a `url.*.insteadOf` or `url.*.pushInsteadOf` value that is a prefix of the
+      resolved push URL (git would rewrite it a second time), `remote.<name>.receivepack`, `uploadpack`,
+      `vcs` or `pushOption` for that remote, or `push.pushOption`.
+    - **Verdict.** Every branch must be listed for that repository, is not `main`, `master` or the remote's
+      default branch, and sits at its listed sha. Any list, binding, remote or read problem refuses. The
+      refusal says to add `<owner>/<repo> <branch> <tip sha>` to the list, taking the sha from the push URL
+      (`git ls-remote "$(git remote get-url --push <remote>)" refs/heads/<branch>`).
+    - **Unchanged.** Lanes, force pushes, `:refspec` deletes, `--mirror` and `--force-with-lease` stay blocked.
+    - **Not covered (honest-mistake fence).** The check and the push are two reads: a remote tip or repository
+      configuration that another writer changes in between is not seen. Repository hooks (`pre-push`),
+      `core.sshCommand`, `GIT_SSH_COMMAND` and a replaced `git` binary run identically for the check and
+      the push, or run arbitrary code the guard cannot judge. The check assumes the bash tool inherits the
+      guard's own environment (`GIT_DIR`, `GIT_CONFIG_*` and the rest), which is why an env prefix is refused.
 - **Non-push launcher (pi-subagents 0.90.0):** every shipped agent names `launcher: nopush`. The user subagent config maps `runnerLaunchers.nopush`
   to `<agentDir>/bin/loop-pi-nopush`, managed by the installer. On both launch and resume the
   wrapper removes `ORCA_*` from the runner and its tools so only the root inherits the terminal

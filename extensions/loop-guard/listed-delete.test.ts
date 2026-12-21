@@ -166,7 +166,8 @@ test("every branch must be listed for this repository", async () => {
   await refused("git push origin --delete old-a old-b", /'old-b' is not listed for acme\/widgets.*"acme\/widgets old-b <tip sha>" to .*branch-deletes\.txt/s);
   await refused("git push origin --delete old-c", /'old-c' is not listed/);
   await refused("git push origin --delete old-a refs/heads/old-a", /not listed/);
-  await refused("git push origin --delete old-*", /not listed/);
+  // A glob is neither a listed branch nor a bare word, so the shape check refuses it before any list is read.
+  await refused("git push origin --delete old-*", /whole bash call/);
   // Another repository's list does not apply to this remote, and this remote is not that repository.
   await list(line("old-a", tips.get("old-a"), "elsewhere/gadgets"));
   await refused("git push origin --delete old-a", /not listed for acme\/widgets/);
@@ -299,6 +300,128 @@ test("force pushes, refspec deletes, mirrors and unusual forms stay blocked for 
   ]) {
     await refused(command, /./);
   }
+});
+
+/** A second bare repository at the same owner/repo suffix, holding old-a at the listed tip. */
+async function otherRemote() {
+  const other = join(scratch, "other-remote", "acme", "widgets.git");
+  await mkdir(other, { recursive: true });
+  git(other, "init", "--bare", "-b", "main");
+  for (const branch of ["main", "old-a"]) git(work, "push", "-q", other, `${tips.get(branch)}:refs/heads/${branch}`);
+  return other;
+}
+
+test("a listed delete is the whole tool call: a command that changes the remote first is refused", async () => {
+  await list(line("old-a"), line("old-b"));
+  const other = await otherRemote();
+  const original = git(work, "remote", "get-url", "origin");
+  try {
+    const bash = rootBash();
+    for (const command of [
+      `git remote set-url origin ${other} && git push origin --delete old-a`,
+      `git config remote.origin.pushurl ${other} && git push origin --delete old-a`,
+      `git remote add alt ${other}; git push alt --delete old-a`,
+      "git push origin --delete old-a && echo done",
+      "echo start && git push origin --delete old-a",
+      "git push origin --delete old-a; true",
+      "git push origin --delete old-a || true",
+      "git push origin --delete old-a | cat",
+      "git push origin --delete old-a &",
+      "git push origin --delete old-a\ngit status",
+      "git status\ngit push origin --delete old-a",
+      "(git push origin --delete old-a)",
+      "{ git push origin --delete old-a; }",
+      "git push origin --delete old-a > /dev/null",
+      "git push origin --delete old-a 2>&1",
+      "git push 'origin' --delete old-a",
+      "git push origin --delete \"old-a\"",
+      "BRANCH=old-a git push origin --delete old-a",
+      "command git push origin --delete old-a",
+      "env git push origin --delete old-a",
+      `cd ${work} && cd ${scratch} && git push origin --delete old-a`,
+      `cd ${work}; git push origin --delete old-a`,
+      "cd work && git push origin --delete old-a",
+      "cd $HOME && git push origin --delete old-a",
+      "if true; then git push origin --delete old-a; fi",
+      "f() { git push origin --delete old-a; }; f",
+    ]) {
+      const verdict = await bash(command);
+      assert.equal(verdict?.block, true, command);
+    }
+    const hint = await bash("git push origin --delete old-a && echo done");
+    assert.match(String(hint?.reason), /whole bash call.*on its own/s);
+    // Nothing was deleted from either repository, and the remote was not repointed.
+    assert.equal(git(remote, "rev-parse", "refs/heads/old-a"), tips.get("old-a"));
+    assert.equal(git(other, "rev-parse", "refs/heads/old-a"), tips.get("old-a"));
+    assert.equal(git(work, "remote", "get-url", "origin"), original);
+    // The bare call, and one cd to a literal path first, are still allowed.
+    const bare = await bash("git push origin --delete old-a");
+    assert.notEqual(bare?.block, true, bare?.reason);
+    for (const command of [`cd ${work} && git push origin --delete old-a`, `cd ${work}/ && git push origin -d old-a`]) {
+      const ok = await rootBash(scratch)(command);
+      assert.notEqual(ok?.block, true, `${command}: ${ok?.reason}`);
+    }
+  } finally {
+    await rm(join(scratch, "other-remote"), { recursive: true, force: true });
+  }
+});
+
+test("a rewrite rule that would apply to the resolved push URL again refuses the delete", async () => {
+  await list(line("old-a"));
+  const pushSide = join(scratch, "rewrite", "acme", "widgets.git");
+  await mkdir(pushSide, { recursive: true });
+  git(pushSide, "init", "--bare", "-b", "main");
+  for (const branch of ["main", "old-a"]) git(work, "push", "-q", pushSide, `${tips.get(branch)}:refs/heads/${branch}`);
+  const base = join(scratch, "rewrite") + "/";
+  const unrelated = "url./nowhere/.insteadOf";
+  try {
+    git(work, "remote", "add", "rw", "https://example.test/acme/widgets.git");
+    // One rewrite (example.test -> the local bare repository) is what git applies to the push itself.
+    git(work, "config", `url.${base}.insteadOf`, "https://example.test/");
+    const once = await rootBash()("git push rw --delete old-a");
+    assert.notEqual(once?.block, true, once?.reason);
+    // A second rule that matches the rewritten URL would send a re-read to another repository.
+    git(work, "config", "url./nowhere/.insteadOf", base);
+    await refused("git push rw --delete old-a", /insteadOf rule/);
+    git(work, "config", "--unset", "url./nowhere/.insteadOf");
+    git(work, "config", "url./nowhere/.pushInsteadOf", base);
+    await refused("git push rw --delete old-a", /insteadOf rule/);
+    // A rule whose prefix does not match the resolved URL is harmless.
+    git(work, "config", "--unset", "url./nowhere/.pushInsteadOf");
+    git(work, "config", unrelated, "https://unrelated.test/");
+    const harmless = await rootBash()("git push rw --delete old-a");
+    assert.notEqual(harmless?.block, true, harmless?.reason);
+  } finally {
+    for (const key of [unrelated, "url./nowhere/.pushInsteadOf", `url.${base}.insteadOf`]) {
+      try {
+        git(work, "config", "--unset-all", key);
+      } catch {
+        // already unset
+      }
+    }
+    git(work, "remote", "remove", "rw");
+    await rm(join(scratch, "rewrite"), { recursive: true, force: true });
+  }
+});
+
+test("remote settings that change the program or options of the push refuse the delete", async () => {
+  await list(line("old-a"));
+  for (const [key, value] of [
+    ["remote.origin.receivepack", "git-receive-pack"],
+    ["remote.origin.uploadpack", "git-upload-pack"],
+    ["remote.origin.vcs", "other"],
+    ["remote.origin.pushOption", "ci.skip"],
+    ["push.pushOption", "ci.skip"],
+  ]) {
+    git(work, "config", key, value);
+    try {
+      await refused("git push origin --delete old-a", /changes how the push runs/);
+    } finally {
+      git(work, "config", "--unset-all", key);
+    }
+  }
+  const ok = await rootBash()("git push origin --delete old-a");
+  assert.notEqual(ok?.block, true, ok?.reason);
 });
 
 test("a delete after cd uses the directory it ran in", async () => {

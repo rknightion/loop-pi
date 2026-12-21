@@ -59,7 +59,7 @@ function readList(runDir: string): DeleteList | string {
   return list;
 }
 
-function git(cwd: string, args: string[]): { out: string; ok: boolean } {
+function git(cwd: string, args: string[]): { out: string; ok: boolean; status: number | null } {
   const run = spawnSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -68,7 +68,31 @@ function git(cwd: string, args: string[]): { out: string; ok: boolean } {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     stdio: ["ignore", "pipe", "ignore"],
   });
-  return { out: typeof run.stdout === "string" ? run.stdout : "", ok: run.status === 0 && run.error === undefined };
+  return { out: typeof run.stdout === "string" ? run.stdout : "", ok: run.status === 0 && run.error === undefined, status: run.status };
+}
+
+const REWRITE_OR_PUSH_SETTING = /^(?:url\..*\.(?:insteadof|pushinsteadof)|remote\..*\.(?:receivepack|uploadpack|vcs|pushoption)|push\.pushoption)$/;
+
+/** Why the configuration lets the real push differ from the read the guard makes, or undefined. The guard reads
+ *  the resolved push URL directly, so a rewrite rule that matches that URL again (git rewrites a URL it is
+ *  given, as well as the one a remote names), a remote helper, a different receive-pack or upload-pack
+ *  program, or a push option would make the push act on something else than what was checked. Settings are
+ *  read the way git reads them (includes honoured), in the directory the push runs in. */
+function configRefusal(cwd: string, remote: string, pushUrl: string): string | undefined {
+  const config = git(cwd, ["config", "--null", "--get-regexp", "^(url\\..*|remote\\..*|push\\..*)$"]);
+  if (!config.ok && config.status !== 1) return "could not read the git configuration";
+  for (const entry of config.out.split("\0")) {
+    const newline = entry.indexOf("\n");
+    const key = newline < 0 ? entry : entry.slice(0, newline);
+    const value = newline < 0 ? "" : entry.slice(newline + 1);
+    if (!REWRITE_OR_PUSH_SETTING.test(key)) continue;
+    if (key.startsWith("url.")) {
+      if (pushUrl.startsWith(value)) return `an insteadOf rule (${key}) matches the resolved push URL, so git would rewrite it again`;
+    } else if (key.startsWith("push.") || key.startsWith(`remote.${remote}.`)) {
+      return `${key} changes how the push runs`;
+    }
+  }
+  return undefined;
 }
 
 /** `owner/repo` (lower case) a remote URL names, or undefined. A network URL must have exactly that
@@ -152,6 +176,8 @@ export function listedDeleteRefusal(req: ListedDeleteRequest): string | undefine
   if (endpoint === undefined || slug === undefined) {
     return `loop-guard: remote '${remote}' in ${cwd} does not resolve to a single owner/repo on one host (fetch and push URL must agree), so no listed branch can be matched; deletion refused.`;
   }
+  const unsafe = configRefusal(cwd, remote, endpoint.pushUrl);
+  if (unsafe !== undefined) return `loop-guard: ${unsafe}; deletion refused.`;
   const listed = list.get(slug);
   const unlisted = branches.find((b) => !validBranch(b) || listed?.has(b) !== true);
   if (unlisted !== undefined) {

@@ -2630,6 +2630,17 @@ function isCommitDashA(commitArgs: string[]): boolean {
   return false;
 }
 
+const LISTED_DELETE_WHOLE_CALL =
+  "loop-guard: a branch delete the owner listed (branch-deletes.txt) must be the whole bash call: run " +
+  "`git push <remote> --delete <branch>...` on its own, optionally after one `cd <path> &&` (an absolute, ./ or " +
+  "../ path), with no other command, pipe, quote, variable, substitution or redirection.";
+
+/** The whole bash command of an owner-listed delete: one plain `git push` of bare words, optionally after one
+ *  `cd` to a literal absolute, ./ or ../ path. Anything else in the call (another command, an operator, a
+ *  quote, a variable, a newline) does not match, so the remote the guard checked is the one the push uses. */
+const LISTED_DELETE_CALL =
+  /^[ \t]*(?:cd[ \t]+(?:\/|\.\/|\.\.\/)[A-Za-z0-9._/-]*[ \t]*&&[ \t]*)?git[ \t]+push(?:[ \t]+[A-Za-z0-9._/-]+)+[ \t]*$/;
+
 /** The three every-role git subcommand checks (force push, bulk add, commit
  *  -a), applied to one resolved `gitArgs` reading (subcommand + its own
  *  args). Returns the block Decision for the first violation found, or null
@@ -2642,10 +2653,12 @@ function checkGitPushAddCommit(gitArgs: string[], role: Role, lane: LaneContext,
   const sub = gitArgs[0];
   if (sub === "push" && role === "root" && isScratchDelete(gitArgs.slice(1), lane.scratchRun)) return null;
   // An owner-listed delete (SEAMS "Push authority"): the root, the strict delete form, and a directory the
-  // caller could name for a plain `git push`. The callback returns the refusal, or undefined to allow.
-  if (sub === "push" && role === "root" && listedCwd !== undefined && lane.listedDelete) {
+  // caller could name because the delete is the whole tool call. The callback returns the refusal, or
+  // undefined to allow.
+  if (sub === "push" && role === "root" && lane.listedDelete) {
     const form = strictDelete(gitArgs.slice(1));
-    if (form) {
+    if (form && listedCwd === undefined) return block(LISTED_DELETE_WHOLE_CALL);
+    if (form && listedCwd !== undefined) {
       const refusal = lane.listedDelete(form.remote, form.branches, listedCwd);
       return refusal === undefined ? null : block(refusal);
     }
@@ -4146,10 +4159,11 @@ export function evaluateBashCommand(
       const literalGitArgs = gitArguments(stripped);
       const cDirs = [...wrapperChdirs(rawSegment), ...gitCDirs(stripped)];
       const segDirs = parsed.segmentDirs.get(rawSegment) ?? fallbackDirs;
-      // Only a bare `git push` run directly (no env prefix, wrapper or global option such as -C or -c) in one
+      // Only a bare `git push` that is the whole call (no env prefix, wrapper, global option such as -C or -c, or
+      // other command before or after it, so nothing can repoint the remote after the check) run in one
       // known directory may use an owner-listed delete: the check reads that directory's remote.
       const plainGitPush = stripped.length === rawSegment.length && rawSegment[0] === "git" && stripped[1] === "push";
-      const listedCwd = plainGitPush && segDirs.length === 1 ? segDirs[0].currentDir : undefined;
+      const listedCwd = plainGitPush && LISTED_DELETE_CALL.test(command) && segDirs.length === 1 ? segDirs[0].currentDir : undefined;
       const literalDecision = checkGitPushAddCommit(literalGitArgs, role, lane, listedCwd);
       if (literalDecision) return literalDecision;
       for (const dir of segDirs) {
