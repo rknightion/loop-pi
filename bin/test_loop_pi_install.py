@@ -2668,6 +2668,7 @@ class LauncherTests(unittest.TestCase):
         repo = self.git_repo()
         proc, log, home = self.run_launcher(audit_exit=1, cwd=repo)
         self.assertTrue(proc.returncode == 78 and "cannot take the audit snapshot" in proc.stderr)
+        self.assertIn("Fix it, or run loop-pi --plain for a non-loop session.", proc.stderr)
         self.assertTrue(
             not any(line.startswith("node") for line in log)
             and list((home / "runs").iterdir()) == []
