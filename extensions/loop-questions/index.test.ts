@@ -10,7 +10,7 @@ import type {
   Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { Component, TUI } from "@earendil-works/pi-tui";
+import { type Component, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import {
   CHANGED_CHANNEL,
   DISMISSED_MESSAGE_TYPE,
@@ -773,4 +773,122 @@ test("long multi-question prompt keeps top of question visible initially and sup
   h.customCalls[0].sendKey("\x1b[B");
   const focusedB = h.customCalls[0].render(68);
   assert.ok(focusedB.some((l) => l.includes("Option B")));
+});
+
+// Box interiors joined into one line, so that wrapped text can be matched whole.
+const flattenBox = (lines: readonly string[]) =>
+  lines
+    .filter((l) => l.startsWith("│"))
+    .map((l) => l.slice(1, -1).trim())
+    .join(" ")
+    .replace(/\s+/g, " ");
+
+test("overlay legibility: long labels and Other previews wrap in full and the focused option stays on screen", async () => {
+  const h = createHarness({ runDir: "/tmp/run-wrap", terminalRows: 24 });
+  await h.fire("session_start");
+
+  const options = Array.from({ length: 6 }, (_, i) => ({
+    label: `Choice ${i + 1} ${"keeps every word readable ".repeat(4)}`.slice(0, 74).trimEnd() + ` end${i + 1}`,
+    description: "Trade-off detail for this choice. ".repeat(3).trim(),
+    recommended: i === 0,
+  }));
+  assert.ok(options.every((o) => o.label.length >= 75 && o.label.length <= 80));
+  const custom = `${"a custom answer that runs well past one row ".repeat(3)}previewend`;
+
+  await h.callAskUser({ questions: [{ id: "q1", header: "Long", question: "Which one?", options }] });
+  await flushMicrotasks();
+  const overlay = h.customCalls[0];
+  const view = () => {
+    const lines = overlay.render(68); // 85% of an 80-column terminal
+    assert.ok(lines.length <= Math.floor(24 * 0.8));
+    return flattenBox(lines);
+  };
+
+  assert.ok(view().includes(`${options[0].label} (Recommended)`));
+  for (let i = 1; i < options.length; i++) {
+    overlay.sendKey("\x1b[B");
+    assert.ok(view().includes(options[i].label), `option ${i + 1} must show in full when focused`);
+  }
+
+  // A saved Other preview on a multi-question batch.
+  const h2 = createHarness({ runDir: "/tmp/run-preview" });
+  await h2.fire("session_start");
+  await h2.callAskUser({
+    questions: [
+      { id: "q1", header: "One", question: "First?", options: [{ label: "Yes" }] },
+      { id: "q2", header: "Two", question: "Second?", options: [{ label: "No" }] },
+    ],
+  });
+  await flushMicrotasks();
+  const second = h2.customCalls[0];
+  second.sendKey("2");
+  for (const ch of custom) second.sendKey(ch);
+  second.sendKey("\r");
+  second.sendKey("\x1b[D");
+  assert.ok(flattenBox(second.render(68)).includes(custom));
+});
+
+test("overlay legibility: the selected tab stays visible with six long headers", async () => {
+  const h = createHarness({ runDir: "/tmp/run-tabs" });
+  await h.fire("session_start");
+  const headers = Array.from({ length: 6 }, (_, i) => `Header number ${i + 1}`.padEnd(24, "x"));
+  await h.callAskUser({
+    questions: headers.map((header, i) => ({ id: `q${i}`, header, question: "Pick?", options: [{ label: "Ok" }] })),
+  });
+  await flushMicrotasks();
+  const overlay = h.customCalls[0];
+  const tabRow = () => overlay.render(68)[1];
+
+  // Answer every question so that each tab also carries its tick, ending on [Submit].
+  for (const header of headers) {
+    assert.ok(tabRow().includes(`[${header}]`), `tab ${header} must be visible when selected`);
+    overlay.sendKey("1");
+  }
+  assert.ok(tabRow().includes("[Submit]"), "[Submit] must be visible when selected");
+  for (const header of [...headers].reverse()) {
+    overlay.sendKey("\x1b[D");
+    assert.ok(tabRow().includes(`[✓ ${header}]`), `answered tab ${header} must be visible when selected`);
+    assert.equal(visibleWidth(tabRow()), 68);
+  }
+});
+
+test("overlay legibility: a blank Other answer clears the saved single-select Other text", async () => {
+  const h = createHarness({ runDir: "/tmp/run-clear" });
+  await h.fire("session_start");
+  await h.callAskUser({
+    questions: [
+      { id: "q1", header: "One", question: "First?", options: [{ label: "Yes" }] },
+      { id: "q2", header: "Two", question: "Second?", options: [{ label: "No" }] },
+    ],
+  });
+  await flushMicrotasks();
+  const overlay = h.customCalls[0];
+  const view = () => flattenBox(overlay.render(68));
+  const blankOther = () => {
+    overlay.sendKey("2");
+    for (let i = 0; i < 5; i++) overlay.sendKey("\x7f");
+    overlay.sendKey("\r");
+  };
+
+  overlay.sendKey("2");
+  for (const ch of "stale") overlay.sendKey(ch);
+  overlay.sendKey("\r");
+  overlay.sendKey("\x1b[D");
+  blankOther();
+  assert.ok(!view().includes("stale"), "the old Other text must be cleared");
+  assert.ok(view().includes("2. ○ Other"), "the question must be unanswered");
+
+  // An ordinary option already chosen survives a blank Other.
+  overlay.sendKey("1");
+  overlay.sendKey("\x1b[D");
+  blankOther();
+  assert.ok(view().includes("1. ● Yes"));
+});
+
+test("overlay legibility: the direct-submit footer lists Space", async () => {
+  const h = createHarness({ runDir: "/tmp/run-space" });
+  await h.fire("session_start");
+  await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.ok(flattenBox(h.customCalls[0].render(68)).includes("1-3/Space/Enter pick"));
 });
