@@ -911,6 +911,11 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   `<run-dir>/receipts/<watch-id>.json` with fields (`phase`, `observations`,
   `last_observed_at`, `deadline`, `result`, `pid`, `command`, `interval_s`), written atomically
   (write temp + rename). Watcher output at `<run-dir>/logs/<watch-id>.log`.
+- Watch commands (`watch_process`, `watch_start`) run as `<shell> -c <command>` in their own process
+  group, where the shell is what pi's own `bash` tool resolves (`getShellConfig()` from the pinned pi
+  package: `/bin/bash`, else `bash` on `PATH`). With no bash on the host pi falls back to plain `sh`, so
+  the command runs with POSIX syntax only and bash-only syntax fails there. No login or interactive
+  flag is passed, so no profile or rc file is read. The shell is not read from `settings.json`.
 - Continuation incident files: `<agentDir>/incidents/<sessionId>-<UTC timestamp>.json`. A root
   recovery stop: `<agentDir>/incidents/root/<sessionId>-<UTC>-recovery-stopped.json`
   `{v: 1, session, class: loop-root-recovery-stopped, at, home, cwd, cause, detail}`, then
