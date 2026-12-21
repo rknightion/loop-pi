@@ -183,10 +183,11 @@ describe("runWatchProcess", () => {
   });
 
   test("each bash-only construct works on its own (watch_process)", async () => {
+    // Only what bash 3.2 has: that is `/bin/bash` on macOS, for a watch and for pi's bash tool alike.
     const cases: [string, string][] = [
       ['[[ abc == a* ]] && echo yes', "yes"],
       ['v=prefix-body; echo "${v#prefix-}"', "body"],
-      ['v=abc; echo "${v^^}"', "ABC"],
+      ['v=abc; echo "${v/b/X}"', "aXc"],
       ['arr=(a b); echo "${#arr[@]}"', "2"],
       ['echo <(true) | grep -c /dev/fd', "1"],
     ];
