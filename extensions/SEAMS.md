@@ -1673,9 +1673,10 @@ files in that existing run folder:
   `target` is `{min, max}` or null. `live` counts the root's own queued and running native lanes,
   not grandchildren. When a successful launch has a governed brief, use its lane and issue tokens;
   otherwise use the native run id and null issue. `kind` is the roster role or `subagent`.
-- `lane-history.json`: `[{lane, kind, issue, status, started, ended}]`, up to the last 200 ends,
-  oldest first. `status` is the native terminal state, not a landing judgement. Times in both
-  files are UTC ISO strings. The two files are not one transaction. Neither contains free text,
+- `lane-history.json`: `[{lane, kind, issue, status, started, ended}]`, up to the last 5000 ends
+  (more than a long run reaches; the file stays under 1 MiB), oldest first. `status` is the native
+  terminal state, not a landing judgement. Times in both files are UTC ISO strings. The two files are
+  not one transaction. Neither contains free text,
   paths, or output. The saved native run index restores live rows on reopen.
 
 The coordinator owns the separate input `lane-control.json`, atomically replaced with

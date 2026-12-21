@@ -12,7 +12,10 @@ import { activeOwnRunRecords, asyncRunsDir, ownRunRecord, type OwnRunRecord } fr
 import { REFILL_IDLE_LIMIT, refillAllowed } from "./refill-policy.ts";
 
 const POLL_MS = 2_000;
-const HISTORY_LIMIT = 200;
+// A whole long run: a lane row is about 150 bytes, so this is under 1 MiB and each end rewrites it
+// once. The read bound covers the longest legal rows at the limit.
+const HISTORY_LIMIT = 5000;
+const HISTORY_READ_BYTES = 4 * 1024 * 1024;
 const LIVE_STATE = "loop-lane-ledger-live";
 const REFILL_STATE = "loop-lane-refill-state";
 const ROLES = new Set(["worker", "reviewer", "composer", "scout", "senior", "senior-escalation", "subagent"]);
@@ -96,7 +99,7 @@ function writeJson(path: string, value: unknown): boolean {
 }
 
 function readHistory(path: string): Ending[] {
-  const value = readJson(path, 256 * 1024);
+  const value = readJson(path, HISTORY_READ_BYTES);
   if (!Array.isArray(value)) return [];
   return value.slice(-HISTORY_LIMIT).flatMap((raw: unknown) => {
     const live = liveRow(raw);

@@ -85,7 +85,8 @@ test("the root records a real lane start and return, keeps only metadata, and nu
   writeFileSync(join(f.runDir, "status.json"), JSON.stringify({ runnable: 1 }));
   f.setControl({ target: { min: 0, max: 1 } });
   const time = "2025-01-01T00:00:00.000Z";
-  const old = Array.from({ length: 200 }, (_, i) => ({ lane: `old-${i}`, kind: "worker", issue: null, started: time, ended: time, status: "complete" }));
+  // A long run ends far more than 200 lanes, and its file outgrows the old 256 KiB read bound.
+  const old = Array.from({ length: 2500 }, (_, i) => ({ lane: `old-${i}`, kind: "worker", issue: null, started: time, ended: time, status: "complete" }));
   writeFileSync(f.history, JSON.stringify(old));
   const pi = f.start();
   let launched = false;
@@ -108,8 +109,8 @@ test("the root records a real lane start and return, keeps only metadata, and nu
     const current = readJson(f.lanes);
     assert.deepEqual(current.live, []);
     const history = readJson(f.history);
-    assert.equal(history.length, 200);
-    assert.deepEqual(history.slice(0, -1), old.slice(1));
+    assert.equal(history.length, old.length + 1);
+    assert.deepEqual(history.slice(0, -1), old);
     const ended = history.at(-1);
     assert.deepEqual(ended, { ...started.live[0], status: "complete", ended: new Date(ended.ended).toISOString() });
     assert.ok(Date.parse(ended.ended) >= Date.parse(ended.started));
