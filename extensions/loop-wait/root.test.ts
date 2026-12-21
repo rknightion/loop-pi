@@ -713,6 +713,21 @@ test("root.ts: a wake held after Esc survives a session restart and is delivered
   });
 });
 
+test("root.ts: a backlog of recorded events is dropped on resume in one write, not one per event", async () => {
+  await withFakeAgentDir(async (agentDir) => {
+    const root = await loadRootWithFakePi();
+    const pendingEvents = Array.from({ length: 200 }, (_, i) => ({ ev: "watch", op: "start", what: `wake ${i}: old`, deadline: "2026-01-01T00:00:00.000Z" }));
+    const branch = [{ type: "custom", customType: "loop-wait-state", data: { timers: [], watchers: [], pendingEvents } }];
+    await root.lifecycle.get("session_start")!({}, fakeCtx(agentDir, { idle: true }, branch));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(root.stateEvents.length, 200);
+    const written = root.entries.filter((e) => e.customType === "loop-wait-state").map((e) => (e.data as { pendingEvents: unknown[] }).pendingEvents.length);
+    assert.equal(written.at(-1), 0);
+    assert.ok(written.length <= 2, `${written.length} snapshots were written`);
+    await root.lifecycle.get("session_shutdown")!({}, {});
+  });
+});
+
 test("root.ts: loop-pi:owner-input lifts a post-abort wake hold at the next settle like typed owner input", async () => {
   await withFakeAgentDir(async (agentDir) => {
     const h = await loadRootWithFakePi();

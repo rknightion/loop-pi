@@ -104,6 +104,9 @@ export default function (pi: ExtensionAPI): void {
   const briefDeadlines = new Map<string, number>();
   let pendingEvents: WatchEvent[] = [];
   const recording = new Map<string, Promise<void>>();
+  // Events acknowledged since the last snapshot, written once nothing is in flight: a resumed backlog
+  // would otherwise rewrite the whole outbox for each event.
+  let acknowledged = false;
   // During synchronous startup reconciliation, callbacks can persist before all managers
   // have been reconstructed. Keep not-yet-processed instances in those snapshots.
   const restoringWatchers = new Map<string, WatcherSnapshot>();
@@ -139,11 +142,15 @@ export default function (pi: ExtensionAPI): void {
         // Do not deliver any successor on missing/failed ACK. A new lifecycle event
         // or startup retries this head; there is no unbounded automatic retry loop.
         if (!outcome || !await outcome) return;
-        const key = JSON.stringify(next);
-        pendingEvents = pendingEvents.filter(e => JSON.stringify(e) !== key);
-        persist();
+        pendingEvents = pendingEvents.filter(e => e !== next);
+        acknowledged = true;
       }
-    })().catch(() => {}).finally(() => recording.delete(instance));
+    })().finally(() => {
+      recording.delete(instance);
+      if (!acknowledged || recording.size > 0) return;
+      acknowledged = false;
+      persist();
+    }).catch(() => {});
     recording.set(instance, job);
   };
   const recordEvent = (op: WatchEvent["op"], what: string, deadline: string) => {

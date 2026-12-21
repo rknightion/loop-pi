@@ -115,6 +115,32 @@ test("real watch tools record starts, terminal stops, cancellation, and restart 
   }
 });
 
+for (const launch of ["a run folder", "none"] as const) {
+  test(`watch events with no state log to go to: ${launch}`, { timeout: 40_000 }, async () => {
+    const s = scaffold();
+    // A run folder's closeout names no state log. With no launch yet, a later one may still name one.
+    const report = launch === "none" ? null : join(s.dir, "codex", "run-20261001-1", "CLOSEOUT.md");
+    writeFileSync(s.stub, `export default function(pi) {
+      pi.events.on("loop-continuation:query-launch", d => d.reply({reportPath: ${JSON.stringify(report)}}));
+    }`);
+    const at = new Date(Date.now() + 40_000).toISOString();
+    const session = startPiRpc({ extensions: [FAUX_EXTENSION, s.stub, STATE, ROOT_EXTENSION], ...s, sessionDir: s.dir, fauxScriptPath: writeFauxScript([
+      { match: "ARM", once: true, toolCalls: [{ name: "wake_at", args: { at, reason: "one" } }, { name: "wake_at", args: { at, reason: "two" } }] },
+      { match: ".*", text: "ack" },
+    ]) });
+    try {
+      await prompt(session, "arm", "ARM");
+      session.send({ id: "outbox", type: "get_entries" });
+      const { entries } = (await session.waitForResponse("outbox")).data as { entries: any[] };
+      const { timers, pendingEvents } = entries.filter(e => e.type === "custom" && e.customType === "loop-wait-state").at(-1).data;
+      assert.equal(timers.length, 2);
+      assert.equal(pendingEvents.length, launch === "none" ? 2 : 0);
+    } finally {
+      await session.close();
+    }
+  });
+}
+
 for (const fault of ["unwritten-start", "lost-start-ack"] as const) {
   test(`causal outbox: ${fault} cannot be overtaken by an available stop; restart digest stays stopped`, { timeout: 40_000 }, async () => {
     const s = scaffold();
