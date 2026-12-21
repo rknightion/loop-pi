@@ -1223,8 +1223,8 @@ the user">`, newline, the content, newline, `</loop_pi_notice>`; a parts array g
 each side. It runs after the return cap and the harness-hold rewrite, which read the notices' own text,
 and matches pi-subagents 0.90.0's `<pi_subagents_notice>` shape, which pi-subagents applies later, in
 its `context_with_system` hook. The marker depends only on the
-message, so cached prefixes stay valid; the stored message, the chat view and native compaction input
-are unchanged. Lanes do not load loop-state and are not marked.
+message, so cached prefixes stay valid; the stored message, the chat view and the messages pi hands to
+compaction are unchanged ("Native compaction" says how its request carries them). Lanes do not load loop-state and are not marked.
 
 The request hook is `context_with_system`, not `context`. When a `context` handler returns a changed
 list, pi 1.10.0 replaces every system message with one new leading message holding the current prompt
@@ -1506,6 +1506,12 @@ text summary and stated more of them wrongly.
 - **Request.** It reuses the last agent request's instructions, tools, effort and cache key, and takes
   the speed tier of its role (`speed/tier.ts`), because requests through `ctx.modelRegistry` never reach
   `before_provider_request`. In the root it runs after the return cap and harness-hold rewrites.
+- **Same bytes.** The prompt cache matches from the first token, so the history goes out as the last agent
+  request sent it. pi hands compaction the stored messages, which differ from that request in three ways: no
+  notice wrappers, no tool declarations (a grammar tool call becomes a `function_call`) and no prompt
+  updates between messages. Each stored item is therefore matched to the item that was sent, and the sent
+  one is used. From the first item with no match, and after a resume with no request yet, the stored form
+  is sent: the content is complete, only the cache is lost.
 - **Kept beside it.** As Codex does, the user's own messages (a lane's brief included) are kept word for
   word ahead of the checkpoint, newest first up to 64,000 tokens, text only. Extension notices, replies and
   tool results are not. A short notice after the checkpoint tells the model to check exact values against
