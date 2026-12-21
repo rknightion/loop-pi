@@ -93,10 +93,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-just@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-uv@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -149,10 +149,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-just@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-uv@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -197,10 +197,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-just@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-uv@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -269,10 +269,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-just@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        uses: rknightion/.github/.github/actions/setup-uv@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -329,7 +329,7 @@ jobs:
     name: secret-scan
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
   # Pull requests only: a push to main re-lints the workflow files the merged pull request already linted.
   actionlint:
@@ -337,7 +337,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+    uses: rknightion/.github/.github/workflows/actionlint.yml@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
   zizmor:
     name: zizmor
@@ -345,7 +345,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+    uses: rknightion/.github/.github/workflows/zizmor.yml@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
 
   # The single required check. It fails unless every gate above succeeded. The Node test shards (the
   # matrix reports one aggregate result, which is not success if any shard failed or was cancelled),
