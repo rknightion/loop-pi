@@ -60,7 +60,7 @@ jobs:
       contents: read
       pull-requests: read # the pull request merged by this push
       checks: read # that pull request's check runs
-    uses: rknightion/.github/.github/workflows/changes.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/changes.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
     with:
       # ci-success alone also passes for a documentation-only pull request, which skips the tests;
       # naming a test job makes that case run them here.
@@ -93,10 +93,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-just@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-uv@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -149,10 +149,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-just@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-uv@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -197,10 +197,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-just@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-uv@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -281,10 +281,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-just@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+        uses: rknightion/.github/.github/actions/setup-uv@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
       - name: Sync locked Python tools
         run: uv sync --locked
@@ -338,7 +338,7 @@ jobs:
     name: secret-scan
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/secret-scan.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/secret-scan.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
   # Pull requests only: a push to main re-lints the workflow files the merged pull request already linted.
   actionlint:
@@ -346,7 +346,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/actionlint.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
   zizmor:
     name: zizmor
@@ -354,7 +354,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@6001fe94c1d4d38717d6e412712d7ff40577143f # v1.60.0
+    uses: rknightion/.github/.github/workflows/zizmor.yml@10c13a8cd215620006fdf5f9ce2cdc4a78fb5334 # v1.61.0
 
   # The single required check. It fails unless every gate above succeeded. The Node test shards (the
   # matrix reports one aggregate result, which is not success if any shard failed or was cancelled),
