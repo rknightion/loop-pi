@@ -37,6 +37,11 @@ Use only relevant skills in `.agents/skills/`. Apply `repo-conventions` over ups
 including test order and compatibility. For `review` or `code-review` use `pre-pr-review`.
 <!-- END vended: rknightion/.github -->
 
+## Code Review Rules
+
+- Flag a change that makes a line in the documentation, a rule, a reference or `AGENTS.md` wrong and does not
+  correct it, a design's status line included.
+
 ## Task interface
 
 `just check` is the gate: run it before every commit. `just setup` installs dependencies and the
