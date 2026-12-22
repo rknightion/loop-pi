@@ -1,5 +1,5 @@
 // SEAMS S1 push log, end to end on the pinned pi CLI with the faux provider: a successful
-// `git push` from the root (tool_execution_end) or from a lane (the lane guard's post-exec hook)
+// `git push` from the root (tool_execution_end; lanes never push)
 // appends one line per updated ref to `$LOOP_PI_RUN_DIR/push-log.jsonl`, with `old` read from the
 // remote before the push. A failed push, or a run without the protocol marker, writes nothing.
 import assert from "node:assert/strict";
@@ -583,8 +583,8 @@ test("lanes never push: a managed-worktree lane's push is refused, the remote an
 // ---------------------------------------------------------------------------------------------
 // A push the push log cannot see must not land (the subprocess-push regression): a granted lane ran
 // `git push` from a Python heredoc, the remote's default branch moved with no push-log line, and the
-// closeout audit marked the move UNGRANTED. The lane guard refuses such a push and names the literal
-// form; the lane's literal retry is logged, so the real audit passes.
+// closeout audit marked the move UNGRANTED. The lane guard refuses such a push, and the literal retry
+// too because lanes never push, so no move reaches the remote and the real audit passes.
 // ---------------------------------------------------------------------------------------------
 
 const AUDIT = fileURLToPath(new URL("../../bin/loop-pi-audit", import.meta.url));
@@ -648,7 +648,7 @@ test("lanes never push: a lane's subprocess push and its literal retry are both 
     assert.equal(launch.isError ?? false, false, JSON.stringify(launch));
     // Both the interpreter push and the literal retry are refused.
     const refused = await waitForCondition(() => (refusedBash(home).length >= 2 ? refusedBash(home) : undefined), 45_000);
-    for (const reason of refused) assert.match(reason, /lanes never push|push log cannot see/);
+    for (const reason of refused) assert.match(reason, /lanes never push/);
     assert.equal(git(remote, "rev-parse", "refs/heads/main"), before, "no lane push reached the remote");
     assert.equal(readLog(log).length, 0);
     const closeout = runAudit(runDir, "closeout", "--push-log", log);
@@ -695,8 +695,8 @@ test("remaining root gap: an inline-interpreter push lands unlogged and closeout
 test("push log: exec-wrapper pushes are hidden and refused on granted lanes", () => {
   for (const command of EXEC_PUSHES) {
     assert.equal(hiddenPush(command), true, command);
-    assert.match(unloggedPushRefusal(command, "bash") ?? "", /push log cannot see it/, command);
-    assert.match(unloggedPushRefusal(command, "watch_process") ?? "", /not recorded/, command);
+    assert.match(unloggedPushRefusal(command, "bash") ?? "", /lanes never push/, command);
+    assert.match(unloggedPushRefusal(command, "watch_process") ?? "", /lanes never push/, command);
   }
 });
 
@@ -719,8 +719,8 @@ test("push log: a push the log cannot attribute is hidden; a literal push is not
   ];
   for (const command of attributed) assert.equal(hiddenPush(command), false, command);
   assert.equal(unloggedPushRefusal("git push origin main", "bash"), undefined);
-  assert.match(unloggedPushRefusal(SUBPROCESS_PUSH, "bash") ?? "", /push log cannot see it/);
-  assert.match(unloggedPushRefusal("git push origin main", "watch_process") ?? "", /watch_process is not recorded/);
+  assert.match(unloggedPushRefusal(SUBPROCESS_PUSH, "bash") ?? "", /lanes never push/);
+  assert.match(unloggedPushRefusal("git push origin main", "watch_process") ?? "", /lanes never push/);
   assert.equal(unloggedPushRefusal("npm test", "watch_process"), undefined);
 });
 
@@ -749,7 +749,7 @@ test("lanes never push: the lane reads the run dir from its binding when the env
       for (const toolName of ["bash", "watch_process"]) {
         const refusal = await fire("tool_call", { toolCallId: "p", toolName, input: { command } });
         assert.equal(refusal?.block, true, `${toolName}: ${command}`);
-        assert.match(refusal.reason, /lanes never push|push log cannot see it|not recorded/, `${toolName}: ${command}`);
+        assert.match(refusal.reason, /lanes never push/, `${toolName}: ${command}`);
       }
     }
     unlinkSync(join(runDir, "loop-pi-proto"));
@@ -758,6 +758,47 @@ test("lanes never push: the lane reads the run dir from its binding when the env
     assert.match(afterDeletion.reason, /lanes never push/);
     const stillProtected = await fire("tool_call", { toolCallId: "rd2", toolName: "bash", input: { command: `echo x > ${runDir}/stray2` } });
     assert.equal(stillProtected?.block, true, "observed protocol cannot be downgraded by marker deletion");
+    assert.equal(readLog(log).length, 0);
+  } finally {
+    if (saved.run === undefined) delete process.env.LOOP_PI_RUN_DIR;
+    else process.env.LOOP_PI_RUN_DIR = saved.run;
+    if (saved.bindings === undefined) delete process.env.PI_SUBAGENT_EXTENSION_BINDINGS;
+    else process.env.PI_SUBAGENT_EXTENSION_BINDINGS = saved.bindings;
+  }
+});
+
+test("lane push refusal text: no refusal tells the lane to push or merge", { timeout: 30_000 }, async () => {
+  const { repo, runDir, log } = fixture();
+  writeFileSync(join(repo, "LOOP.md"), "## Mutexes\n- gate: ship | git -c alias.ship='!git push origin main' ship\n");
+  const saved = { run: process.env.LOOP_PI_RUN_DIR, bindings: process.env.PI_SUBAGENT_EXTENSION_BINDINGS };
+  delete process.env.PI_SUBAGENT_EXTENSION_BINDINGS;
+  process.env.LOOP_PI_RUN_DIR = runDir;
+  try {
+    const handlers = new Map<string, ((event: any, ctx: any) => any)[]>();
+    laneExtension({ events: { on() { return () => {}; }, emit() {} }, on: (event: string, h: any) => void handlers.set(event, [...(handlers.get(event) ?? []), h]) } as any);
+    const ctx = { cwd: repo, ui: { notify: () => {} } };
+    const refuse = async (toolName: string, command: string): Promise<string> => {
+      let last: any;
+      for (const h of handlers.get("tool_call") ?? []) last = await h({ type: "tool_call", toolCallId: "p", toolName, input: { command } }, ctx);
+      assert.equal(last?.block, true, `${toolName}: ${command}`);
+      return last.reason;
+    };
+    // A spelling the command rules allow, so the lane guard's own refusal answers.
+    const FIND_EXEC_PUSH = "find . -exec git push origin main \\;";
+    const commands = ["loop-gate-lock ship", FIND_EXEC_PUSH, "git push origin main", "gh pr merge 7 --squash", SUBPROCESS_PUSH, ...EXEC_PUSHES];
+    for (const command of commands) {
+      for (const toolName of ["bash", "watch_process"]) {
+        const reason = await refuse(toolName, command);
+        assert.doesNotMatch(reason, /run (the push|it|remote moves) as/, `${toolName}: ${command}`);
+      }
+    }
+    for (const toolName of ["bash", "watch_process"]) {
+      const reason = await refuse(toolName, FIND_EXEC_PUSH);
+      assert.match(reason, /lanes never push/);
+      assert.match(reason, /[Cc]ommit your work and return the branch/);
+      assert.match(reason, /edit or write tool/);
+    }
+    assert.match(await refuse("bash", "loop-gate-lock ship"), /lanes never push/);
     assert.equal(readLog(log).length, 0);
   } finally {
     if (saved.run === undefined) delete process.env.LOOP_PI_RUN_DIR;
