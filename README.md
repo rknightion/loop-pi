@@ -46,13 +46,25 @@ loop-pi --version
 ```
 
 Start `loop-pi` inside the target repository. The launcher creates `LOOP_PI_RUN_DIR`, runs
-preflight and snapshots remote state. Use `--plain` for an ordinary session without those steps.
+preflight and snapshots remote state. Use `--plain` for an ordinary session without those steps. It
+must be the first argument.
+
+The example below reads the protocol files from
+[rknightion/agent-workflows](https://github.com/rknightion/agent-workflows), which loop-pi does not
+ship. Clone it, here into your home directory, and put its shared run tools (`run-drive`,
+`run-status`, `wait-until` and others) on `PATH` before you start `loop-pi`. The protocol files are
+in `plugins/agent-workflows/protocol/loop/` and the tools in `plugins/agent-workflows/bin/`.
+
+```sh
+git clone https://github.com/rknightion/agent-workflows ~/agent-workflows
+export PATH="$HOME/agent-workflows/plugins/agent-workflows/bin:$PATH"
+```
 
 pi takes a plain-text prompt. It has no `/loop` command. For a new run, give it one run folder
 with today's date and the first unused number. Replace the example paths and goal as needed.
 
 ```text
-Run protocol v5.5: read ./protocol/loop/run.md and ./protocol/loop/run-pi.md, then fix and ship the ready issues in codex/run-20300101-1/.
+Run protocol v5.5: read ~/agent-workflows/plugins/agent-workflows/protocol/loop/run.md and ~/agent-workflows/plugins/agent-workflows/protocol/loop/run-pi.md, then fix and ship the ready issues in codex/run-20300101-1/.
 ```
 
 Use that folder for `AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`, `FOLLOWUPS.md` and

@@ -130,6 +130,8 @@ class LoopPiPreflightTests(unittest.TestCase):
         result = run_preflight(self.repo, self.agent_dir)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".pi/settings.json", result.stderr)
+        self.assertIn("in a trusted project", result.stderr)
+        self.assertNotIn("regardless of trust", result.stderr)
 
     def test_pi_system_md_present_fails(self):
         write(os.path.join(self.repo, ".pi", "SYSTEM.md"), "# system\n")
@@ -148,6 +150,8 @@ class LoopPiPreflightTests(unittest.TestCase):
         result = run_preflight(self.repo, self.agent_dir)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".pi/agents/", result.stderr)
+        self.assertIn("in a trusted project", result.stderr)
+        self.assertNotIn("regardless of trust", result.stderr)
 
     def test_legacy_dot_agents_md_present_fails(self):
         write(os.path.join(self.repo, ".agents", "evil.md"), "---\nname: evil\n---\n")
@@ -165,6 +169,9 @@ class LoopPiPreflightTests(unittest.TestCase):
         result = run_preflight(self.repo, self.agent_dir)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not gitignore .pi/", result.stderr)
+        remedy = result.stderr.split("Add .pi/ to", 1)[-1]
+        self.assertIn(".git/info/exclude", remedy)
+        self.assertIn(".gitignore", remedy)
 
     def test_dirty_checkout_fails(self):
         write(os.path.join(self.repo, "README.md"), "changed\n")
@@ -219,6 +226,10 @@ def read(name):
         return fh.read()
 if argv[1:] == ["update", "--models"]:
     open(os.path.join(state, "refreshed"), "w").close()
+    stderr_log = os.path.join(state, "stderr")
+    if os.path.exists(stderr_log):
+        with open(os.path.join(state, "stderr-at-refresh"), "w") as fh:
+            fh.write(read("stderr"))
     code = int(read("refresh_exit"))
     if code:
         sys.stderr.write("refresh went wrong\\n")
@@ -302,6 +313,29 @@ class EnabledModelsTests(unittest.TestCase):
         refresh = self.calls()[1]
         self.assertIsNone(refresh["offline"])
         self.assertEqual(refresh["agent_dir"], self.agent_dir)
+
+    def test_refresh_is_announced_on_stderr_before_it_blocks(self):
+        self.set_stub(
+            before=table("openai/gpt-6.1-terra"),
+            after=table("openai/gpt-6.1-terra", "openai/gpt-6.2-sol"),
+        )
+        args = ["--json", "--node", self.node, "--pi-cli", "/fake/pi/cli.js"]
+        env = hermetic_env(STUB_DIR=self.state, PI_CODING_AGENT_DIR=self.agent_dir)
+        with open(os.path.join(self.state, "stderr"), "w") as log:
+            result = subprocess.run(
+                [sys.executable, SCRIPT, self.repo, *args],
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                env=env,
+                timeout=30,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        json.loads(result.stdout)
+        seen = os.path.join(self.state, "stderr-at-refresh")
+        with open(seen) as fh:
+            self.assertIn("refreshing the pi model catalogue", fh.read())
 
     def test_missing_model_after_refresh_fails_and_names_it(self):
         self.set_stub(before=table("openai/gpt-6.1-terra"))

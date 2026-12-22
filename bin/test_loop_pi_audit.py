@@ -195,6 +195,41 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(entry["tags"]["available"])
         self.assertIn("refs/tags/v1", entry["tags"]["tags"])
 
+    def test_remote_checks_are_announced_on_stderr_before_they_block(self):
+        repo, _remote = init_repo_with_remote(self.tmp, "repoP")
+        fake_bin = os.path.join(self.tmp, "fake-bin-progress")
+        os.makedirs(fake_bin)
+        log = os.path.join(self.tmp, "stderr")
+        # Each stub keeps a copy of the stderr written by the time it is called.
+        for tool, script in (
+            (
+                "git",
+                f'case "$*" in *ls-remote*) /bin/cp "{log}" "{log}.git" ;; esac\nexec "{GIT}" "$@"\n',
+            ),
+            ("gh", f'/bin/cp "{log}" "{log}.gh"\necho "[]"\n'),
+        ):
+            path = os.path.join(fake_bin, tool)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n" + script)
+            os.chmod(path, 0o755)
+        out = os.path.join(self.tmp, "snap.json")
+        with open(log, "w", encoding="utf-8") as fh:
+            result = subprocess.run(
+                [sys.executable, SCRIPT, "snapshot", "--out", out, repo],
+                stdout=subprocess.PIPE,
+                stderr=fh,
+                text=True,
+                check=False,
+                env=hermetic_env(PATH=fake_bin),
+                timeout=60,
+            )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, f"loop-pi-audit: wrote snapshot of 1 repo(s) to {out}\n")
+        with open(f"{log}.git", encoding="utf-8") as fh:
+            self.assertIn(f"checking remote origin of {repo}", fh.read())
+        with open(f"{log}.gh", encoding="utf-8") as fh:
+            self.assertIn(f"listing releases of {repo}", fh.read())
+
     def test_snapshot_gh_unavailable_is_recorded_as_unavailable_never_empty(self):
         repo, _remote = init_repo_with_remote(self.tmp, "repoB")
         fake_bin = make_bin_without_gh(self.tmp)
