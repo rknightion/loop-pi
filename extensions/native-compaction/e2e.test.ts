@@ -158,8 +158,22 @@ const PROBE = `export default function (pi) {
     constrainedSampling: { type: "grammar", variants: { openai_lark: "start: /[\\\\s\\\\S]+/" } },
     async execute() { return { content: [{ type: "text", text: "CODE-RESULT" }], details: {} }; } });
   const notices = { LOOP_NOTICE: ["loop-wake"], LANE_NOTICE: ["subagent-notify"], VIEW_ONLY: ["subagent-slash-text-result", { viewOnly: true }] };
+  pi.on("context_with_system", (e) => {
+    const filtered = e.messages.filter((m) => !(m.role === "custom" && m.customType === "lane-stripped"));
+    return filtered.length === e.messages.length ? undefined : { messages: filtered };
+  });
   pi.on("before_agent_start", (e) => {
     if (e.prompt.includes("NEW_SECTION")) e.systemPromptOptions.sections.probe = "SECTION-UPDATE";
+    if (e.prompt.includes("TWO_VIEW_ONLY")) {
+      pi.sendMessage({ customType: "subagent-slash-text-result", content: "VIEW_ONLY_A", display: true, details: { viewOnly: true } }, { triggerTurn: false });
+      pi.sendMessage({ customType: "subagent-slash-text-result", content: "VIEW_ONLY_B", display: true, details: { viewOnly: true } }, { triggerTurn: false });
+      return;
+    }
+    if (e.prompt.includes("TWO_LANE_STRIPPED")) {
+      pi.sendMessage({ customType: "lane-stripped", content: "LANE_STRIPPED_A", display: false }, { triggerTurn: false });
+      pi.sendMessage({ customType: "lane-stripped", content: "LANE_STRIPPED_B", display: false }, { triggerTurn: false });
+      return;
+    }
     for (const [name, [customType, details]] of Object.entries(notices)) {
       if (e.prompt.includes(name)) return { message: { customType, content: name + "-TEXT", display: true, details } };
     }
@@ -371,4 +385,109 @@ test("only an explicit false turns it off", () => {
   assert.equal(nativeCompactionEnabled(null), true);
   assert.equal(nativeCompactionEnabled({ loopPi: { nativeCompaction: { enabled: "no" } } }), true);
   assert.equal(nativeCompactionEnabled({ loopPi: { nativeCompaction: { enabled: false } } }), false);
+});
+
+test("consecutive omitted messages preserve the cached prefix and record wire parity in the run dir", { timeout: 120_000 }, async () => {
+  const runDir = freshDir("native-compaction-diag-root-");
+  const h = await harness({
+    probe: PROBE,
+    env: { LOOP_PI_RUN_DIR: runDir },
+    compat: { supportsOpenAIGrammarTools: true, supportsMidConvoSystemMessages: true },
+    settings: { packages: [PI_SUBAGENTS_PACKAGE_DIR], defaultProjectTrust: "never", subagents: { agentExcludeDirs: ["~/.agents"] } },
+    answer: { turn: (n) => (n === 1 ? reply({ id: `ctc_${n}`, type: "custom_tool_call", call_id: `call_${n}`, name: "code", input: `run(${n})`, status: "completed" }) : say(`REPLY-${n}`)) },
+  });
+  const pi = h.open();
+  try {
+    for (const message of ["ONE", "TWO TWO_VIEW_ONLY", "THREE LOOP_NOTICE", "FOUR NEW_SECTION"]) await pi.prompt(message);
+    const sent = await pi.prompt("FIVE");
+    assert.equal((await pi.compact()).success, true);
+    const { kind, body } = h.seen.at(-1)!;
+    assert.equal(kind, "compact");
+    const history = body.input.slice(0, -2);
+    const differs = history.findIndex((item, i) => JSON.stringify(item) !== JSON.stringify(sent.input[i]));
+    assert.deepEqual(history[differs], sent.input[differs], `item ${differs} of ${history.length} was sent differently`);
+    const text = JSON.stringify(history);
+    assert.ok(text.includes("<loop_pi_notice") && text.includes("SECTION-UPDATE") && text.includes("custom_tool_call_output"));
+    assert.ok(!text.includes("VIEW_ONLY_A") && !text.includes("VIEW_ONLY_B"), "consecutive omitted reports stay out");
+
+    const raw = readFileSync(join(runDir, "compaction-cache.jsonl"), "utf8").trim();
+    const rows = raw.split("\n").map((line) => JSON.parse(line));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].v, 1);
+    assert.equal(rows[0].role, "root");
+    assert.equal(rows[0].kind, "compact");
+    assert.equal(rows[0].hadLast, true);
+    assert.equal(rows[0].sameModel, true);
+    assert.equal(rows[0].asSentComplete, true);
+    assert.equal(rows[0].exactPrefixMatch, true);
+    assert.equal(rows[0].firstMismatch, null);
+    assert.deepEqual(rows[0].topDiffs, []);
+    assert.equal(rows[0].promptCacheKeyMatch, true);
+    assert.equal(rows[0].stopReason, "stop");
+    assert.deepEqual(rows[0].usage, { input: 10, cacheRead: 0, output: 5, totalTokens: 15 });
+    for (const forbidden of ["ONE", "TWO_VIEW_ONLY", "VIEW_ONLY_A", "LOOP_NOTICE-TEXT", "SECTION-UPDATE", "ENCRYPTED-1", sent.prompt_cache_key ?? "__none__"]) {
+      assert.ok(!raw.includes(forbidden), `diagnostic capture must stay content-free (found ${forbidden})`);
+    }
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
+test("a lane preserves the cached prefix across grammar tools, system updates, omitted notices and a second compaction", { timeout: 120_000 }, async () => {
+  const runDir = freshDir("native-compaction-diag-lane-");
+  writeFileSync(join(runDir, "speed.json"), JSON.stringify({ root: "standard", lanes: "fast" }));
+  const h = await harness({
+    extension: LANE,
+    probe: PROBE,
+    env: { PI_SUBAGENT_CHILD: "1", LOOP_PI_RUN_DIR: runDir },
+    compat: { supportsOpenAIGrammarTools: true, supportsMidConvoSystemMessages: true },
+    answer: { turn: (n) => (n === 1 || n === 6 ? reply({ id: `ctc_${n}`, type: "custom_tool_call", call_id: `call_${n}`, name: "code", input: `run(${n})`, status: "completed" }) : say(`REPLY-${n}`)) },
+  });
+  const pi = h.open();
+  const assertExactCompact = async (sent: Body) => {
+    assert.equal((await pi.compact()).success, true);
+    const { kind, body } = h.seen.at(-1)!;
+    assert.equal(kind, "compact");
+    assert.deepEqual(body.tools, sent.tools, "lane compaction reuses the lane tools");
+    assert.equal(body.prompt_cache_key, sent.prompt_cache_key);
+    assert.equal(body.service_tier, sent.service_tier);
+    const history = body.input.slice(0, -2);
+    const differs = history.findIndex((item, i) => JSON.stringify(item) !== JSON.stringify(sent.input[i]));
+    assert.deepEqual(history[differs], sent.input[differs], `lane item ${differs} of ${history.length} was sent differently`);
+    return JSON.stringify(history);
+  };
+  try {
+    for (const message of ["LANE-ONE", "LANE-TWO TWO_LANE_STRIPPED", "LANE-THREE NEW_SECTION"]) await pi.prompt(message);
+    const first = await assertExactCompact(await pi.prompt("LANE-FOUR"));
+    assert.ok(first.includes("custom_tool_call_output") && first.includes("SECTION-UPDATE") && first.includes("LANE-FOUR"));
+    assert.ok(!first.includes("LANE_STRIPPED_A") && !first.includes("LANE_STRIPPED_B"));
+
+    await pi.prompt("LANE-FIVE");
+    const second = await assertExactCompact(await pi.prompt("LANE-SIX"));
+    assert.ok(second.includes("ENCRYPTED-1") && second.includes("call_6") && second.includes("LANE-SIX"));
+
+    const raw = readFileSync(join(runDir, "compaction-cache.jsonl"), "utf8").trim();
+    const rows = raw.split("\n").map((line) => JSON.parse(line));
+    assert.equal(rows.length, 2);
+    for (const row of rows) {
+      assert.equal(row.v, 1);
+      assert.equal(row.role, "lane");
+      assert.equal(row.kind, "compact");
+      assert.equal(row.hadLast, true);
+      assert.equal(row.sameModel, true);
+      assert.equal(row.asSentComplete, true);
+      assert.equal(row.exactPrefixMatch, true);
+      assert.equal(row.firstMismatch, null);
+      assert.deepEqual(row.topDiffs, []);
+      assert.equal(row.lastTier, "fast");
+      assert.equal(row.compTier, "fast");
+    }
+    for (const forbidden of ["LANE-ONE", "LANE_STRIPPED_A", "SECTION-UPDATE", "ENCRYPTED-1", "ENCRYPTED-2"]) {
+      assert.ok(!raw.includes(forbidden), `lane diagnostic capture must stay content-free (found ${forbidden})`);
+    }
+  } finally {
+    await pi.close();
+    await h.close();
+  }
 });

@@ -178,7 +178,10 @@ export default function (pi: ExtensionAPI) {
   // The owner's lane speed (SEAMS "Speed"), read before every request so a /speed change in the root
   // applies from this lane's next request. No run dir or no file: the provider's default tier.
   pi.on("before_provider_request", tierHook("lane", () => readSpeed(runDir)?.lanes ?? "standard"));
-  pi.on("session_before_compact", installNativeCompaction(pi, { tier: () => readSpeed(runDir)?.lanes ?? "standard" }).compact);
+  pi.on(
+    "session_before_compact",
+    installNativeCompaction(pi, { tier: () => readSpeed(runDir)?.lanes ?? "standard", role: "lane", runDir: () => runDir }).compact,
+  );
   installRequestCeiling(pi);
   installRetryBackoff(pi);
 }

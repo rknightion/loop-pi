@@ -83,7 +83,11 @@ function replaysPendingNotice(message: { role?: string; customType?: string; con
 }
 
 export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) => ReturnType<typeof setTimeout> = (job) => setTimeout(job, 60_000)) {
-  const native = installNativeCompaction(pi, { tier: () => readSpeed(process.env.LOOP_PI_RUN_DIR)?.root ?? "standard" });
+  const native = installNativeCompaction(pi, {
+    tier: () => readSpeed(process.env.LOOP_PI_RUN_DIR)?.root ?? "standard",
+    role: "root",
+    runDir: () => process.env.LOOP_PI_RUN_DIR || undefined,
+  });
   let sessionId = "";
   let shuttingDown = false;
   let cwd = process.cwd();
