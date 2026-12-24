@@ -189,7 +189,7 @@ test("hermetic-preload scrubs process.env before running test files that do not 
     assert.equal(process.env.PI_SUBAGENTS_TEMP_ROOT, undefined);
     assert.equal(process.env.PI_INTERCOM_SESSION_ID, undefined);
   `;
-  const result = spawnSync(process.execPath, ["--import", "./extensions/test-support/hermetic-preload.ts", "--input-type=module", "-e", probe], {
+  const result = spawnSync(process.execPath, ["--import", join(ROOT, "extensions/test-support/hermetic-preload.ts"), "--input-type=module", "-e", probe], {
     cwd: ROOT,
     env: s.env,
     encoding: "utf8",
