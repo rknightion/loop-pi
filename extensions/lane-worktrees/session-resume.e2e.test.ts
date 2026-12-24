@@ -979,3 +979,174 @@ test("fresh managed startup with loop-continuation loaded before loop-status wri
     else process.env.PI_SUBAGENT_CHILD = prevChild;
   }
 });
+
+test("verified legacy session resume (no session-owner.json or lineage entries) carries audit continuity into new run dir and rejects unowned legacy dirs", async () => {
+  const scratch = freshDir("lw-legacy-audit-");
+  const runsRoot = join(scratch, "runs");
+  mkdirSync(runsRoot, { recursive: true });
+  const run1 = mkdtempSync(join(runsRoot, "run-legacy-1-"));
+  const run2 = mkdtempSync(join(runsRoot, "run-legacy-2-"));
+  const run3 = mkdtempSync(join(runsRoot, "run-legacy-unowned-"));
+  const subRoot = join(scratch, "sub-temp");
+  const main = initRepoWithBareOrigin(scratch, "repo-legacy-main");
+  const cross = initRepoWithBareOrigin(scratch, "repo-legacy-cross");
+  const ghStubBin = makeGhStubBin(scratch);
+  const auditPath = `${ghStubBin}:${process.env.PATH ?? ""}`;
+  const prevRun = process.env.LOOP_PI_RUN_DIR;
+  const prevSub = process.env.PI_SUBAGENTS_TEMP_ROOT;
+
+  type Handler = (event: unknown, ctx: unknown) => unknown;
+  type BlockVerdict = { block?: boolean; reason?: string } | undefined;
+
+  const makeHarness = () => {
+    const handlers = new Map<string, Handler>();
+    const bus = new Map<string, ((d: unknown) => void)[]>();
+    const entries: { customType: string; data: unknown }[] = [];
+    const api = {
+      on: (n: string, h: Handler) => handlers.set(n, h),
+      appendEntry: (customType: string, data: unknown) => entries.push({ customType, data }),
+      events: {
+        on: (n: string, h: (d: unknown) => void) => {
+          bus.set(n, [...(bus.get(n) ?? []), h]);
+          return () => undefined;
+        },
+        emit: (n: string, d: unknown) => (bus.get(n) ?? []).forEach((h) => h(d)),
+      },
+    };
+    laneWorktrees(api as never);
+    return { handlers, api, entries };
+  };
+
+  try {
+    process.env.PI_SUBAGENTS_TEMP_ROOT = subRoot;
+    assert.equal(runAudit(["begin", main.repo, "--run-dir", run1], { PATH: auditPath }).status, 0);
+    assert.equal(runAudit(["add", cross.repo, "--run-dir", run1], { PATH: auditPath }).status, 0);
+    writeFileSync(join(run1, "loop-pi-proto"), "2\n");
+    assert.equal(runAudit(["retain-protocol", "--run-dir", run1], { PATH: auditPath }).status, 0);
+
+    // Allocate a cross-repo worker in run1, then strip session-owner.json and ownerSessionId to simulate a pre-fix session.
+    process.env.LOOP_PI_RUN_DIR = run1;
+    const h1 = makeHarness();
+    const sid = "sess-legacy";
+    const sfile = `/sessions/${sid}.jsonl`;
+    const ctx1 = {
+      cwd: main.repo,
+      ui: { notify: () => undefined },
+      sessionManager: {
+        getSessionId: () => sid,
+        getSessionFile: () => sfile,
+        getBranch: () => [] as unknown[],
+        getHeader: () => ({ id: sid }),
+      },
+    };
+    h1.handlers.get("session_start")!({ type: "session_start" }, ctx1);
+    const input: Record<string, unknown> = {
+      agent: "worker",
+      cwd: cross.repo,
+      worktree: true,
+      task: "Lane: L-legacy · Task: T-legacy · Tier: guarded\nLanding: returns candidate\nObjective: legacy",
+    };
+    assert.equal(await h1.handlers.get("tool_call")!({ type: "tool_call", toolName: "subagent", toolCallId: "lc1", input }, ctx1), undefined);
+    const asyncDir = join(subRoot, "async-subagent-runs", "run-legacy-1");
+    mkdirSync(asyncDir, { recursive: true });
+    writeFileSync(join(asyncDir, "status.json"), JSON.stringify({ runId: "run-legacy-1", state: "complete", sessionId: sfile }));
+    await h1.handlers.get("tool_execution_end")!(
+      { type: "tool_execution_end", toolCallId: "lc1", toolName: "subagent", isError: false, result: { details: { runId: "run-legacy-1", asyncDir } } },
+      ctx1,
+    );
+
+    // Record a Session 1 push on mainRepo and advance origin/main so run2's fresh begin sees the newer commit.
+    writeFileSync(join(main.repo, "s1.txt"), "legacy-s1\n");
+    git(main.repo, "add", "s1.txt");
+    git(main.repo, "commit", "-qm", "legacy-s1");
+    const afterPush1 = git(main.repo, "rev-parse", "HEAD");
+    git(main.repo, "push", "-q", "origin", "HEAD:refs/heads/main");
+    const pushLine = JSON.stringify({
+      v: 1,
+      ts: "2026-12-24T10:00:00.000Z",
+      actor: "root",
+      agent: null,
+      lane: null,
+      repo: realpathSync(main.repo),
+      remote: "origin",
+      ref: "refs/heads/main",
+      old: main.base,
+      new: afterPush1,
+    });
+    writeFileSync(join(run1, "push-log.jsonl"), `${pushLine}\n`);
+
+    // Simulate pre-fix state: no session-owner.json in run1, no loop-pi-run-lineage, no ownerSessionId on persisted trees.
+    rmSync(join(run1, "session-owner.json"), { force: true });
+    const legacyBranch = h1.entries.map((e) => {
+      const cloned = JSON.parse(JSON.stringify(e.data)) as { trees?: { ownerSessionId?: string }[]; set?: { trees?: [string, { ownerSessionId?: string }][] } };
+      for (const tree of cloned.trees ?? []) delete tree.ownerSessionId;
+      for (const pair of cloned.set?.trees ?? []) delete pair[1].ownerSessionId;
+      return { type: "custom", customType: e.customType, data: cloned };
+    });
+
+    // Fresh launcher run2 snapshots only mainRepo at post-push commit (no crossRepo, no protocol: 2).
+    assert.equal(runAudit(["begin", main.repo, "--run-dir", run2], { PATH: auditPath }).status, 0);
+    process.env.LOOP_PI_RUN_DIR = run2;
+    const h2 = makeHarness();
+    const ctx2 = {
+      cwd: main.repo,
+      ui: { notify: () => undefined },
+      sessionManager: {
+        getSessionId: () => sid,
+        getSessionFile: () => sfile,
+        getBranch: () => legacyBranch,
+        getHeader: () => ({ id: sid }),
+      },
+    };
+    h2.handlers.get("session_start")!({ type: "session_start", reason: "resume" }, ctx2);
+
+    // Audit continuity must already be restored in run2 at session_start before any worker rebind.
+    const mergedBefore = JSON.parse(readFileSync(join(run2, "audit-before.json"), "utf8"));
+    assert.equal(mergedBefore.protocol, 2, "legacy resume must carry protocol: 2 into run2/audit-before.json");
+    assert.equal(
+      mergedBefore.repos[realpathSync(main.repo)]?.remotes?.origin?.refs?.["refs/heads/main"],
+      main.base,
+      "legacy resume must keep Session 1's pre-push mainRepo baseline",
+    );
+    assert.equal(
+      mergedBefore.repos[realpathSync(cross.repo)]?.remotes?.origin?.refs?.["refs/heads/main"],
+      cross.base,
+      "legacy resume must preserve enrolled crossRepo baseline",
+    );
+    assert.equal(existsSync(join(run2, "loop-pi-proto")), true, "legacy resume must restore loop-pi-proto");
+    assert.equal(readFileSync(join(run2, "push-log.jsonl"), "utf8").trim(), pushLine, "legacy resume must carry forward push-log.jsonl");
+
+    // Resuming the legacy worker must also succeed.
+    const resumed = (await h2.handlers.get("tool_call")!(
+      { type: "tool_call", toolName: "subagent", toolCallId: "lr1", input: { action: "resume", id: "run-legacy-1" } },
+      ctx2,
+    )) as BlockVerdict;
+    assert.equal(resumed, undefined, `verified legacy worker resume must succeed: ${JSON.stringify(resumed)}`);
+
+    // Negative control: another session opening the same legacy branch must NOT inherit run1's audit baseline or proto marker.
+    assert.equal(runAudit(["begin", main.repo, "--run-dir", run3], { PATH: auditPath }).status, 0);
+    process.env.LOOP_PI_RUN_DIR = run3;
+    const h3 = makeHarness();
+    const ctx3 = {
+      cwd: main.repo,
+      ui: { notify: () => undefined },
+      sessionManager: {
+        getSessionId: () => "sess-other",
+        getSessionFile: () => "/sessions/sess-other.jsonl",
+        getBranch: () => legacyBranch,
+        getHeader: () => ({ id: "sess-other" }),
+      },
+    };
+    h3.handlers.get("session_start")!({ type: "session_start", reason: "resume" }, ctx3);
+    const foreignBefore = JSON.parse(readFileSync(join(run3, "audit-before.json"), "utf8"));
+    assert.equal(foreignBefore.protocol, undefined, "unowned legacy dir must not inject protocol into another session");
+    assert.equal(foreignBefore.repos[realpathSync(cross.repo)], undefined, "unowned legacy dir must not inject crossRepo into another session");
+    assert.equal(existsSync(join(run3, "loop-pi-proto")), false);
+    assert.equal(existsSync(join(run3, "push-log.jsonl")), false);
+  } finally {
+    if (prevRun === undefined) delete process.env.LOOP_PI_RUN_DIR;
+    else process.env.LOOP_PI_RUN_DIR = prevRun;
+    if (prevSub === undefined) delete process.env.PI_SUBAGENTS_TEMP_ROOT;
+    else process.env.PI_SUBAGENTS_TEMP_ROOT = prevSub;
+  }
+});

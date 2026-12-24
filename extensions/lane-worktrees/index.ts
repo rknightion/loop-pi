@@ -266,6 +266,42 @@ export default function (pi: ExtensionAPI) {
     return false;
   }
 
+  /** Verify a pre-fix retained allocation (no `session-owner.json` in its prior run dir):
+   *  exact opaque path/branch, runs-parent confinement, non-symlink filesystem object IDs,
+   *  matching `<gitdir>/loop-pi-allocation` token, and a native `status.json` owned by this session. */
+  function verifyLegacyOwnedTree(tree: Tree, currentRoot: string, targetRunId?: string): boolean {
+    if (isFork || !sessionId || !tree.identity || !tree.allocation) return false;
+    if (tree.ownerSessionId && tree.ownerSessionId !== sessionId) return false;
+    const id = tree.identity;
+    if (id.runRoot === currentRoot || tree.path !== id.path) return false;
+    const ownerLane = tree.rebuildOf ?? tree.lane;
+    if (tree.path !== lanePath(id.runRoot, ownerLane, tree.allocation)) return false;
+    if (tree.branch !== laneBranch(id.runRoot, ownerLane, tree.allocation)) return false;
+    if (readRunOwner(id.runRoot).status !== "missing") return false;
+    if (!isSameRunsParent(id.runRoot, currentRoot)) return false;
+    const matchesObject = (path: string, kind: "file" | "directory", expected: { dev: number; ino: number }) => {
+      try {
+        const st = lstatSync(path);
+        if (st.isSymbolicLink() || (kind === "file" ? !st.isFile() : !st.isDirectory())) return false;
+        return st.dev === expected.dev && st.ino === expected.ino;
+      } catch {
+        return false;
+      }
+    };
+    if (
+      !matchesObject(id.runRoot, "directory", id.rootId) ||
+      !matchesObject(join(id.runRoot, "worktrees"), "directory", id.parentId) ||
+      !matchesObject(id.path, "directory", id.pathId) ||
+      !matchesObject(join(id.path, ".git"), "file", id.pointerId) ||
+      !matchesObject(id.gitdir, "directory", id.gitdirId)
+    ) {
+      return false;
+    }
+    const marker = readTextNoFollow(join(id.gitdir, "loop-pi-allocation"), 4096);
+    if (marker.status !== "present" || marker.text !== id.token) return false;
+    return hasOwnedNativeRunStatus(tree, targetRunId);
+  }
+
   /** Verify ownership, confinement and exact Git/filesystem identity of a retained allocation,
    *  including verified cross-run-directory rebind after a managed session resume. */
   async function verifyRetainedAllocation(tree: Tree, targetRunId?: string): Promise<boolean> {
@@ -299,15 +335,11 @@ export default function (pi: ExtensionAPI) {
       isFork,
       expectedRootId: tree.identity.rootId,
     });
-    const legacyOwned =
-      !ownedPrior &&
-      Boolean(sessionId) &&
-      Boolean(tree.allocation) &&
-      readRunOwner(tree.identity.runRoot).status === "missing" &&
-      isSameRunsParent(tree.identity.runRoot, currentRoot) &&
-      hasOwnedNativeRunStatus(tree, targetRunId);
+    const legacyOwned = !ownedPrior && verifyLegacyOwnedTree(tree, currentRoot, targetRunId);
     if (!ownedPrior && !legacyOwned) return false;
-    return verifyAllocation(tree.identity, dir, tree.path, tree.repo, tree.branch, git, tree.identity.runRoot);
+    const ok = await verifyAllocation(tree.identity, dir, tree.path, tree.repo, tree.branch, git, tree.identity.runRoot);
+    if (ok && legacyOwned) syncAuditContinuity(currentRoot, [tree.identity.runRoot]);
+    return ok;
   }
   /** The worktree this extension still retains for this lane and task when `cwd` is, or is inside, it. */
   const retainedTreeContaining = (cwd: unknown, base: string, lane: string, task: string): Tree | undefined => {
@@ -914,6 +946,14 @@ export default function (pi: ExtensionAPI) {
           t.identity ? [{ runRoot: t.identity.runRoot, rootId: t.identity.rootId }] : [],
         );
         const priorRunDirs = verifiedPriorRunDirs({ branch, currentRunDir: dir, sessionId, isFork, extraCandidates });
+        const seenPrior = new Set<string>([claimed.runRoot, ...priorRunDirs]);
+        for (const tree of trees.values()) {
+          if (!tree.identity || seenPrior.has(tree.identity.runRoot)) continue;
+          if (verifyLegacyOwnedTree(tree, claimed.runRoot)) {
+            seenPrior.add(tree.identity.runRoot);
+            priorRunDirs.push(tree.identity.runRoot);
+          }
+        }
         if (priorRunDirs.length) syncAuditContinuity(claimed.runRoot, priorRunDirs);
       }
     }
