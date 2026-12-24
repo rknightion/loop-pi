@@ -105,7 +105,6 @@ type HistoryRead =
   | { status: "unreadable" };
 
 const PRIOR_SESSION_STATE_TYPES = new Set([
-  RUN_LINEAGE_CUSTOM_TYPE,
   LIVE_STATE,
   REFILL_STATE,
   "lane-worktrees-state",
@@ -146,13 +145,29 @@ function mergeHistoryRows(groups: readonly Ending[][]): Ending[] {
   return merged.sort((a, b) => a.ended.localeCompare(b.ended)).slice(-HISTORY_LIMIT);
 }
 
-function hasPriorSessionActivity(branch: readonly unknown[]): boolean {
+function hasPriorSessionActivity(
+  branch: readonly unknown[],
+  current: { sessionId: string; currentRunRoot: string | null },
+): boolean {
   for (const raw of branch) {
     const entry = object(raw);
     if (entry.type === "message") return true;
-    if (entry.type === "custom" && typeof entry.customType === "string" && PRIOR_SESSION_STATE_TYPES.has(entry.customType)) {
+    if (entry.type !== "custom" || typeof entry.customType !== "string") continue;
+    if (entry.customType === RUN_LINEAGE_CUSTOM_TYPE) {
+      const data = object(entry.data);
+      // Exclude the lineage entry appended for this exact session and run directory during startup
+      // (for example by loop-continuation running earlier in session_start).
+      if (
+        current.currentRunRoot !== null &&
+        data.v === 1 &&
+        data.sessionId === current.sessionId &&
+        data.runRoot === current.currentRunRoot
+      ) {
+        continue;
+      }
       return true;
     }
+    if (PRIOR_SESSION_STATE_TYPES.has(entry.customType)) return true;
   }
   return false;
 }
@@ -328,8 +343,8 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     const entries = c.sessionManager.getEntries();
     const branch = c.sessionManager.getBranch?.() ?? entries;
     const isFork = isForkedSession(c);
-    const priorActivity = hasPriorSessionActivity(branch);
     const claimed = claimRunOwner(folder, sessionId);
+    const priorActivity = hasPriorSessionActivity(branch, { sessionId, currentRunRoot: claimed?.runRoot ?? null });
     const priorRunDirs = claimed ? verifiedPriorRunDirs({ branch, currentRunDir: folder, sessionId, isFork }) : [];
     if (claimed && priorRunDirs.length) syncAuditContinuity(claimed.runRoot, priorRunDirs);
 

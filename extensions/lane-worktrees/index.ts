@@ -270,8 +270,9 @@ export default function (pi: ExtensionAPI) {
    *  including verified cross-run-directory rebind after a managed session resume. */
   async function verifyRetainedAllocation(tree: Tree, targetRunId?: string): Promise<boolean> {
     const dir = runDir();
-    if (!dir || !tree.identity || isFork) return false;
+    if (!dir || !tree.identity) return false;
     if (tree.ownerSessionId && sessionId && tree.ownerSessionId !== sessionId) return false;
+    if (isFork && (!sessionId || tree.ownerSessionId !== sessionId)) return false;
     if (tree.allocation) {
       const ownerLane = tree.rebuildOf ?? tree.lane;
       if (tree.path !== lanePath(tree.identity.runRoot, ownerLane, tree.allocation)) return false;
@@ -287,8 +288,10 @@ export default function (pi: ExtensionAPI) {
       const owner = readRunOwner(currentRoot);
       if (owner.status === "invalid") return false;
       if (owner.status === "present" && sessionId && owner.owner.sessionId !== sessionId) return false;
+      if (isFork && (owner.status !== "present" || owner.owner.sessionId !== sessionId)) return false;
       return verifyAllocation(tree.identity, dir, tree.path, tree.repo, tree.branch, git);
     }
+    if (isFork) return false;
     const ownedPrior = verifyOwnedPriorRunRoot({
       candidateRoot: tree.identity.runRoot,
       currentRunDir: dir,

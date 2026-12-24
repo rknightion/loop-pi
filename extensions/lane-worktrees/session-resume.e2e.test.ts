@@ -21,6 +21,7 @@ import {
 } from "../loop-guard/rpc-test-helpers.ts";
 import { hermeticFixtureEnv } from "../test-support/hermetic-env.ts";
 import { adoptNopushLauncher } from "../test-support/lane-agents.ts";
+import loopContinuation from "../loop-continuation/index.ts";
 import { installLaneLedger } from "../loop-status/lane-ledger.ts";
 import laneWorktrees from "./index.ts";
 
@@ -750,6 +751,227 @@ test("lane-history distinguishes a missing history file from verified zero lifet
     writeFileSync(join(runCorrupt, "lane-history.json"), "{not-valid-json");
     bootLedger(runCorrupt, "sess-corrupt", []);
     assert.equal(readFileSync(join(runCorrupt, "lane-history.json"), "utf8"), "{not-valid-json", "corrupt history file must not be clobbered with []");
+  } finally {
+    if (prevRun === undefined) delete process.env.LOOP_PI_RUN_DIR;
+    else process.env.LOOP_PI_RUN_DIR = prevRun;
+    if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;
+    else process.env.PI_SUBAGENT_CHILD = prevChild;
+  }
+});
+
+test("forked session refuses inherited parent allocations while allowing, resuming, rolling back and sweeping its own new allocations", async () => {
+  const scratch = freshDir("lw-fork-own-");
+  const runsRoot = join(scratch, "runs");
+  mkdirSync(runsRoot, { recursive: true });
+  const parentRun = mkdtempSync(join(runsRoot, "run-parent-"));
+  const forkRun = mkdtempSync(join(runsRoot, "run-fork-"));
+  const main = initRepoWithBareOrigin(scratch, "repo-fork");
+  const previous = process.env.LOOP_PI_RUN_DIR;
+
+  type Handler = (event: unknown, ctx: unknown) => unknown;
+  type BlockVerdict = { block?: boolean; reason?: string } | undefined;
+
+  const makeHarness = () => {
+    const handlers = new Map<string, Handler>();
+    const bus = new Map<string, ((d: unknown) => void)[]>();
+    const entries: { customType: string; data: unknown }[] = [];
+    const api = {
+      on: (n: string, h: Handler) => handlers.set(n, h),
+      appendEntry: (customType: string, data: unknown) => entries.push({ customType, data }),
+      events: {
+        on: (n: string, h: (d: unknown) => void) => {
+          bus.set(n, [...(bus.get(n) ?? []), h]);
+          return () => undefined;
+        },
+        emit: (n: string, d: unknown) => (bus.get(n) ?? []).forEach((h) => h(d)),
+      },
+    };
+    laneWorktrees(api as never);
+    return { handlers, api, entries };
+  };
+
+  try {
+    // 1. Parent session allocates L-parent in parentRun.
+    process.env.LOOP_PI_RUN_DIR = parentRun;
+    const parent = makeHarness();
+    const parentCtx = {
+      cwd: main.repo,
+      ui: { notify: () => undefined },
+      sessionManager: {
+        getSessionId: () => "sess-parent",
+        getSessionFile: () => "/sessions/sess-parent.jsonl",
+        getBranch: () => [] as unknown[],
+        getHeader: () => ({ id: "sess-parent" }),
+      },
+    };
+    parent.handlers.get("session_start")!({ type: "session_start" }, parentCtx);
+    const parentInput: Record<string, unknown> = {
+      agent: "worker",
+      task: "Lane: L-parent · Task: T-p1 · Tier: guarded\nLanding: returns candidate\nObjective: parent",
+      worktree: true,
+    };
+    assert.equal(
+      await parent.handlers.get("tool_call")!({ type: "tool_call", toolName: "subagent", toolCallId: "p1", input: parentInput }, parentCtx),
+      undefined,
+    );
+    await parent.handlers.get("tool_execution_end")!(
+      { type: "tool_execution_end", toolCallId: "p1", toolName: "subagent", isError: false, result: { details: { runId: "run-parent-1" } } },
+      parentCtx,
+    );
+    parent.api.events.emit("subagent:async-complete", { runId: "run-parent-1" });
+    const parentTreePath = parentInput.cwd as string;
+
+    // 2. Forked session opens parent's branch under forkRun with a new sessionId and header.parentSession.
+    process.env.LOOP_PI_RUN_DIR = forkRun;
+    const fork = makeHarness();
+    const forkBranch = parent.entries.map((e) => ({ type: "custom", customType: e.customType, data: JSON.parse(JSON.stringify(e.data)) }));
+    const forkCtx = {
+      cwd: main.repo,
+      ui: { notify: () => undefined },
+      sessionManager: {
+        getSessionId: () => "sess-fork",
+        getSessionFile: () => "/sessions/sess-fork.jsonl",
+        getBranch: () => forkBranch,
+        getHeader: () => ({ id: "sess-fork", parentSession: "/sessions/sess-parent.jsonl" }),
+      },
+    };
+    fork.handlers.get("session_start")!({ type: "session_start" }, forkCtx);
+    fork.api.events.emit("subagent:async-complete", { runId: "run-parent-1" });
+
+    // Inherited parent allocation must stay refused.
+    const inheritedResume = (await fork.handlers.get("tool_call")!(
+      { type: "tool_call", toolName: "subagent", toolCallId: "fr-p", input: { action: "resume", id: "run-parent-1" } },
+      forkCtx,
+    )) as BlockVerdict;
+    assert.equal(inheritedResume?.block, true, "forked session must still refuse inherited parent allocations");
+
+    // Brand-new allocation owned by the fork itself must succeed, resume and roll back cleanly.
+    const failInput: Record<string, unknown> = {
+      agent: "worker",
+      task: "Lane: L-rollback · Task: T-f0 · Tier: guarded\nLanding: returns candidate\nObjective: rollback",
+      worktree: true,
+    };
+    assert.equal(
+      await fork.handlers.get("tool_call")!({ type: "tool_call", toolName: "subagent", toolCallId: "f0", input: failInput }, forkCtx),
+      undefined,
+      "forked session must be allowed to allocate its own new worktree",
+    );
+    const failPath = failInput.cwd as string;
+    assert.equal(existsSync(failPath), true);
+    await fork.handlers.get("tool_execution_end")!(
+      { type: "tool_execution_end", toolCallId: "f0", toolName: "subagent", isError: true, result: { details: {} } },
+      forkCtx,
+    );
+    assert.equal(existsSync(failPath), false, "failed launch rollback in a forked session must remove its own worktree, not retain it unknown");
+
+    const forkInput: Record<string, unknown> = {
+      agent: "worker",
+      task: "Lane: L-fork · Task: T-f1 · Tier: guarded\nLanding: returns candidate\nObjective: fork work",
+      worktree: true,
+    };
+    assert.equal(
+      await fork.handlers.get("tool_call")!({ type: "tool_call", toolName: "subagent", toolCallId: "f1", input: forkInput }, forkCtx),
+      undefined,
+    );
+    const forkTreePath = forkInput.cwd as string;
+    assert.equal(dirname(forkTreePath), realpathSync(join(forkRun, "worktrees")));
+    await fork.handlers.get("tool_execution_end")!(
+      { type: "tool_execution_end", toolCallId: "f1", toolName: "subagent", isError: false, result: { details: { runId: "run-fork-1" } } },
+      forkCtx,
+    );
+    fork.api.events.emit("subagent:async-complete", { runId: "run-fork-1" });
+
+    // Resuming the fork's own worker must succeed.
+    const ownResume = (await fork.handlers.get("tool_call")!(
+      { type: "tool_call", toolName: "subagent", toolCallId: "f2", input: { action: "resume", id: "run-fork-1" } },
+      forkCtx,
+    )) as BlockVerdict;
+    assert.equal(ownResume, undefined, `forked session must resume its own allocation: ${JSON.stringify(ownResume)}`);
+    await fork.handlers.get("tool_execution_end")!(
+      { type: "tool_execution_end", toolCallId: "f2", toolName: "subagent", isError: false, result: { details: { runId: "run-fork-2" } } },
+      forkCtx,
+    );
+    fork.api.events.emit("subagent:async-complete", { runId: "run-fork-2" });
+
+    // Closeout sweep removes the fork's own clean worktree while keeping the parent's untouched.
+    const lines: string[] = [];
+    const pending: Promise<unknown>[] = [];
+    fork.api.events.emit("loop-closeout", { lines, pending });
+    await Promise.all(pending);
+    assert.equal(existsSync(forkTreePath), false, "closeout removes the fork's own clean worktree");
+    assert.equal(existsSync(parentTreePath), true, "closeout never removes the parent's worktree");
+  } finally {
+    if (previous === undefined) delete process.env.LOOP_PI_RUN_DIR;
+    else process.env.LOOP_PI_RUN_DIR = previous;
+  }
+});
+
+test("fresh managed startup with loop-continuation loaded before loop-status writes explicit [] to lane-history.json", () => {
+  const scratch = freshDir("lw-load-order-");
+  const runsRoot = join(scratch, "runs");
+  mkdirSync(runsRoot, { recursive: true });
+  const prevRun = process.env.LOOP_PI_RUN_DIR;
+  const prevChild = process.env.PI_SUBAGENT_CHILD;
+  delete process.env.PI_SUBAGENT_CHILD;
+
+  type Handler = (event: unknown, ctx: unknown) => unknown;
+
+  function bootInProductionOrder(runDir: string, sessionId: string, branch: unknown[]) {
+    process.env.LOOP_PI_RUN_DIR = runDir;
+    const startHandlers: Handler[] = [];
+    const shutdownHandlers: Handler[] = [];
+    const liveBranch = [...branch];
+    const api = {
+      on: (n: string, h: Handler) => {
+        if (n === "session_start") startHandlers.push(h);
+        else if (n === "session_shutdown") shutdownHandlers.push(h);
+      },
+      appendEntry: (customType: string, data: unknown) => {
+        liveBranch.push({ type: "custom", customType, data });
+      },
+      events: { on: () => () => undefined, emit: () => undefined },
+    };
+    // Exact ROOT_EXTENSIONS order from bin/loop-pi-install: loop-continuation before loop-status.
+    loopContinuation(api as never);
+    installLaneLedger(api as never);
+    const ctx = {
+      cwd: scratch,
+      mode: "print",
+      isIdle: () => true,
+      ui: { notify: () => undefined },
+      sessionManager: {
+        getSessionId: () => sessionId,
+        getSessionFile: () => `/sessions/${sessionId}.jsonl`,
+        getBranch: () => liveBranch,
+        getEntries: () => liveBranch,
+        getHeader: () => ({ id: sessionId }),
+      },
+    };
+    for (const h of startHandlers) h({ type: "session_start" }, ctx);
+    for (const h of shutdownHandlers) h({ type: "session_shutdown" }, ctx);
+    return liveBranch;
+  }
+
+  try {
+    // 1. Fresh managed launch: continuation appends current-start lineage first; ledger must still write [].
+    const run1 = mkdtempSync(join(runsRoot, "run-order-1-"));
+    const branchAfter1 = bootInProductionOrder(run1, "sess-order", []);
+    assert.equal(
+      existsSync(join(run1, "lane-history.json")),
+      true,
+      "fresh managed launch must write [] even when loop-continuation appended current-start lineage first",
+    );
+    assert.deepEqual(JSON.parse(readFileSync(join(run1, "lane-history.json"), "utf8")), []);
+
+    // 2. Resumed launch in run2 after run1's history file is deleted: prior lineage still suppresses fabricating [].
+    unlinkSync(join(run1, "lane-history.json"));
+    const run2 = mkdtempSync(join(runsRoot, "run-order-2-"));
+    bootInProductionOrder(run2, "sess-order", branchAfter1);
+    assert.equal(
+      existsSync(join(run2, "lane-history.json")),
+      false,
+      "resumed launch with missing prior history must still stay absent in production load order",
+    );
   } finally {
     if (prevRun === undefined) delete process.env.LOOP_PI_RUN_DIR;
     else process.env.LOOP_PI_RUN_DIR = prevRun;

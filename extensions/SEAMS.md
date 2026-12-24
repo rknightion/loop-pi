@@ -1368,8 +1368,9 @@ source sends a `loop-*` custom message type the set does not name.
   match its opaque `lanePath`/`laneBranch` derivation and the target run's native `status.json` is
   owned by this session). Retained allocations verified under such a prior run root (including
   cross-repository candidates committed without a patch) are rebound for resume, retained-cwd
-  relaunch, and closeout/release cleanup; unrelated paths, symlinks, forked sessions, and
-  mismatched ownership stay refused. Verified prior run directories also preserve audit continuity
+  relaunch, and closeout/release cleanup; unrelated paths, symlinks, mismatched ownership, and
+  inherited allocations in forked sessions stay refused (a forked session may still allocate,
+  verify and clean up its own new worktrees). Verified prior run directories also preserve audit continuity
   into the new launcher run directory without modifying the prior directory: `audit-before.json`
   keeps the earliest baseline per repository and `protocol: 2`, `loop-pi-proto` is restored when
   present earlier, and `push-log.jsonl` lines are carried forward in chronological order without
