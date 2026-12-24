@@ -8,6 +8,7 @@ import { finalMarker } from "../loop-continuation/report-status.ts";
 import { lastAssistantText } from "../loop-continuation/stop-controls.ts";
 import { subagentFields } from "../loop-guard/subagent-view.ts";
 import { parseBrief } from "../loop-state/core.ts";
+import { claimRunOwner, isForkedSession, readTextNoFollow, recordRunLineage, RUN_LINEAGE_CUSTOM_TYPE, syncAuditContinuity, verifiedPriorRunDirs } from "../lane-worktrees/run-lineage.ts";
 import { activeOwnRunRecords, asyncRunsDir, ownRunRecord, type OwnRunRecord } from "./descendants.ts";
 import { REFILL_IDLE_LIMIT, refillAllowed } from "./refill-policy.ts";
 
@@ -98,15 +99,77 @@ function writeJson(path: string, value: unknown): boolean {
   }
 }
 
-function readHistory(path: string): Ending[] {
-  const value = readJson(path, HISTORY_READ_BYTES);
-  if (!Array.isArray(value)) return [];
-  return value.slice(-HISTORY_LIMIT).flatMap((raw: unknown) => {
+type HistoryRead =
+  | { status: "present"; rows: Ending[] }
+  | { status: "missing" }
+  | { status: "unreadable" };
+
+const PRIOR_SESSION_STATE_TYPES = new Set([
+  LIVE_STATE,
+  REFILL_STATE,
+  "lane-worktrees-state",
+  "lane-worktrees-state-delta",
+  "loop-continuation-state",
+]);
+
+function readHistoryFile(path: string): HistoryRead {
+  const read = readTextNoFollow(path, HISTORY_READ_BYTES);
+  if (read.status !== "present") return read;
+  let value: unknown;
+  try {
+    value = JSON.parse(read.text);
+  } catch {
+    return { status: "unreadable" };
+  }
+  if (!Array.isArray(value)) return { status: "unreadable" };
+  const rows = value.slice(-HISTORY_LIMIT).flatMap((raw: unknown) => {
     const live = liveRow(raw);
     const { status, ended } = object(raw);
     const time = iso(ended);
     return live && time && typeof status === "string" && TERMINAL.has(status) ? [{ ...live, status, ended: time }] : [];
   });
+  return { status: "present", rows };
+}
+
+function mergeHistoryRows(groups: readonly Ending[][]): Ending[] {
+  const merged: Ending[] = [];
+  const seen = new Set<string>();
+  for (const rows of groups) {
+    for (const row of rows) {
+      const key = `${row.lane}\0${row.started}\0${row.ended}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(row);
+    }
+  }
+  return merged.sort((a, b) => a.ended.localeCompare(b.ended)).slice(-HISTORY_LIMIT);
+}
+
+function hasPriorSessionActivity(
+  branch: readonly unknown[],
+  current: { sessionId: string; currentRunRoot: string | null },
+): boolean {
+  for (const raw of branch) {
+    const entry = object(raw);
+    if (entry.type === "message") return true;
+    if (entry.type !== "custom" || typeof entry.customType !== "string") continue;
+    if (entry.customType === RUN_LINEAGE_CUSTOM_TYPE) {
+      const data = object(entry.data);
+      // Exclude the lineage entry appended for this exact session and run directory during startup
+      // (for example by loop-continuation running earlier in session_start).
+      if (
+        current.currentRunRoot !== null &&
+        data.v === 1 &&
+        data.sessionId === current.sessionId &&
+        data.runRoot === current.currentRunRoot
+      ) {
+        continue;
+      }
+      return true;
+    }
+    if (PRIOR_SESSION_STATE_TYPES.has(entry.customType)) return true;
+  }
+  return false;
 }
 
 function readControl(path: string): { target: Target | null; kick: number } {
@@ -274,16 +337,73 @@ export function installLaneLedger(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, c) => {
     ctx = c;
-    keys = [c.sessionManager.getSessionFile(), c.sessionManager.getSessionId()].filter((key): key is string => !!key);
-    folder = resolve(c.cwd, dir);
-    history = readHistory(join(folder, "lane-history.json"));
-    historyDirty = true;
+    const sessionId = c.sessionManager.getSessionId();
+    keys = [c.sessionManager.getSessionFile(), sessionId].filter((key): key is string => !!key);
+    folder = resolve(c.cwd, process.env.LOOP_PI_RUN_DIR || dir);
+    const entries = c.sessionManager.getEntries();
+    const branch = c.sessionManager.getBranch?.() ?? entries;
+    const isFork = isForkedSession(c);
+    const claimed = claimRunOwner(folder, sessionId);
+    const priorActivity = hasPriorSessionActivity(branch, { sessionId, currentRunRoot: claimed?.runRoot ?? null });
+    const priorRunDirs = claimed ? verifiedPriorRunDirs({ branch, currentRunDir: folder, sessionId, isFork }) : [];
+    if (claimed && priorRunDirs.length) syncAuditContinuity(claimed.runRoot, priorRunDirs);
+
+    const verifiedSet = new Set(priorRunDirs);
+    let hasUnverifiedPrior = false;
+    for (const raw of branch) {
+      const entry = object(raw);
+      if (entry.type !== "custom" || entry.customType !== RUN_LINEAGE_CUSTOM_TYPE) continue;
+      const data = object(entry.data);
+      const isCurrent =
+        claimed !== null &&
+        data.v === 1 &&
+        data.sessionId === sessionId &&
+        data.runRoot === claimed.runRoot;
+      if (isCurrent) continue;
+      if (typeof data.runRoot !== "string" || !verifiedSet.has(data.runRoot) || data.sessionId !== sessionId) {
+        hasUnverifiedPrior = true;
+      }
+    }
+
+    const priorPresent: Ending[][] = [];
+    let hasPriorHistoryGap = false;
+    for (const prior of priorRunDirs) {
+      const read = readHistoryFile(join(prior, "lane-history.json"));
+      if (read.status === "present") priorPresent.push(read.rows);
+      else hasPriorHistoryGap = true;
+    }
+    const mergedPrior = priorPresent.length ? mergeHistoryRows(priorPresent) : [];
+    const verifiedZeroPrior =
+      priorRunDirs.length > 0 && !hasUnverifiedPrior && !hasPriorHistoryGap && mergedPrior.length === 0;
+
+    const currentHistory = readHistoryFile(join(folder, "lane-history.json"));
+    if (currentHistory.status === "unreadable") {
+      history = [];
+      historyDirty = false;
+    } else if (currentHistory.status === "present") {
+      const merged = mergedPrior.length ? mergeHistoryRows([mergedPrior, currentHistory.rows]) : currentHistory.rows;
+      history = merged;
+      historyDirty = merged.length !== currentHistory.rows.length;
+    } else if (mergedPrior.length > 0) {
+      history = mergedPrior;
+      historyDirty = true;
+    } else if (verifiedZeroPrior) {
+      history = [];
+      historyDirty = true;
+    } else if (isFork || priorActivity) {
+      history = [];
+      historyDirty = false;
+    } else {
+      history = [];
+      historyDirty = true;
+    }
+    if (claimed) recordRunLineage(pi, c, claimed);
+
     liveDirty = false;
     snapshot = "";
     live.clear();
     calls.clear();
     finished.clear();
-    const entries = c.sessionManager.getEntries();
     const saved = entries.findLast((entry) => entry.type === "custom" && entry.customType === LIVE_STATE);
     if (saved?.type === "custom" && Array.isArray(saved.data)) {
       for (const pair of saved.data) {

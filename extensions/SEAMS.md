@@ -1353,9 +1353,28 @@ source sends a `loop-*` custom message type the set does not name.
   Every return keeps the worktree and branch. For repairs, the owning session calls
   `subagent({action: "resume", id: "<latest run id>", message: "<repair brief path>"})`.
   This continues the original child session in that cwd and yields a new run id.
-  State records each run's relative cwd. Resume (including after reload) requires a
-  unique run match, the original allocation and a directory-only, symlink-free walk of that cwd
-  inside the worktree. Missing cwd evidence or an ambiguous prefix refuses resume.
+  State records each run's relative cwd. Resume (including after reload or managed session resume
+  in a new launcher run directory) requires a unique run match, verified ownership and confinement
+  of the original allocation, and a directory-only, symlink-free walk of that cwd inside the
+  worktree. Missing cwd evidence or an ambiguous prefix refuses resume. Each managed run directory
+  records `<run dir>/session-owner.json` (`{v: 1, sessionId, runRoot}`, regular file, mode 0600,
+  never a symlink) and the session branch records `loop-pi-run-lineage` entries
+  (`{v: 1, sessionId, runRoot, rootId}`). When a non-forked managed session resumes in a new
+  launcher run directory (including after an intervening `--plain` resume), a prior run directory
+  is accepted only when both run roots are canonical non-symlink direct children of the same
+  canonical non-symlink runs parent directory, `rootId` matches if recorded, and
+  `session-owner.json` (opened with `O_NOFOLLOW`) matches the current `sessionId` and `runRoot`
+  (or, for a pre-existing run directory with no `session-owner.json`, the allocation path and branch
+  match its opaque `lanePath`/`laneBranch` derivation and the target run's native `status.json` is
+  owned by this session). Retained allocations verified under such a prior run root (including
+  cross-repository candidates committed without a patch) are rebound for resume, retained-cwd
+  relaunch, and closeout/release cleanup; unrelated paths, symlinks, mismatched ownership, and
+  inherited allocations in forked sessions stay refused (a forked session may still allocate,
+  verify and clean up its own new worktrees). Verified prior run directories also preserve audit continuity
+  into the new launcher run directory without modifying the prior directory: `audit-before.json`
+  keeps the earliest baseline per repository and `protocol: 2`, `loop-pi-proto` is restored when
+  present earlier, and `push-log.jsonl` lines are carried forward in chronological order without
+  duplication.
   When the original allocation cannot be verified (ownership or confinement unknown), it is never
   reused, repaired or removed: it stays recorded as kept unknown under `<lane>~unverified-<id>`.
   If the lane's candidate patch exists at `<run dir>/<lane>/candidate.patch` (a regular file, no
@@ -1698,7 +1717,14 @@ files in that existing run folder:
   (more than a long run reaches; the file stays under 1 MiB), oldest first. `status` is the native
   terminal state, not a landing judgement. Times in both files are UTC ISO strings. The two files are
   not one transaction. Neither contains free text,
-  paths, or output. The saved native run index restores live rows on reopen.
+  paths, or output. The saved native run index restores live rows on reopen. When a managed session
+  resumes in a new launcher run directory, verified prior run directories carry their present
+  `lane-history.json` entries forward (an explicit `[]` for zero lifetime lanes is carried forward
+  only when every prior run in lineage is verified and holds a readable `lane-history.json`).
+  A missing history file is kept distinct from zero lifetime lanes: a brand-new session writes `[]`,
+  a resumed session whose prior history is missing or unverified leaves `lane-history.json` absent
+  until a new lane ends rather than writing `[]`, and an unreadable or corrupt `lane-history.json`
+  is never overwritten with `[]`.
 
 The coordinator owns the separate input `lane-control.json`, atomically replaced with
 `{target: {min, max} | null, kick?: integer}`. The bounds are non-negative safe integers, with

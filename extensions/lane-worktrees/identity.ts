@@ -4,7 +4,7 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
 
-interface ObjectId { dev: number; ino: number }
+export interface ObjectId { dev: number; ino: number }
 export interface AllocationIdentity {
   runRoot: string;
   path: string;
@@ -108,10 +108,20 @@ export async function allocationIdentity(runRoot: string, path: string, repo: st
   return { runRoot, path, commonDir, gitdir, token, rootId, parentId, pathId, pointerId, gitdirId };
 }
 
-export async function verifyAllocation(identity: AllocationIdentity | undefined, runDir: string | undefined, path: string, repo: string, branch: string, git: GitProbe): Promise<boolean> {
+export async function verifyAllocation(
+  identity: AllocationIdentity | undefined,
+  runDir: string | undefined,
+  path: string,
+  repo: string,
+  branch: string,
+  git: GitProbe,
+  allowedRunRoot?: string,
+): Promise<boolean> {
   if (!identity || !runDir) return false;
   try {
-    if (confinedRoot(runDir) !== identity.runRoot || path !== identity.path) return false;
+    const currentRoot = confinedRoot(runDir);
+    const expectedRoot = allowedRunRoot !== undefined ? confinedRoot(allowedRunRoot) : currentRoot;
+    if (expectedRoot !== identity.runRoot || path !== identity.path) return false;
     const current = await allocationIdentity(identity.runRoot, path, repo, branch, identity.token, git);
     return current.gitdir === identity.gitdir && current.commonDir === identity.commonDir && ["rootId", "parentId", "pathId", "pointerId", "gitdirId"].every((key) => same(current[key as "rootId"], identity[key as "rootId"]));
   } catch { return false; }
