@@ -35,7 +35,8 @@ import { applyDelta, type Collections, PATCH_STATE_DELTA_CUSTOM_TYPE, STATE_DELT
 
 export const PATCH_STATE_CUSTOM_TYPE = "lane-patches-state";
 export const PATCH_DECISION_EVENT = "lane-worktrees:patch-decision";
-import { allocationIdentity, confinedPath, prepareParent, registerAllocation, verifyAllocation, verifyRunCwd, type AllocationIdentity } from "./identity.ts";
+import { allocationIdentity, confinedPath, confinedRoot, prepareParent, registerAllocation, verifyAllocation, verifyRunCwd, type AllocationIdentity } from "./identity.ts";
+import { claimRunOwner, isForkedSession, isSameRunsParent, readRunOwner, readTextNoFollow, syncAuditContinuity, verifiedPriorRunDirs, verifyOwnedPriorRunRoot } from "./run-lineage.ts";
 import { deleteSubagentField, subagentCallView } from "../loop-guard/subagent-view.ts";
 
 /**
@@ -73,6 +74,8 @@ interface Tree {
   runCwds?: Record<string, string>;
   /** Non-reused allocation nonce and the exact filesystem/Git registration it owns. */
   allocation?: string;
+  /** Session id that allocated or rebound this retained worktree. */
+  ownerSessionId?: string;
   identity?: AllocationIdentity;
   /** Original gitdir pointer bytes, before verified relative conversion. */
   gitdirPreimage?: string;
@@ -220,7 +223,10 @@ export default function (pi: ExtensionAPI) {
   const nativeNames = new Map<string, NativeName>();
   const pendingNames = new Map<string, string>();
   let lastSeq: number | null = null;
+  let sessionId = "";
   let sessionKey = "";
+  let sessionKeys: string[] = [];
+  let isFork = false;
   let lastCtx: ExtensionContext | null = null;
   const live = new Set<string>();
   // Runs recorded before the last session start whose end this runtime has not seen.
@@ -235,6 +241,71 @@ export default function (pi: ExtensionAPI) {
   const releasing = new Set<string>();
 
   const runDir = (): string | undefined => process.env.LOOP_PI_RUN_DIR || undefined;
+
+  /** Pre-fix run-dir ownership fallback: only when no `session-owner.json` exists yet, verify
+   *  that the run's native `status.json` is a regular non-symlink file owned by this session. */
+  function hasOwnedNativeRunStatus(tree: Tree, targetRunId?: string): boolean {
+    if (!sessionKeys.length) return false;
+    const ids = targetRunId ? [targetRunId] : tree.runs;
+    if (!ids.length) return false;
+    for (const id of ids) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) continue;
+      const explicit = tree.asyncDirs?.[id];
+      const root = defaultAsyncRoot();
+      const dir = explicit && isAbsolute(explicit) && basename(explicit) === id ? explicit : root ? join(root, id) : null;
+      if (!dir) continue;
+      const read = readTextNoFollow(join(dir, "status.json"), 256 * 1024);
+      if (read.status !== "present") continue;
+      try {
+        const parsed = JSON.parse(read.text) as { sessionId?: unknown };
+        if (typeof parsed?.sessionId === "string" && sessionKeys.includes(parsed.sessionId)) return true;
+      } catch {
+        // Malformed status cannot prove ownership.
+      }
+    }
+    return false;
+  }
+
+  /** Verify ownership, confinement and exact Git/filesystem identity of a retained allocation,
+   *  including verified cross-run-directory rebind after a managed session resume. */
+  async function verifyRetainedAllocation(tree: Tree, targetRunId?: string): Promise<boolean> {
+    const dir = runDir();
+    if (!dir || !tree.identity || isFork) return false;
+    if (tree.ownerSessionId && sessionId && tree.ownerSessionId !== sessionId) return false;
+    if (tree.allocation) {
+      const ownerLane = tree.rebuildOf ?? tree.lane;
+      if (tree.path !== lanePath(tree.identity.runRoot, ownerLane, tree.allocation)) return false;
+      if (tree.branch !== laneBranch(tree.identity.runRoot, ownerLane, tree.allocation)) return false;
+    }
+    let currentRoot: string;
+    try {
+      currentRoot = confinedRoot(dir);
+    } catch {
+      return false;
+    }
+    if (tree.identity.runRoot === currentRoot) {
+      const owner = readRunOwner(currentRoot);
+      if (owner.status === "invalid") return false;
+      if (owner.status === "present" && sessionId && owner.owner.sessionId !== sessionId) return false;
+      return verifyAllocation(tree.identity, dir, tree.path, tree.repo, tree.branch, git);
+    }
+    const ownedPrior = verifyOwnedPriorRunRoot({
+      candidateRoot: tree.identity.runRoot,
+      currentRunDir: dir,
+      sessionId,
+      isFork,
+      expectedRootId: tree.identity.rootId,
+    });
+    const legacyOwned =
+      !ownedPrior &&
+      Boolean(sessionId) &&
+      Boolean(tree.allocation) &&
+      readRunOwner(tree.identity.runRoot).status === "missing" &&
+      isSameRunsParent(tree.identity.runRoot, currentRoot) &&
+      hasOwnedNativeRunStatus(tree, targetRunId);
+    if (!ownedPrior && !legacyOwned) return false;
+    return verifyAllocation(tree.identity, dir, tree.path, tree.repo, tree.branch, git, tree.identity.runRoot);
+  }
   /** The worktree this extension still retains for this lane and task when `cwd` is, or is inside, it. */
   const retainedTreeContaining = (cwd: unknown, base: string, lane: string, task: string): Tree | undefined => {
     const tree = trees.get(lane);
@@ -250,7 +321,7 @@ export default function (pi: ExtensionAPI) {
     if (allocating.has(lane) || releasing.has(lane) || isLive(tree) || tree.release) return refuse("a lane allocation or run is already live; use disjoint lane ownership.");
     allocating.add(lane);
     try {
-      if (!await verifyAllocation(tree.identity, runDir()!, tree.path, tree.repo, tree.branch, git)) return refuse(`${tree.path} is not this lane's recorded allocation; refusing reuse.`);
+      if (!await verifyRetainedAllocation(tree)) return refuse(`${tree.path} is not this lane's recorded allocation; refusing reuse.`);
       const nested = relative(real(tree.path), real(requested));
       if (!verifyRunCwd(tree.path, nested)) return refuseBrief("the requested cwd is missing, linked or invalid inside the retained worktree; name a directory inside this lane's own worktree.");
       // `isLive` counts this call's own `allocating` entry, so look at the other signals directly.
@@ -437,11 +508,11 @@ export default function (pi: ExtensionAPI) {
 
   /** Deletion requires the exact recorded owner, canonical confinement and no local data at all. */
   async function removeWorktree(tree: Tree): Promise<"removed" | "dirty" | "unknown" | "failed"> {
-    if (!await verifyAllocation(tree.identity, runDir(), tree.path, tree.repo, tree.branch, git)) return "unknown";
+    if (!await verifyRetainedAllocation(tree)) return "unknown";
     const status = await git(tree.path, ["status", "--porcelain", "--untracked-files=all", "--ignored=matching"]);
     if (status.code !== 0 || status.stdout.trim() !== "") return "dirty";
     // Recheck after the asynchronous status read. Never follow a newly replaced parent/path.
-    if (!await verifyAllocation(tree.identity, runDir(), tree.path, tree.repo, tree.branch, git)) return "unknown";
+    if (!await verifyRetainedAllocation(tree)) return "unknown";
     const r = await git(tree.repo, ["worktree", "remove", tree.path]);
     if (r.code !== 0) warn(`could not remove ${tree.path}: ${r.stderr.trim()}`);
     return r.code === 0 ? "removed" : "failed";
@@ -497,18 +568,29 @@ export default function (pi: ExtensionAPI) {
   }
 
   /** The lane's candidate patch at the lane policy's path (`<run dir>/<lane>/candidate.patch`):
-   *  a regular file inside the run dir, never a link. Null when there is none to rebuild from. */
-  function candidatePatch(lane: string): string | null {
+   *  a regular file inside the current run dir (or a verified prior run dir), never a link. */
+  function candidatePatch(lane: string, priorRunRoot?: string): string | null {
     const dir = runDir();
     if (!dir || !safeLaneId(lane)) return null;
-    const file = join(dir, lane, "candidate.patch");
-    try {
-      const stat = lstatSync(file);
-      if (!stat.isFile() || stat.size === 0 || stat.size > 128 * 1024 * 1024) return null;
-      return isInside(dir, realpathSync(file), dir) && realpathSync(file) === join(real(dir), lane, "candidate.patch") ? file : null;
-    } catch {
-      return null;
+    const roots = [dir];
+    if (
+      priorRunRoot &&
+      priorRunRoot !== real(dir) &&
+      verifyOwnedPriorRunRoot({ candidateRoot: priorRunRoot, currentRunDir: dir, sessionId, isFork })
+    ) {
+      roots.push(priorRunRoot);
     }
+    for (const root of roots) {
+      const file = join(root, lane, "candidate.patch");
+      try {
+        const stat = lstatSync(file);
+        if (!stat.isFile() || stat.size === 0 || stat.size > 128 * 1024 * 1024) continue;
+        if (isInside(root, realpathSync(file), root) && realpathSync(file) === join(real(root), lane, "candidate.patch")) return file;
+      } catch {
+        // Missing or unreadable in this root; try next verified root if any.
+      }
+    }
+    return null;
   }
 
   /** Nothing at the path, not even a dangling link; any other read error is not proof of absence. */
@@ -554,7 +636,7 @@ export default function (pi: ExtensionAPI) {
    */
   async function rebuildFromPatch(tree: Tree): Promise<{ tree: Tree; patch: string } | { why: string }> {
     const dir = runDir();
-    const patch = candidatePatch(tree.lane);
+    const patch = candidatePatch(tree.lane, tree.identity?.runRoot);
     if (!dir || !patch) return { why: "there is no candidate patch to rebuild from" };
     if (!tree.base) return { why: "its base was not recorded" };
     if (allocating.has(tree.lane)) return { why: "an allocation for this lane is already in progress" };
@@ -580,7 +662,7 @@ export default function (pi: ExtensionAPI) {
       if (existsSync(path) || (await git(tree.repo, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0) {
         return { why: "the new allocation identity already exists" };
       }
-      made = { lane: key, task: tree.task, path, branch, repo: tree.repo, runs: [], allocation, base: tree.base, rebuildOf: tree.lane };
+      made = { lane: key, task: tree.task, path, branch, repo: tree.repo, runs: [], allocation, ownerSessionId: sessionId || undefined, base: tree.base, rebuildOf: tree.lane };
       trees.set(key, made);
       persist();
       const add = await git(tree.repo, ["worktree", "add", "-b", branch, path, tree.base]);
@@ -764,7 +846,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     lastCtx = ctx;
-    sessionKey = ctx.sessionManager.getSessionFile?.() ?? ctx.sessionManager.getSessionId();
+    sessionId = ctx.sessionManager.getSessionId();
+    sessionKey = ctx.sessionManager.getSessionFile?.() ?? sessionId;
+    sessionKeys = [ctx.sessionManager.getSessionFile?.(), sessionId].filter((k): k is string => Boolean(k));
+    isFork = isForkedSession(ctx);
     trees.clear();
     patchRuns.clear();
     patchCalls.clear();
@@ -780,7 +865,8 @@ export default function (pi: ExtensionAPI) {
     // The branch in order: a full copy (the original entry shape) replaces, a delta changes keys.
     const state: Collections = { trees, nativeNames, retiredRuns: new Map(), lastSeq: new Map() };
     const patches: Collections = { runs: patchRuns };
-    for (const entry of ctx.sessionManager.getBranch()) {
+    const branch = ctx.sessionManager.getBranch();
+    for (const entry of branch) {
       if (entry.type !== "custom") continue;
       if (entry.customType === PATCH_STATE_CUSTOM_TYPE) {
         patchRuns.clear();
@@ -817,6 +903,17 @@ export default function (pi: ExtensionAPI) {
     }
     for (const run of patchRuns.values()) capturePatches(run);
     if (patchRuns.size) persistPatches();
+    const dir = runDir();
+    if (dir && sessionId) {
+      const claimed = claimRunOwner(dir, sessionId);
+      if (claimed) {
+        const extraCandidates = [...trees.values()].flatMap((t) =>
+          t.identity ? [{ runRoot: t.identity.runRoot, rootId: t.identity.rootId }] : [],
+        );
+        const priorRunDirs = verifiedPriorRunDirs({ branch, currentRunDir: dir, sessionId, isFork, extraCandidates });
+        if (priorRunDirs.length) syncAuditContinuity(claimed.runRoot, priorRunDirs);
+      }
+    }
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -846,7 +943,7 @@ export default function (pi: ExtensionAPI) {
         const { tree, id } = matches[0];
         if (isLive(tree) || releasing.has(tree.lane) || tree.release) return { block: true, reason: "lane-worktrees: the lane is live or awaiting root release; it cannot resume concurrently." };
         if (tree.rebuiltAs) return { block: true, reason: `lane-worktrees: this run's worktree could not be verified and was replaced by one rebuilt at ${tree.rebuiltAs}; launch the lane again with its brief and cwd ${tree.rebuiltAs}.` };
-        if (!await verifyAllocation(tree.identity, runDir(), tree.path, tree.repo, tree.branch, git)) {
+        if (!await verifyRetainedAllocation(tree, id)) {
           // Another resume may have rebuilt the lane, or a launch claimed it, while this one verified.
           const current = trees.get(tree.lane);
           if (current !== tree) {
@@ -869,6 +966,7 @@ export default function (pi: ExtensionAPI) {
         if (isLive(tree) || releasing.has(tree.lane) || !trees.has(tree.lane)) return { block: true, reason: "lane-worktrees: allocation became live or was released during resume verification." };
         const cwd = tree.runCwds?.[id];
         if (!verifyRunCwd(tree.path, cwd)) return { block: true, reason: "lane-worktrees: resume refused because recorded cwd is missing, linked, invalid or outside the retained worktree." };
+        if (sessionId && !tree.ownerSessionId) tree.ownerSessionId = sessionId;
         pending.set(event.toolCallId, { lane: tree.lane, created: false, branchCreated: false, cwd: cwd! });
       } else if (target) {
         // Native allocations keep package-owned revival/cleanup. Record a successful revival's
@@ -963,35 +1061,41 @@ export default function (pi: ExtensionAPI) {
         if (ctx.signal?.aborted) return { block: true, reason: "lane-worktrees: launch aborted during base preflight." };
         base = resolved;
       }
-      const root = prepareParent(dir);
-      path = previous?.path ?? lanePath(root, brief.lane, allocation);
-      branch = previous?.branch ?? laneBranch(root, brief.lane, allocation);
-      confinedPath(root, path, !previous);
+      let root: string;
       if (previous) {
-        if (!await verifyAllocation(previous.identity, dir, path, repo, branch, git)) return { block: true, reason: `lane-worktrees: ${path} is not this lane's recorded allocation; refusing reuse.` };
+        if (!await verifyRetainedAllocation(previous)) return { block: true, reason: `lane-worktrees: ${previous.path} is not this lane's recorded allocation; refusing reuse.` };
+        root = previous.identity!.runRoot;
+        path = previous.path;
+        branch = previous.branch;
       } else if (base) {
-        if (existsSync(path) || (await git(repo, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0) return { block: true, reason: "lane-worktrees: new allocation identity already exists; refusing adoption." };
+        root = prepareParent(dir);
+        path = lanePath(root, brief.lane, allocation);
+        branch = laneBranch(root, brief.lane, allocation);
         confinedPath(root, path, true);
+        if (existsSync(path) || (await git(repo, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0) return { block: true, reason: "lane-worktrees: new allocation identity already exists; refusing adoption." };
         const add = await git(repo, ["worktree", "add", "-b", branch, path, base.commit]);
         if (add.code !== 0) return { block: true, reason: `lane-worktrees: git worktree add failed: ${add.stderr.trim()}` };
         created = true;
         branchCreated = true;
-        allocationTree = { lane: brief.lane, task: brief.task, path, branch, repo, runs: [], allocation, base: base.commit };
+        allocationTree = { lane: brief.lane, task: brief.task, path, branch, repo, runs: [], allocation, ownerSessionId: sessionId || undefined, base: base.commit };
         // Journal even a verification failure: an unknown allocation must be kept, not guessed away.
         trees.set(brief.lane, allocationTree);
         persist();
         registerAllocation(root, path, allocation);
         allocationTree.identity = await allocationIdentity(root, path, repo, branch, allocation, git);
+      } else {
+        return { block: true, reason: "lane-worktrees: allocation base unavailable." };
       }
       const preimage = previous?.gitdirPreimage ?? await relativeGitdir(path, async () => {
         const head = await git(path, ["rev-parse", "--verify", "HEAD"]);
         return head.code === 0 ? head.stdout.trim() : "";
       });
       allocationTree!.identity = await allocationIdentity(root, path, repo, branch, allocation, git);
+      if (sessionId && !allocationTree!.ownerSessionId) allocationTree!.ownerSessionId = sessionId;
       const sub = relative(real(repo), real(requested));
       const cwd = sub && !sub.startsWith("..") && !isAbsolute(sub) ? join(path, sub) : path;
       const nested = relative(path, cwd);
-      if (!await verifyAllocation(allocationTree!.identity, dir, path, repo, branch, git)) throw new Error("allocation changed before launch binding");
+      if (!await verifyRetainedAllocation(allocationTree!)) throw new Error("allocation changed before launch binding");
       if (!verifyRunCwd(path, nested)) throw new Error("candidate cwd is missing, linked or invalid");
       if (previous) {
         const pinRefusal = consumeRetainedPin(input, fields.baseRef, previous);

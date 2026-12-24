@@ -67,6 +67,7 @@ import { nudgeTextFor } from "./nudge-text.ts";
 import { createTranscriptSync } from "./transcript-sync.ts";
 import { CONTEXT_OVERFLOW_CLASS, incidentStamp, runOnIncident, writeIncident, writeRootIncident } from "./incident.ts";
 import { activeOwnRunRecords, asyncRunsDir } from "../loop-status/descendants.ts";
+import { claimRunOwner, isForkedSession, recordRunLineage, syncAuditContinuity, verifiedPriorRunDirs } from "../lane-worktrees/run-lineage.ts";
 import { loopStateBinary, readDigest, stateLogPath } from "./close-out.ts";
 import { freezeStanding, STANDING_REJECTED_CLASS } from "./standing.ts";
 import { lastAssistantText } from "./stop-controls.ts";
@@ -686,6 +687,20 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       }
     }
     if (state.launch?.mode === "folder" && (!runDir() || isLane)) state = INITIAL_STATE;
+    const dir = runDir();
+    if (!isLane && dir && sessionId) {
+      const isFork = isForkedSession(ctx);
+      const claimed = claimRunOwner(dir, sessionId);
+      if (claimed) {
+        const extraCandidates =
+          state.rootContext?.runDir && state.rootContext.sessionId === sessionId
+            ? [{ runRoot: state.rootContext.runDir }]
+            : [];
+        const priorRunDirs = verifiedPriorRunDirs({ branch, currentRunDir: dir, sessionId, isFork, extraCandidates });
+        if (priorRunDirs.length) syncAuditContinuity(claimed.runRoot, priorRunDirs);
+        recordRunLineage(pi, ctx, claimed);
+      }
+    }
     protocolRequired();
   });
 
