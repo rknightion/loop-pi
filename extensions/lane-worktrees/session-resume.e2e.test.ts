@@ -1150,3 +1150,92 @@ test("verified legacy session resume (no session-owner.json or lineage entries) 
     else process.env.PI_SUBAGENTS_TEMP_ROOT = prevSub;
   }
 });
+
+test("multi-hop resume does not treat an older [] as zero lifetime lanes when a later prior run has missing, corrupt or unverified history", () => {
+  const scratch = freshDir("lw-multihop-history-");
+  const runsRoot = join(scratch, "runs");
+  mkdirSync(runsRoot, { recursive: true });
+  const prevRun = process.env.LOOP_PI_RUN_DIR;
+  const prevChild = process.env.PI_SUBAGENT_CHILD;
+  delete process.env.PI_SUBAGENT_CHILD;
+
+  function bootLedger(runDir: string, sessionId: string, branch: unknown[]) {
+    process.env.LOOP_PI_RUN_DIR = runDir;
+    const handlers = new Map<string, (e: unknown, c: unknown) => unknown>();
+    const liveBranch = [...branch];
+    const api = {
+      on: (n: string, h: (e: unknown, c: unknown) => unknown) => handlers.set(n, h),
+      appendEntry: (customType: string, data: unknown) => liveBranch.push({ type: "custom", customType, data }),
+      events: { on: () => () => undefined, emit: () => undefined },
+    };
+    installLaneLedger(api as never);
+    const ctx = {
+      cwd: scratch,
+      mode: "print",
+      isIdle: () => true,
+      sessionManager: {
+        getSessionId: () => sessionId,
+        getSessionFile: () => `/sessions/${sessionId}.jsonl`,
+        getBranch: () => liveBranch,
+        getEntries: () => liveBranch,
+        getHeader: () => ({ id: sessionId }),
+      },
+    };
+    handlers.get("session_start")!({ type: "session_start" }, ctx);
+    handlers.get("session_shutdown")!({ type: "session_shutdown" }, ctx);
+    return liveBranch;
+  }
+
+  try {
+    // Run 1 (fresh -> []) -> Run 2 (verified -> []).
+    const run1 = mkdtempSync(join(runsRoot, "run-hop-1-"));
+    const branch1 = bootLedger(run1, "sess-hop", []);
+    assert.deepEqual(JSON.parse(readFileSync(join(run1, "lane-history.json"), "utf8")), []);
+
+    const run2 = mkdtempSync(join(runsRoot, "run-hop-2-"));
+    const branch2 = bootLedger(run2, "sess-hop", branch1);
+    assert.deepEqual(JSON.parse(readFileSync(join(run2, "lane-history.json"), "utf8")), []);
+
+    // Case 1: Run 1 keeps [], but Run 2's history is MISSING -> Run 3 must NOT write [].
+    unlinkSync(join(run2, "lane-history.json"));
+    const run3Missing = mkdtempSync(join(runsRoot, "run-hop-3-missing-"));
+    bootLedger(run3Missing, "sess-hop", branch2);
+    assert.equal(
+      existsSync(join(run3Missing, "lane-history.json")),
+      false,
+      "older [] in run1 must not fabricate [] in run3 when run2 history is missing",
+    );
+
+    // Case 2: Run 1 keeps [], but Run 2's history is CORRUPT -> Run 4 must NOT write [].
+    writeFileSync(join(run2, "lane-history.json"), "{corrupt");
+    const run4Corrupt = mkdtempSync(join(runsRoot, "run-hop-4-corrupt-"));
+    bootLedger(run4Corrupt, "sess-hop", branch2);
+    assert.equal(
+      existsSync(join(run4Corrupt, "lane-history.json")),
+      false,
+      "older [] in run1 must not fabricate [] in run4 when run2 history is corrupt",
+    );
+
+    // Case 3: Run 1 keeps [], but Run 2 directory itself is gone (unverified lineage hop) -> Run 5 must NOT write [].
+    rmSync(run2, { recursive: true, force: true });
+    const run5Unverified = mkdtempSync(join(runsRoot, "run-hop-5-unverified-"));
+    bootLedger(run5Unverified, "sess-hop", branch2);
+    assert.equal(
+      existsSync(join(run5Unverified, "lane-history.json")),
+      false,
+      "older [] in run1 must not fabricate [] in run5 when run2 directory is missing/unverified",
+    );
+
+    // Case 4: Run 1 has a known completed lane [L1], Run 2 history is missing -> Run 6 still carries [L1] forward.
+    const row = { lane: "L1", kind: "worker", issue: "T-1", status: "complete", started: "2026-12-24T10:00:00.000Z", ended: "2026-12-24T10:01:00.000Z" };
+    writeFileSync(join(run1, "lane-history.json"), JSON.stringify([row]));
+    const run6Known = mkdtempSync(join(runsRoot, "run-hop-6-known-"));
+    bootLedger(run6Known, "sess-hop", branch2);
+    assert.deepEqual(JSON.parse(readFileSync(join(run6Known, "lane-history.json"), "utf8")), [row]);
+  } finally {
+    if (prevRun === undefined) delete process.env.LOOP_PI_RUN_DIR;
+    else process.env.LOOP_PI_RUN_DIR = prevRun;
+    if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;
+    else process.env.PI_SUBAGENT_CHILD = prevChild;
+  }
+});

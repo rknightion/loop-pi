@@ -1719,7 +1719,8 @@ files in that existing run folder:
   not one transaction. Neither contains free text,
   paths, or output. The saved native run index restores live rows on reopen. When a managed session
   resumes in a new launcher run directory, verified prior run directories carry their present
-  `lane-history.json` entries forward (including an explicit `[]` for verified zero lifetime lanes).
+  `lane-history.json` entries forward (an explicit `[]` for zero lifetime lanes is carried forward
+  only when every prior run in lineage is verified and holds a readable `lane-history.json`).
   A missing history file is kept distinct from zero lifetime lanes: a brand-new session writes `[]`,
   a resumed session whose prior history is missing or unverified leaves `lane-history.json` absent
   until a new lane ends rather than writing `[]`, and an unreadable or corrupt `lane-history.json`

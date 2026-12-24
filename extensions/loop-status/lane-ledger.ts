@@ -348,21 +348,47 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     const priorRunDirs = claimed ? verifiedPriorRunDirs({ branch, currentRunDir: folder, sessionId, isFork }) : [];
     if (claimed && priorRunDirs.length) syncAuditContinuity(claimed.runRoot, priorRunDirs);
 
+    const verifiedSet = new Set(priorRunDirs);
+    let hasUnverifiedPrior = false;
+    for (const raw of branch) {
+      const entry = object(raw);
+      if (entry.type !== "custom" || entry.customType !== RUN_LINEAGE_CUSTOM_TYPE) continue;
+      const data = object(entry.data);
+      const isCurrent =
+        claimed !== null &&
+        data.v === 1 &&
+        data.sessionId === sessionId &&
+        data.runRoot === claimed.runRoot;
+      if (isCurrent) continue;
+      if (typeof data.runRoot !== "string" || !verifiedSet.has(data.runRoot) || data.sessionId !== sessionId) {
+        hasUnverifiedPrior = true;
+      }
+    }
+
     const priorPresent: Ending[][] = [];
+    let hasPriorHistoryGap = false;
     for (const prior of priorRunDirs) {
       const read = readHistoryFile(join(prior, "lane-history.json"));
       if (read.status === "present") priorPresent.push(read.rows);
+      else hasPriorHistoryGap = true;
     }
+    const mergedPrior = priorPresent.length ? mergeHistoryRows(priorPresent) : [];
+    const verifiedZeroPrior =
+      priorRunDirs.length > 0 && !hasUnverifiedPrior && !hasPriorHistoryGap && mergedPrior.length === 0;
+
     const currentHistory = readHistoryFile(join(folder, "lane-history.json"));
     if (currentHistory.status === "unreadable") {
       history = [];
       historyDirty = false;
     } else if (currentHistory.status === "present") {
-      const merged = priorPresent.length ? mergeHistoryRows([...priorPresent, currentHistory.rows]) : currentHistory.rows;
+      const merged = mergedPrior.length ? mergeHistoryRows([mergedPrior, currentHistory.rows]) : currentHistory.rows;
       history = merged;
       historyDirty = merged.length !== currentHistory.rows.length;
-    } else if (priorPresent.length > 0) {
-      history = mergeHistoryRows(priorPresent);
+    } else if (mergedPrior.length > 0) {
+      history = mergedPrior;
+      historyDirty = true;
+    } else if (verifiedZeroPrior) {
+      history = [];
       historyDirty = true;
     } else if (isFork || priorActivity) {
       history = [];
