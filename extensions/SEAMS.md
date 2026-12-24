@@ -1109,7 +1109,8 @@ paths are exact, bash write detection is best-effort.
   interpreter's code or stdin script, a git alias's shell body or unparseable text is refused, as is
   any push through `watch_process`; an undetected one (a script file, a task runner) is unlogged and
   the audit reports it UNGRANTED; `standing.md`;
-  `returns/<runId>.md`; `worktrees/l<32 hex>/`; `root-recovery.jsonl` and `incidents/` (see
+  `returns/<runId>.md`; `worktrees/l<32 hex>/`; `compaction-cache.jsonl` (see "Native compaction");
+  `root-recovery.jsonl` and `incidents/` (see
   "Automatic root recovery"). The lane binding carries optional `runDir`.
 - **Idle-parent wake (pi-subagents 0.90.0):** a turn-starting notice to an idle root is sent as
   `sendMessage(notice, { triggerTurn: true })` (`src/shared/parent-wake.js`), which pi runs as a
@@ -1567,9 +1568,17 @@ text summary and stated more of them wrongly.
 - **Same bytes.** The prompt cache matches from the first token, so the history goes out as the last agent
   request sent it. pi hands compaction the stored messages, which differ from that request in three ways: no
   notice wrappers, no tool declarations (a grammar tool call becomes a `function_call`) and no prompt
-  updates between messages. Each stored item is therefore matched to the item that was sent, and the sent
+  updates between messages. Each stored item is therefore matched to the item that was sent (skipping any
+  consecutive user-role messages a request hook omitted), and the sent
   one is used. From the first item with no match, and after a resume with no request yet, the stored form
   is sent: the content is complete, only the cache is lost.
+- **Wire parity diagnostic.** When a loop run directory (`$LOOP_PI_RUN_DIR`, or a lane's bound run dir)
+  exists, each native compaction request appends one content-free version-1 JSON line to
+  `<run dir>/compaction-cache.jsonl` comparing the preceding turn's captured request (`last`) against the
+  compaction request sent on the wire: counts, short SHA-256 hashes, top-level differing key names, item
+  type/role kinds at the first mismatch, speed tiers, `prompt_cache_key` match boolean, `usage` and
+  `stopReason` (never prompt text, tool payloads, encrypted checkpoints or cache keys). Plain sessions with
+  no run directory write nothing, and write failures never fail compaction.
 - **Kept beside it.** As Codex does, the user's own messages (a lane's brief included) are kept word for
   word ahead of the checkpoint, newest first up to 64,000 tokens, text only. Extension notices, replies and
   tool results are not. A short notice after the checkpoint tells the model to check exact values against
