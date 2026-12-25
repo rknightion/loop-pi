@@ -28,7 +28,34 @@ import { installLaneUsage, laneCost } from "./lane-usage.ts";
 export const STATUS_KEY = "loop-status";
 const TAIL_BYTES = 64 * 1024;
 
-type Ctx = Pick<ExtensionContext, "ui" | "sessionManager" | "cwd" | "hasUI"> & { mode?: string };
+type Ctx = Pick<ExtensionContext, "ui" | "sessionManager" | "cwd" | "hasUI"> & { mode?: string; model?: ExtensionContext["model"] };
+type EffortLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
+const VALID_EFFORTS = new Set<EffortLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+/**
+ * On in-session `/resume`, pi 1.10.0 re-applies the startup CLI's `--thinking` flag over the
+ * resumed session's stored level. Restore the branch's last `thinking_level_change` entry so an
+ * owner's changed effort survives `/resume` too.
+ */
+function restoreResumedThinkingLevel(pi: ExtensionAPI, c: Ctx): void {
+  try {
+    const branch = c.sessionManager.getBranch?.() ?? [];
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i] as { type?: string; thinkingLevel?: unknown };
+      if (entry.type !== "thinking_level_change") continue;
+      if (
+        typeof entry.thinkingLevel === "string" &&
+        VALID_EFFORTS.has(entry.thinkingLevel as EffortLevel) &&
+        pi.getThinkingLevel?.() !== entry.thinkingLevel
+      ) {
+        pi.setThinkingLevel?.(entry.thinkingLevel as EffortLevel);
+      }
+      return;
+    }
+  } catch {
+    // Unreadable branch leaves the active thinking level as pi chose it.
+  }
+}
 
 /** Epoch ms of the newest `heartbeat` row in the tail of a loop-state log, or null. */
 export function lastHeartbeatMs(path: string): number | null {
@@ -176,6 +203,20 @@ export default function (pi: ExtensionAPI): void {
     }
   }
 
+  function rootModel(): string | null {
+    const id = ctx?.model?.id;
+    return typeof id === "string" && id !== "" ? id : null;
+  }
+
+  function rootEffort(): string | null {
+    try {
+      const level: unknown = pi.getThinkingLevel?.();
+      return typeof level === "string" && level !== "" ? level : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** The speed extension's tiers, or null when it shows none (no run dir, or not loaded). */
   function speedTiers(): { root: string; lanes: string } | null {
     let speed: { root: string; lanes: string } | null = null;
@@ -300,6 +341,8 @@ export default function (pi: ExtensionAPI): void {
       nudges,
       maxNudges: MAX_NUDGES,
       heartbeatAt: heartbeatMs,
+      model: rootModel(),
+      effort: rootEffort(),
       modelTime: modelTime(now),
       speed: speedTiers(),
       plan: planUsage(now),
@@ -330,8 +373,9 @@ export default function (pi: ExtensionAPI): void {
     });
   }
 
-  pi.on("session_start", (_event, c) => {
+  pi.on("session_start", (event, c) => {
     remember(c);
+    if ((event as { reason?: string }).reason === "resume") restoreResumedThinkingLevel(pi, c);
     running = false;
     runStarts.clear();
     sessionKey = c.sessionManager.getSessionFile?.() ?? c.sessionManager.getSessionId();
@@ -364,6 +408,8 @@ export default function (pi: ExtensionAPI): void {
     refresh();
   });
   pi.on("tool_execution_end", (_event, c) => refresh(c));
+  pi.on("model_select", (_event, c) => refresh(c));
+  pi.on("thinking_level_select", (_event, c) => refresh(c));
   // The wake notice (SEAMS.md "Loop status line"). pi-subagents wakes an idle root with an
   // extension-sourced user message; loop-wait wakes it with a `loop-watch` / `loop-wake` custom
   // message. Either starts a run through `before_agent_start`, which may add one message to that

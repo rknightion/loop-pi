@@ -42,6 +42,7 @@ isolated installs, provider credentials and private overlays.
 ```sh
 git clone https://github.com/rknightion/loop-pi && cd loop-pi
 uv run --locked python bin/loop-pi-install --home ~/.loop-pi --launcher loop-pi
+export PATH="$HOME/.local/bin:$PATH"
 loop-pi --version
 ```
 
@@ -80,7 +81,7 @@ No charter or launch file is needed.
 | `extensions/loop-continuation` | Turn-ending backstop for named run folders, automatic root error recovery with backoff and optional closeout audit/transcript hooks |
 | `extensions/request-ceiling` | Bounds per-request inactivity (15 min) and wall time (75 min), adds retry jitter and stops immediately on policy/auth refusals |
 | `extensions/native-compaction` | Has OpenAI compact the root's and the lanes' context into an encrypted checkpoint, with a text summary as the fallback |
-| `extensions/loop-status` | Live TUI status panel (state, timers, lanes, model-time share, speed tiers, plan usage) and OSC 7501 terminal status reporting |
+| `extensions/loop-status` | Live TUI status panel (state, timers, lanes, root model and effort, model-time share, speed tiers, plan usage) and OSC 7501 terminal status reporting |
 | `extensions/loop-questions` | Non-blocking (in loops) or blocking (`--plain`) structured `ask_user` prompts docked above the editor |
 | `extensions/lane-worktrees` | Provisions and retains git worktrees for writer lanes, tracks disposable scratch paths and captures lane patches |
 | `extensions/loop-state` | Caps oversized lane returns at 16 KB and maintains the charter-era v3 state log and post-compaction digest |
@@ -155,7 +156,9 @@ Detailed behaviour of each piece:
   clears inherited `OTEL_*` variables and bounds the exit flush (`loopPi.telemetry`).
 - `extensions/loop-status` shows live loop state in a coloured panel below the editor: what the loop
   is doing (working, waiting, retrying, needs you, closed), timers and watchers with the next deadline,
-  each lane's agent and age (with any slot cap), the nudge chain, the heartbeat age, the speed tiers,
+  each lane's agent and age (with any slot cap), the root's active model and effort (change root
+  effort with `/thinking` or `Shift+Tab`; lanes keep the effort in their agent files), the nudge
+  chain, the heartbeat age, the speed tiers,
   the plan usage and the root's model time as a share of wall time (`model 62% of 3h10m`, since the
   launch when armed, else since the session began). Taken from the request timing that `extensions/call-timing` records on each root message;
   `?` when it cannot be read. When a lane return, a finished watcher or a timer wakes an armed root
@@ -252,7 +255,7 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 | Key | Default | Meaning |
 |---|---|---|
 | `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra\|gpt-6-luna)$", "name": "gpt-6"}` | the only models the root and lanes may run |
-| `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model, and the fallback when a session selects one outside the family |
+| `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model and fresh-run effort (omitted when resuming or continuing a session unless `--thinking` is passed), and the fallback when a session selects a model outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
 | `nativeCompaction` | `{"enabled": true}` | have OpenAI compact the context into an encrypted checkpoint that only OpenAI models can read; `false` goes back to text summaries. Sessions that already hold a checkpoint keep working either way; see `extensions/SEAMS.md` "Native compaction" |

@@ -17,12 +17,14 @@ after(cleanupAll);
 const isStatus = (e: RpcEvent): boolean => e.type === "extension_ui_request" && e.method === "setWidget" && e.widgetKey === "loop-status" && Array.isArray(e.widgetLines);
 const text = (e: RpcEvent): string => (e.widgetLines as string[]).join("\n");
 
-function start(extra: string[] = []) {
-  const dir = freshDir("loop-status-");
+function start(extra: string[] = [], opts: { sessionArgs?: string[]; sessionDir?: string; agentDir?: string } = {}) {
+  const dir = opts.sessionDir ?? freshDir("loop-status-");
   return startPiRpc({
     extensions: [FAUX_EXTENSION, ROOT_EXTENSION, STATUS_EXTENSION, COMPANION, ...extra],
     fauxScriptPath: writeFauxScript([{ match: ".*", text: "ok" }]),
     sessionDir: dir,
+    sessionArgs: opts.sessionArgs,
+    agentDir: opts.agentDir,
   });
 }
 
@@ -30,7 +32,7 @@ test("the status line changes when a lane starts and when it finishes", async ()
   const pi = start();
   try {
     const first = await pi.waitFor(isStatus);
-    assert.equal(text(first), "loop  ○ no loop · 0 timers · 0 watchers\nlanes 0 lanes\nroot  nudge 0/3 · hb -");
+    assert.match(text(first), /^loop  ○ no loop · 0 timers · 0 watchers\nlanes 0 lanes\nroot  faux-1 · \w+ \(\/thinking, Shift\+Tab\) · nudge 0\/3 · hb -$/);
     assert.equal(first.widgetPlacement, "belowEditor");
 
     let seen = pi.events.length;
@@ -123,6 +125,39 @@ test("pi-subagents' jobs-changed notice refreshes the status line with no turn",
     pi.send({ id: "j1", type: "prompt", message: "jobs-changed 1" });
     const status = await pi.waitFor((e) => isStatus(e) && /hb 2m ago$/m.test(text(e)) && pi.events.indexOf(e) >= seen, 5_000);
     assert.match(text(status), /^lanes 0 lanes$/m);
+  } finally {
+    await pi.close();
+  }
+});
+
+test("the root line shows model and effort, names /thinking and Shift+Tab, updates on thinking_level_select, and keeps effort across /resume", async () => {
+  const pi = start([], { sessionArgs: ["--thinking", "high"] });
+  try {
+    const initial = await pi.waitFor(isStatus);
+    assert.match(text(initial), /^root  faux-1 · high \(\/thinking, Shift\+Tab\) · /m);
+
+    let seen = pi.events.length;
+    pi.send({ id: "t1", type: "set_thinking_level", level: "low" });
+    await pi.waitForResponse("t1");
+    const lowered = await pi.waitFor((e) => isStatus(e) && /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m.test(text(e)) && pi.events.indexOf(e) >= seen);
+    assert.match(text(lowered), /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m);
+
+    // Write a turn so the session has messages, then switch back to it (in-session /resume)
+    // in the same process that launched with --thinking high.
+    pi.send({ id: "p1", type: "prompt", message: "hello" });
+    await pi.waitFor((e) => e.type === "agent_settled");
+    pi.send({ id: "s1", type: "get_state" });
+    const state1 = await pi.waitForResponse("s1");
+    const sessionFile = (state1.data as { sessionFile: string }).sessionFile;
+
+    seen = pi.events.length;
+    pi.send({ id: "sw1", type: "switch_session", sessionPath: sessionFile });
+    await pi.waitForResponse("sw1");
+    pi.send({ id: "s2", type: "get_state" });
+    const state2 = await pi.waitForResponse("s2");
+    assert.equal((state2.data as { thinkingLevel: string }).thinkingLevel, "low");
+    const resumed = await pi.waitFor((e) => isStatus(e) && /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m.test(text(e)) && pi.events.indexOf(e) >= seen);
+    assert.match(text(resumed), /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m);
   } finally {
     await pi.close();
   }

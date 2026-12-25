@@ -91,6 +91,10 @@ export interface PanelInput {
   maxNudges: number;
   /** Epoch ms of the last recorded heartbeat, or null when none is readable. */
   heartbeatAt: number | null;
+  /** The root's active model id (e.g. `gpt-6.2-sol`), or null/absent when unknown. */
+  model?: string | null;
+  /** The root's active thinking level (e.g. `high`), or null/absent when unknown. */
+  effort?: string | null;
   /** The root's model-time share (modeltime.ts); absent or `none` shows nothing. */
   modelTime?: ModelTime;
   /** The speed extension's tiers, short names, or null/absent when it shows none. */
@@ -108,6 +112,7 @@ export const PLAN_ERROR_PERCENT = 90;
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 const span = (text: string, tone: Tone = "text"): Span => ({ text, tone });
+const SEP = span(" · ", "dim");
 
 /** `45s`, `7m`, `2h05m`: the age as of `now`, never negative. */
 export function formatAge(ms: number): string {
@@ -178,6 +183,13 @@ const tierTone = (tier: string): Tone => (tier === "std" ? "dim" : "warning");
 
 function rootLine(input: PanelInput): Span[][] {
   const parts: Span[][] = [];
+  if (input.model || input.effort) {
+    const route: Span[] = [];
+    if (input.model) route.push(span(input.model));
+    if (input.model && input.effort) route.push(SEP);
+    if (input.effort) route.push(span(input.effort), span(" (/thinking, Shift+Tab)", "dim"));
+    parts.push(route);
+  }
   const time = input.modelTime;
   if (time?.state === "unknown") parts.push([span("model ?", "warning")]);
   if (time?.state === "known") {
@@ -206,7 +218,6 @@ function planLine(plan: PlanUsageParts | null): Span[][] {
   return parts;
 }
 
-const SEP = span(" · ", "dim");
 const joinParts = (parts: Span[][]): Span[] => parts.flatMap((p, i) => (i ? [SEP, ...p] : p));
 
 /** The panel: `loop`, `lanes` and `root` always, `plan` when plan-usage answers. */
