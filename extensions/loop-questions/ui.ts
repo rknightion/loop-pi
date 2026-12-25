@@ -192,7 +192,13 @@ export function createQuestionOverlay(
         ...(ans.otherText !== undefined ? { otherText: ans.otherText } : {}),
       };
     }
-    return { currentTab, answers: record };
+    const q = currentQuestion();
+    const openOther = editingOther && q ? { questionId: q.id, text: editor.getText() } : undefined;
+    return {
+      currentTab,
+      answers: record,
+      ...(openOther ? { openOther } : {}),
+    };
   };
 
   const buildAnswers = (): QuestionAnswer[] =>
@@ -222,13 +228,13 @@ export function createQuestionOverlay(
     invalidate();
   };
 
-  const enterOtherEdit = (question: QuestionItem) => {
+  const enterOtherEdit = (question: QuestionItem, initialText?: string) => {
     const existing = answers.get(question.id);
     editingOther = true;
     manualScroll = false;
     validationError = null;
     editor.focused = true;
-    editor.setText(existing?.otherText ?? "");
+    editor.setText(initialText ?? existing?.otherText ?? "");
     editor.onSubmit = (rawText: string) => {
       const trimmed = rawText.trim();
       editingOther = false;
@@ -272,6 +278,17 @@ export function createQuestionOverlay(
     };
     invalidate();
   };
+
+  const initialOpenOther = opts.initialDraft?.openOther;
+  if (initialOpenOther) {
+    const qIdx = batch.questions.findIndex((q) => q.id === initialOpenOther.questionId);
+    if (qIdx >= 0) {
+      currentTab = qIdx;
+      const q = batch.questions[qIdx];
+      optionIndex = q.options.length;
+      enterOtherEdit(q, initialOpenOther.text);
+    }
+  }
 
   const activateOption = (question: QuestionItem, idx: number) => {
     validationError = null;
@@ -445,7 +462,7 @@ export function createQuestionOverlay(
             ? (isPicked ? theme.fg("success", "[x] ") : theme.fg("muted", "[ ] "))
             : !directSubmit
               ? (isPicked ? theme.fg("success", "● ") : theme.fg("muted", "○ "))
-              : "";
+              : (isPicked ? theme.fg("success", "● ") : "");
           const label = focused ? theme.fg("accent", theme.bold(opt.label)) : theme.fg("text", opt.label);
           const rec = opt.recommended ? ` ${theme.fg("success", "(Recommended)")}` : "";
           pushItem(`${pointer}${keyHint}${marker}`, `${label}${rec}`);
@@ -460,7 +477,7 @@ export function createQuestionOverlay(
             ? (hasOther ? theme.fg("success", "[x] ") : theme.fg("muted", "[ ] "))
             : !directSubmit
               ? (hasOther ? theme.fg("success", "● ") : theme.fg("muted", "○ "))
-              : "";
+              : (hasOther ? theme.fg("success", "● ") : "");
           const labelText = "Other (type answer)";
           const label = focused ? theme.fg("accent", theme.bold(labelText)) : theme.fg("text", labelText);
           const preview = hasOther && currentAns?.otherText

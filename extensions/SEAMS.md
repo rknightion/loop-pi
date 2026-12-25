@@ -1977,29 +1977,44 @@ run).
   directing the root to `PARKED.md`.
 - **Async queue and persistence.** At most `MAX_PENDING_BATCHES` (8) unanswered async batches
   (`MAX_QUESTIONS_PER_BATCH` 6, `MAX_OPTIONS_PER_QUESTION` 6, plus an always-available `"Other"`
-  free-text choice). Every mutation appends a `loop-questions-state` (`QUESTIONS_ENTRY_TYPE`)
-  entry `{ v: 1, pending }` to the session. In-memory state survives in-process compaction;
-  `session_start` and `session_tree` restore from `ctx.sessionManager.getBranch()` without
-  auto-opening the overlay.
+  free-text choice; unconfirmed submitted replies reserve queue capacity until confirmed in the
+  session). Every mutation appends a `loop-questions-state` (`QUESTIONS_ENTRY_TYPE`)
+  entry `{ v: 1, pending, drafts?, unconfirmed? }` to the session (`drafts` and `unconfirmed` are
+  omitted when empty). Minimising an async overlay (`Esc`/`Ctrl+C` or forced minimise when a blocking
+  prompt arrives) snapshots `currentTab`, saved `answers`, and any open `"Other"` inline editor
+  buffer (`openOther`) into `drafts[batchId]` without marking that question answered, and persists it.
+  Dismissing or confirming delivery of a batch removes its draft. In-memory state survives in-process
+  compaction; `session_start` and `session_tree` restore `pending` and `drafts` from
+  `ctx.sessionManager.getBranch()` without auto-opening the overlay, and recover any `unconfirmed`
+  submitted reply whose `<loop_pi_question_reply batch="<id>">` user message is not yet on the
+  active branch back into `pending` and `drafts` with a warning.
 - **UI and controls.** Owns the above-editor widget key `loop-questions` (`placement: "aboveEditor"`,
   `ctx.mode === "tui"` only; `loop-status`'s bottom panel is unchanged). Registers shortcut `ctrl+q`
   and command `/q` (`/q` opens the overlay; `/q dismiss` and `/q dismiss all` dismiss pending
   batches). When an async batch is queued, one coalesced microtask auto-opens the overlay only if
   `ctx.mode === "tui"`, no question overlay or sync prompt is active, `ui_prompt_start` is not active,
   the captured TUI reports `!hasOverlay()`, and the editor is empty. In async mode `Esc` and `Ctrl+C`
-  minimise the overlay back to the banner preserving draft answers; `x` dismisses the batch and
-  sends `customType: "loop-questions-dismissed"` (`triggerTurn: false`, registered in
-  `LOOP_PI_NOTICE_TYPES` in `loop-state/notice-marker.ts`).
+  minimise the overlay back to the banner preserving draft answers; reopening restores `currentTab`,
+  saved selections/text, and any `openOther` editor text back into the inline editor without marking
+  the question answered. `x` dismisses the batch and sends `customType: "loop-questions-dismissed"`
+  (`triggerTurn: false`, registered in `LOOP_PI_NOTICE_TYPES` in `loop-state/notice-marker.ts`).
 - **Delivery.** Submitted async answers format as
   `<loop_pi_question_reply batch="<id>">...</loop_pi_question_reply>` (multiline `Other` text
-  indented by two spaces with closing-tag tokens escaped) and queue through `loop-wait/core.ts`'s
-  `DeliveryQueue` across `session_before_compact` / `session_compact` / `session_compact_failed` and
-  `session_before_tree` / `session_tree` (using `FLUSH_RETRY_DELAYS_MS`). On actual delivery, it
-  emits `loop-pi:owner-input` and calls `pi.sendUserMessage(reply, { deliverAs: "steer" })`. Not `"followUp"`:
-  that waits until the root makes no more tool calls, so a root that keeps running lanes and waits never
-  sees the answer. `"steer"` lands after the current turn's tool calls, before the next model request,
-  and starts a turn when idle. A transient compaction or branch error from pi's prompt path requeues it
-  unchanged.
+  indented by two spaces with closing-tag tokens escaped), record an `unconfirmed` recovery entry in
+  `loop-questions-state`, and queue through `loop-wait/core.ts`'s `DeliveryQueue` across
+  `session_before_compact` / `session_compact` / `session_compact_failed` and
+  `session_before_tree` / `session_tree` (using `FLUSH_RETRY_DELAYS_MS`). On dispatch, it emits
+  `loop-pi:owner-input` once per submission and calls `pi.sendUserMessage(reply, { deliverAs: "steer" })`.
+  Not `"followUp"`: that waits until the root makes no more tool calls, so a root that keeps running
+  lanes and waits never sees the answer. `"steer"` lands after the current turn's tool calls, before
+  the next model request, and starts a turn when idle. Because `pi.sendUserMessage()` returns `void`
+  in pi 1.10.0 and catches prompt errors internally, delivery does not rely on a returned promise:
+  confirmation watches `message_start`, `message_end`, and `ctx.sessionManager.getBranch()` for the
+  user message carrying `<loop_pi_question_reply batch="<id>">`. While the reply is still queued in
+  pi (`compacting`, `treeBusy`, `!ctx.isIdle()`, or `ctx.hasPendingMessages()`), it is not resent;
+  when idle with no queued pi messages and still unseen after `confirmDelayMs`, it retries up to
+  `maxConfirmAttempts` and otherwise (or on `agent_settled` with `aborted: true`) restores the batch
+  and its submitted answers to `pending` and `drafts` with a warning notification.
 - **Sync mode.** Uses an ephemeral in-memory `activeSyncQuestion` slot (never persisted to
   `loop-questions-state`), included in `loop-questions:query` so OSC 7501 reports `blocked:question`.
   If an async overlay is open, it is minimised first (keeping its draft). `Esc`/`Ctrl+C`/`x`,

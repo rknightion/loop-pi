@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
+  addUnconfirmedReply,
   batchHeadline,
+  branchHasReply,
   checkUnattendedRun,
   dismissAllBatches,
   dismissOldestBatch,
+  draftFromAnswers,
   EMPTY_QUESTIONS_STATE,
   enqueueBatch,
   formatDismissedNote,
@@ -20,6 +23,8 @@ import {
   QUESTIONS_ENTRY_TYPE,
   removeBatch,
   restoreQuestionsState,
+  restoreUnconfirmedReply,
+  setBatchDraft,
   singleLine,
 } from "./core.ts";
 
@@ -239,5 +244,163 @@ test("checkUnattendedRun checks CLOSEOUT.md run folders and LOOP_PI_RUN_DIR, ign
     const res = checkUnattendedRun({ reportPath: null, runDir: locked });
     chmodSync(locked, 0o700);
     assert.equal(res.unattended, true);
+  }
+});
+
+test("setBatchDraft and restoreQuestionsState persist drafts and openOther, prune orphans, and drop dismissed drafts", () => {
+  const norm = normalizeQuestions([
+    { id: "q1", header: "Env", question: "Where?", options: [{ label: "Staging" }, { label: "Prod" }] },
+    { id: "q2", header: "Note", question: "Note?", options: [{ label: "None" }] },
+  ]);
+  assert.equal(norm.ok, true);
+  if (!norm.ok) return;
+
+  const added = enqueueBatch(EMPTY_QUESTIONS_STATE, norm.questions, { batchId: "q-draft001" });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+
+  const withDraft = setBatchDraft(added.state, "q-draft001", {
+    currentTab: 1,
+    answers: {
+      q1: { id: "q1", header: "Env", selected: ["Prod"] },
+    },
+    openOther: { questionId: "q2", text: "wip text" },
+  });
+  assert.deepEqual(withDraft.drafts?.["q-draft001"]?.openOther, { questionId: "q2", text: "wip text" });
+  assert.equal(withDraft.drafts?.["q-draft001"]?.answers.q2, undefined);
+
+  const restored = restoreQuestionsState([
+    {
+      type: "custom",
+      customType: QUESTIONS_ENTRY_TYPE,
+      data: {
+        ...withDraft,
+        drafts: {
+          ...withDraft.drafts,
+          "q-orphan": { currentTab: 0, answers: {} },
+        },
+      },
+    },
+  ]);
+  assert.equal(restored.drafts?.["q-orphan"], undefined);
+  assert.deepEqual(restored.drafts?.["q-draft001"], withDraft.drafts?.["q-draft001"]);
+
+  const dismissed = removeBatch(withDraft, "q-draft001").state;
+  assert.deepEqual(dismissed, EMPTY_QUESTIONS_STATE);
+});
+
+test("unconfirmed replies survive reload unless seen in a user message on the branch", () => {
+  const norm = normalizeQuestions([{ id: "q1", header: "Env", question: "Where?", options: [{ label: "Prod" }] }]);
+  assert.equal(norm.ok, true);
+  if (!norm.ok) return;
+
+  const batch = { batchId: "q-unconf01", createdAt: "2026-12-25T10:00:00.000Z", questions: norm.questions };
+  const answers = [{ id: "q1", header: "Env", selected: ["Prod"] }];
+  const replyText = formatReplyEnvelope(batch, answers);
+  const withUnconfirmed = addUnconfirmedReply(EMPTY_QUESTIONS_STATE, {
+    batch,
+    draft: draftFromAnswers(batch, answers),
+    text: replyText,
+  });
+
+  // Assistant quoting the reply tag does NOT count as delivered user input.
+  const assistantOnly = restoreQuestionsState([
+    { type: "custom", customType: QUESTIONS_ENTRY_TYPE, data: withUnconfirmed },
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: replyText }] } },
+  ]);
+  assert.equal(assistantOnly.unconfirmed?.length, 1);
+
+  // Restoring unconfirmed moves batch back to pending with its draft.
+  const recovered = restoreUnconfirmedReply(assistantOnly, "q-unconf01");
+  assert.equal(recovered.state.unconfirmed, undefined);
+  assert.equal(recovered.state.pending.length, 1);
+  assert.deepEqual(recovered.state.drafts?.["q-unconf01"]?.answers.q1?.selected, ["Prod"]);
+
+  // Once a user message carrying the batch id is on the branch, unconfirmed is dropped.
+  const entriesWithUser = [
+    { type: "custom", customType: QUESTIONS_ENTRY_TYPE, data: withUnconfirmed },
+    { type: "message", message: { role: "user", content: [{ type: "text", text: replyText }] } },
+  ];
+  assert.equal(branchHasReply(entriesWithUser, "q-unconf01"), true);
+  const afterUser = restoreQuestionsState(entriesWithUser);
+  assert.deepEqual(afterUser, EMPTY_QUESTIONS_STATE);
+});
+
+test("unconfirmed replies reserve queue capacity and recovery into a full pending queue preserves all batches and drafts", () => {
+  const norm = normalizeQuestions([
+    { id: "q1", header: "Choice", question: "Pick one?", options: [{ label: "A" }, { label: "B" }] },
+    { id: "q2", header: "Confirm", question: "Proceed?", options: [{ label: "Yes" }] },
+  ]);
+  assert.equal(norm.ok, true);
+  if (!norm.ok) return;
+
+  // 1. Live queue reserves capacity for unconfirmed replies so recovery never overflows MAX_PENDING_BATCHES.
+  const unconfBatch = { batchId: "q-unconf00", createdAt: "2026-12-25T10:00:00.000Z", questions: norm.questions };
+  const unconfAnswers = [{ id: "q1", header: "Choice", selected: ["A"] }];
+  let reservedState = addUnconfirmedReply(EMPTY_QUESTIONS_STATE, {
+    batch: unconfBatch,
+    draft: draftFromAnswers(unconfBatch, unconfAnswers),
+    text: formatReplyEnvelope(unconfBatch, unconfAnswers),
+  });
+  for (let i = 0; i < MAX_PENDING_BATCHES - 1; i++) {
+    const added = enqueueBatch(reservedState, norm.questions, {
+      batchId: `q-live000${i}`,
+      createdAt: `2026-12-25T10:01:0${i}.000Z`,
+    });
+    assert.equal(added.ok, true);
+    if (!added.ok) return;
+    reservedState = setBatchDraft(added.state, `q-live000${i}`, {
+      currentTab: 1,
+      answers: { q1: { id: "q1", header: "Choice", selected: ["B"] } },
+    });
+  }
+  assert.equal(enqueueBatch(reservedState, norm.questions).ok, false, "unconfirmed reply must reserve 1 slot");
+
+  const recoveredReserved = restoreUnconfirmedReply(reservedState, "q-unconf00").state;
+  assert.equal(recoveredReserved.pending.length, MAX_PENDING_BATCHES);
+  const reloadedReserved = restoreQuestionsState([
+    { type: "custom", customType: QUESTIONS_ENTRY_TYPE, data: recoveredReserved },
+  ]);
+  assert.equal(reloadedReserved.pending.length, MAX_PENDING_BATCHES);
+  assert.deepEqual(reloadedReserved.drafts?.["q-unconf00"]?.answers.q1?.selected, ["A"]);
+  assert.deepEqual(reloadedReserved.drafts?.[`q-live000${MAX_PENDING_BATCHES - 2}`]?.answers.q1?.selected, ["B"]);
+
+  // 2. Even if an unconfirmed reply is recovered into an already-full 8-batch pending queue, restoreQuestionsState
+  // retains every pending batch and draft without truncating the 9th entry.
+  let fullState = EMPTY_QUESTIONS_STATE;
+  for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+    const id = `q-full000${i}`;
+    const added = enqueueBatch(fullState, norm.questions, {
+      batchId: id,
+      createdAt: `2026-12-25T11:00:0${i}.000Z`,
+    });
+    assert.equal(added.ok, true);
+    if (!added.ok) return;
+    fullState = setBatchDraft(added.state, id, {
+      currentTab: 1,
+      answers: { q1: { id: "q1", header: "Choice", selected: [i % 2 === 0 ? "A" : "B"] } },
+    });
+  }
+  fullState = addUnconfirmedReply(fullState, {
+    batch: unconfBatch,
+    draft: draftFromAnswers(unconfBatch, unconfAnswers),
+    text: formatReplyEnvelope(unconfBatch, unconfAnswers),
+  });
+
+  const recoveredOverflow = restoreUnconfirmedReply(fullState, "q-unconf00").state;
+  assert.equal(recoveredOverflow.pending.length, MAX_PENDING_BATCHES + 1);
+
+  const reloadedOverflow = restoreQuestionsState([
+    { type: "custom", customType: QUESTIONS_ENTRY_TYPE, data: recoveredOverflow },
+  ]);
+  assert.equal(reloadedOverflow.pending.length, MAX_PENDING_BATCHES + 1);
+  assert.equal(reloadedOverflow.pending[0].batchId, "q-unconf00");
+  assert.equal(reloadedOverflow.pending[MAX_PENDING_BATCHES].batchId, `q-full000${MAX_PENDING_BATCHES - 1}`);
+  assert.deepEqual(reloadedOverflow.drafts?.["q-unconf00"]?.answers.q1?.selected, ["A"]);
+  for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+    assert.deepEqual(
+      reloadedOverflow.drafts?.[`q-full000${i}`]?.answers.q1?.selected,
+      [i % 2 === 0 ? "A" : "B"],
+    );
   }
 });
