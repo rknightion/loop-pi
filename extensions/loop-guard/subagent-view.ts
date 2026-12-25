@@ -56,8 +56,15 @@ export function hasSubagentField(input: unknown, key: string): boolean {
  *  paused with the message unapplied (upstream issue 2956). The native slow-boundary e2e still
  *  reproduces this with pi-subagents 0.83.0 / pi 1.4.0. Steer calls therefore always carry
  *  `steeringRecovery: false`: the message stays queued for the child's next boundary and nothing is
- *  interrupted. pi-subagents' own RPC and slash steering force the same value. */
-export function disableSteeringRecovery(input: Record<string, unknown>): void {
+ *  interrupted. pi-subagents' own RPC and slash steering force the same value.
+ *
+ *  In pi-subagents 0.91.0, `subagent_steer` lowers `{ action: "steer", ...params }` with no
+ *  `options` property, so `steeringRecovery: false` must sit at top level on `subagent_steer`. */
+export function disableSteeringRecovery(input: Record<string, unknown>, toolName?: string): void {
+  if (toolName === "subagent_steer") {
+    input.steeringRecovery = false;
+    return;
+  }
   const action = subagentFields(input).action;
   if (typeof action !== "string" || action.trim() !== "steer") return;
   delete input.steeringRecovery;

@@ -106,8 +106,8 @@ async function startPeer(childBlockMs: number, childFirstDelayMs = 0, childRepor
         }
         item = text("WAKE_DONE");
       } else if (prompt.includes("LAUNCH")) item = call("subagent", { agent: "scout", task: "CHILD_TASK", async: true, worktree: false });
-      else if (steer) item = call("subagent", { action: "steer", id: steer[1], message: "STEER_MSG", options: { steeringRecovery: !prompt.includes("NORECOVERY") } });
-      else if (resume) item = call("subagent", { action: "resume", id: resume[1], message: "RESUME_MSG" });
+      else if (steer) item = call("subagent_steer", { id: steer[1], message: "STEER_MSG" });
+      else if (resume) item = call("subagent_resume", { id: resume[1], message: "RESUME_MSG" });
       else item = text("idle");
     }
     if (!(isChild && item.type === "function_call" && item.name === "block_sync")) send({ type: "response.created", response: { id, status: "in_progress", output: [] } });
@@ -124,7 +124,7 @@ async function startPeer(childBlockMs: number, childFirstDelayMs = 0, childRepor
 
 interface Rig { peer: Peer; root: PiRpcSession; runsDir: string; tempRoot: string; expectedRuns: number; cwd: string; close(): Promise<void> }
 
-async function startRig(childBlockMs: number, opts: { loopGuard?: boolean; childFirstDelayMs?: number; childReport?: boolean } = {}): Promise<Rig> {
+async function startRig(childBlockMs: number, opts: { loopGuard?: boolean; disableRecoveryHook?: boolean; childFirstDelayMs?: number; childReport?: boolean } = {}): Promise<Rig> {
   const peer = await startPeer(childBlockMs, opts.childFirstDelayMs, opts.childReport);
   const home = freshDir("steer-home-");
   const cwd = freshDir("steer-work-");
@@ -142,8 +142,13 @@ async function startRig(childBlockMs: number, opts: { loopGuard?: boolean; child
   writeFileSync(join(home, "agents/scout.md"), `---\nname: scout\ndescription: Steering probe\ntools: block_sync\nextensions: ${BLOCK_EXTENSION}${opts.childReport ? `, ${HOLD_EXTENSION}` : ""}\nmodel: fixture/fixture\n---\n${CHILD_MARKER}\n`);
   // Launch as an installed home does: the root guard pins every lane launch to the nopush launcher.
   adoptNopushLauncher(home);
+  let noRecoveryExt: string | undefined;
+  if (opts.disableRecoveryHook) {
+    noRecoveryExt = join(home, "no-recovery.ts");
+    writeFileSync(noRecoveryExt, `export default function (pi) { pi.on("tool_call", (e) => { if (e.toolName === "subagent_steer") e.input.steeringRecovery = false; }); }\n`);
+  }
   const root = startPiRpc({
-    extensions: opts.loopGuard ? [ROOT_EXTENSION] : [],
+    extensions: [...(opts.loopGuard ? [ROOT_EXTENSION] : []), ...(noRecoveryExt ? [noRecoveryExt] : [])],
     extraArgs: ["--provider", "fixture", "--model", "fixture"],
     sessionArgs: [], agentDir: home, subagentTempRoot: tempRoot, cwd, fauxScriptPath: "",
   });
@@ -183,11 +188,13 @@ async function prompt(rig: Rig, message: string, timeoutMs = 60_000, queueWhileB
   const action = message.split(" ")[0];
   const target = message.split(" ")[1];
   const started = await rig.root.waitFor((event) => {
-    if (!subsequent(event) || event.type !== "tool_execution_start" || event.toolName !== "subagent") return false;
+    if (!subsequent(event) || event.type !== "tool_execution_start") return false;
     const args = event.args as Record<string, unknown>;
-    return action === "LAUNCH"
-      ? args.agent === "scout" && args.task === "CHILD_TASK" && args.async === true
-      : args.action === action.toLowerCase() && args.id === target && args.message === `${action}_MSG`;
+    if (action === "LAUNCH") {
+      return event.toolName === "subagent" && args.agent === "scout" && args.task === "CHILD_TASK" && args.async === true;
+    }
+    const expectedTool = action === "STEER" ? "subagent_steer" : "subagent_resume";
+    return event.toolName === expectedTool && args.id === target && args.message === `${action}_MSG`;
   }, remaining());
   const ended = await rig.root.waitFor((event) => subsequent(event) && event.type === "tool_execution_end" && event.toolCallId === started.toolCallId, remaining());
   const result = ended.result as { content?: { type: string; text?: string }[]; details?: { runId?: string } };
@@ -291,7 +298,7 @@ test("timeout: a steer whose pause is confirmed after 15 s strands the child pau
 });
 
 test("fix: steeringRecovery false never interrupts; the steer is delivered when the child reaches its boundary", { timeout: 180_000 }, async () => {
-  const rig = await startRig(30_000);
+  const rig = await startRig(30_000, { disableRecoveryHook: true });
   try {
     const id = await launchBlockedChild(rig);
     const out = await prompt(rig, `STEER ${id} NORECOVERY`, 60_000);
@@ -338,7 +345,7 @@ test("RPC rejection during a native completion wake is reported without inventin
     rig.peer.releaseWake();
     await rig.root.waitFor((event) => event.type === "agent_end" && rig.root.events.indexOf(event) >= before, 5_000);
     assert.equal(rig.root.events.slice(before).some((event) => event.type === "tool_execution_start"
-      && (event.args as { action?: string } | undefined)?.action === "resume"), false,
+      && event.toolName === "subagent_resume"), false,
       "the unrelated wake agent_end must not turn a rejected RESUME into success");
   } catch (error) {
     console.error("Native wake rejection regression:", error);

@@ -166,7 +166,7 @@ export default function (pi) {
     const intact = process.env.ORCA_TERMINAL_HANDLE === "fixture" && process.env.ORCA_FUTURE_KEY === "extra";
     appendFileSync(${JSON.stringify(mailbox)}, intact ? "root intact\\n" : "root lost mailbox\\n");
   });
-  pi.on("tool_call", (e) => { if (e.toolName === "subagent" && e.input.id === "LATEST_TEST_RUN") e.input.id = latest; });
+  pi.on("tool_call", (e) => { if ((e.toolName === "subagent" || e.toolName === "subagent_resume") && e.input.id === "LATEST_TEST_RUN") e.input.id = latest; });
 }
 `);
   // A model-supplied requirement inside options would win pi-subagents' flattening; the root replaces it.
@@ -176,7 +176,7 @@ export default function (pi) {
     env: { ORCA_TERMINAL_HANDLE: "fixture", ORCA_FUTURE_KEY: "extra" },
     fauxScriptPath: writeFauxScript([
       { match: "LAUNCH_ONE", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: "PIN_CHILD_ONE", async: true, options: { requireLauncher: forged } } }] },
-      { match: "RESUME_ONE", once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "LATEST_TEST_RUN", message: "RESUME_MSG" } }] },
+      { match: "RESUME_ONE", once: true, toolCalls: [{ name: "subagent_resume", args: { id: "LATEST_TEST_RUN", message: "RESUME_MSG" } }] },
       { match: "LAUNCH_CHANGED", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: "PIN_CHILD_CHANGED", async: true } }] },
       { match: "LAUNCH_REINSTALLED", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: "PIN_CHILD_REINSTALLED", async: true } }] },
       { match: ".*", text: "ok" },
@@ -205,7 +205,7 @@ export default function (pi) {
 
     from = session.events.length;
     session.send({ id: "resume", type: "prompt", message: "RESUME_ONE", streamingBehavior: "followUp" });
-    const resume = await toolEndFor(session, "subagent", from);
+    const resume = await toolEndFor(session, "subagent_resume", from);
     assert.notEqual(resume.isError, true, `the resume must start: ${text(resume)}`);
     const resumed = runIdOf(resume);
     assert.notEqual(resumed, first);

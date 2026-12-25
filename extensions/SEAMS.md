@@ -9,19 +9,19 @@ public statement of those contracts.
 
 ## Runtime facts
 
-- pi 1.10.0 loads `.ts` extensions through jiti. An entry file default-exports
+- pi 1.12.0 loads `.ts` extensions through jiti. An entry file default-exports
   `(pi: ExtensionAPI) => void | Promise<void>`. Type imports come from
   `@earendil-works/pi-coding-agent`; `@earendil-works/pi-ai` and `typebox` are pi's dependencies,
-  not ours, and resolve through pi's loader at runtime. pi 1.10.0 publishes no
+  not ours, and resolve through pi's loader at runtime. pi 1.12.0 publishes no
   `npm-shrinkwrap.json`, so npm hoists them to the top-level `node_modules`; never rely on either
   layout (`tsconfig.json` lists both, and the loop-wait test hook resolves from pi's directory).
-- **Project trust (pi-subagents 0.90.0):** children follow the parent session's project trust, so
+- **Project trust (pi-subagents 0.91.0):** children follow the parent session's project trust, so
   with `defaultProjectTrust: "never"` a child no longer loads the target repository's `.pi/`
   settings, system prompt files, skills or extensions. Agent discovery is trust-gated too
   (`src/agents/agents.js` `buildAgentDiscoverySources`): an untrusted project contributes no
   `.agents` / `.pi/agents` or chain directories and no project agent settings, so repository agents
   no longer outrank the home's. `loop-pi-preflight` stays as the check for a trusted project.
-- **Model catalogue (pi 1.10.0):** pi bundles a model catalogue and overlays a remote one cached in
+- **Model catalogue (pi 1.12.0):** pi bundles a model catalogue and overlays a remote one cached in
   `<agent dir>/models-store.json`. Interactive and RPC modes refresh the cache in the background
   unless offline. Print mode uses the saved list, as do child lanes, which refresh with
   `allowNetwork: false`. pi drops `modelOverrides` for ids it cannot resolve.
@@ -32,32 +32,41 @@ public statement of those contracts.
   works against a newer build. The installer writes the launcher and the preflight together.
 - **Radius intro:** pi no longer plays the one-time Pi to Radius animation at startup. The PTY fixture
   (`loop-status/program-status.e2e.test.ts`) still seeds `radiusIntroShown`, which is harmless.
-- **Tool list (pi 1.10.0 / pi-subagents 0.90.0):** `toolActivation` is `"eager"`; never `"auto"`.
-  pi sends an `additional_tools` item for a mid-conversation tool addition when a model's
-  `compat.supportsAdditionalTools` is true. The overlay sets that and `supportsToolSearch` false for
-  every family model, so a changed tool list is resent whole. A proxy route never acknowledged the
-  item (proved live 2026-10-01: 120 s `upstream_request_timeout` with the flags on, 1.6 s with them
-  off); the flags stay off on Sign in with ChatGPT until a live run proves the item there. pi's built-in `mcp`, `llama.cpp` and `tool-search` extensions are switched off in `settings.json`; `bg_wait` and
-  `subagents_enable` are excluded at the launcher. Unused pi-subagents feature groups are in
-  `disabledFeatures`; `lane-metadata` stays enabled because lane-worktrees binds `lane.key` on governed
-  native launches, and `workflow-scripts` stays enabled and guarded, because disabling it swaps
-  `workflow` for unguarded `tasks` / `chain`. `session-sharing` (pi-subagents 0.90.0) is disabled, so the
-  `subagent` tool carries no `share` and no run can upload a session to a GitHub Gist; a resume whose
-  saved launch had `share` is refused before it starts (package behaviour, pi-subagents 0.90.0
-  CHANGELOG; `subagent-session-sharing.test.ts` pins the fresh-launch refusal). Releases of pi-subagents
-  before 0.90.0 reject the name: `disabledFeatures` is fail-closed there, so a root or child still
-  running such a build throws when it reads the new home config (extension load, child start and
-  the preflight's `loadConfig`). Install this build into a home only once no root or child on an
-  older pi-subagents runs there, or restart those roots.
-- **codemode (pi 1.10.0), root only:** the built-in `codemode` extension loads and
-  `defaultTools: ["+codemode"]` activates it at session start, so the tool list never changes
-  mid-conversation. A lane's agent-file `tools:` reaches its child as a plain `--tools` allowlist,
-  which overrides `defaultTools`, so no lane registers it. A script's `tools.<name>()` calls run
-  through `ctx.executeTool`: each is a tool call of its own (id `<codemode call id>/<n>`,
-  `parentToolCallId` set) that every `tool_call` and `tool_execution_*` handler sees, so loop-guard
-  refuses it as it refuses the same direct call and the push log keys it by its own id
-  (`loop-guard/codemode.test.ts`). Its `models.*` global runs classifier and image models with the
-  session's credentials outside any tool call; no loop-guard rule covers it.
+- **Tool list (pi 1.12.0 / pi-subagents 0.91.0):** pi-subagents 0.91.0 replaces the single
+  multiplexed `subagent` tool with nine core tools (`subagent`, `subagent_agents`, `subagent_status`,
+  `subagent_steer`, `subagent_resume`, `subagent_stop`, `subagent_wait`, `subagent_reply`,
+  `subagent_workflow`) and removes the legacy `toolActivation`, `toolDescriptionMode` and `waitTool`
+  config keys (which now throw in `loadConfig`). pi sends an `additional_tools` item for a
+  mid-conversation tool addition when a model's `compat.supportsAdditionalTools` is true. The overlay
+  sets that and `supportsToolSearch` false for every family model, so a changed tool list is resent
+  whole. A proxy route never acknowledged the item (proved live 2026-10-01: 120 s
+  `upstream_request_timeout` with the flags on, 1.6 s with them off); the flags stay off on Sign in
+  with ChatGPT until a live run proves the item there. pi's built-in `mcp`, `llama.cpp` and
+  `tool-search` extensions are switched off in `settings.json`; `contact_supervisor`, `subagent_wait`,
+  `subagent_child_command` and `subagent_dismiss` are excluded at the launcher (with `tool-search`
+  off, the two un-gated rare tools would otherwise activate eagerly). Unused pi-subagents feature
+  groups are in `disabledFeatures`, including `workflow-scripts` (hiding `subagent_workflow`) and
+  `session-sharing` (so `subagent` carries no `share` and a resume whose saved launch had `share` is
+  refused before it starts); `lane-metadata` stays enabled because lane-worktrees binds `lane.key` on
+  governed native launches. `loop-guard` blocks `tasks`, `chain`, `fast` and `workflow` on `subagent`,
+  blocks `subagent_workflow` and `subagent_wait` on both root and lanes, blocks `subagent_resume` on
+  lanes, and applies full policy, anti-polling and `steeringRecovery: false` rules across all nine
+  tools. Releases of pi-subagents before 0.90.0 reject `session-sharing` in `disabledFeatures`: install
+  this build into a home only once no root or child on an older pi-subagents runs there, or restart
+  those roots.
+- **codemode (pi 1.12.0 / pi-subagents 0.91.0), root only:** the built-in `codemode` extension loads
+  and `defaultTools: ["+codemode"]` activates it at session start, so the tool list never changes
+  mid-conversation. In pi-subagents 0.91.0, `scriptOnlyLoadout` hides the seven control tools
+  (`subagent_agents`, `subagent_status`, `subagent_steer`, `subagent_resume`, `subagent_stop`,
+  `subagent_reply`, `subagent_workflow`) from model tool declarations when `codemode` is enabled so
+  the root calls them through `codemode` (`tools.subagent_resume(...)`, `tools.subagent_status(...)`,
+  etc.) while keeping `subagent` direct. A lane's agent-file `tools:` reaches its child as a plain
+  `--tools` allowlist, which overrides `defaultTools`, so no lane registers it. A script's
+  `tools.<name>()` calls run through `ctx.executeTool`: each is a tool call of its own (id
+  `<codemode call id>/<n>`, `parentToolCallId` set) that every `tool_call` and `tool_execution_*`
+  handler sees, so loop-guard refuses it as it refuses the same direct call and the push log keys it
+  by its own id (`loop-guard/codemode.test.ts`). Its `models.*` global runs classifier and image
+  models with the session's credentials outside any tool call; no loop-guard rule covers it.
 - Installed layout: `<prefix>/extensions/<name>/...` next to `<prefix>/node_modules/`
   (pi-subagents at `<prefix>/node_modules/pi-subagents`). In the source checkout the same relative
   layout holds (`extensions`, `node_modules`). Resolve siblings with
@@ -159,15 +168,16 @@ public statement of those contracts.
   request ceiling's wall clock is the only bound on one response. pi-subagents 0.90.0 fails a child
   whose final reply stops on `length` without a valid `structured_output` ("Response was truncated"),
   keeping the partial reply; request-ceiling still turns an empty `length` stop into an error first.
-- **Declaration pinning (pi-subagents 0.90.0):** `pinToolDeclarations` defaults to true, so a resumed
-  root keeps the `subagent` tool definition it recorded. 0.78.0 also declares a `contact_supervisor`
-  stub at the root whenever `subagent` is registered (`extension/index.js`
+- **Declaration pinning (pi-subagents 0.91.0):** `pinToolDeclarations` defaults to true, so a resumed
+  root keeps the `subagent` tool definitions it recorded. The package also declares a `contact_supervisor`
+  stub at the top level whenever `subagent` is registered (`extension/index.js`
   `registerPinnedTool(pi, topLevelSupervisorTool())`); it only errors there. The launcher passes
-  `--exclude-tools subagents_enable,bg_wait,contact_supervisor`, and pi drops excluded names from the
-  registry. Children are separate processes that build their own argument list and register the
-  working tool only when the intercom bridge is active, so the exclusion changes no child's tools;
-  the shipped `intercomBridge.mode` is `off`, which gives lanes no `contact_supervisor` at all.
-  `extensions/subagent-tools.test.ts` reads the wire `tools` array for a root and a real child.
+  `--exclude-tools contact_supervisor,subagent_wait,subagent_child_command,subagent_dismiss`, and pi
+  drops excluded names from the registry. Children are separate processes that build their own
+  argument list and register the working tool only when the intercom bridge is active, so the
+  exclusion changes no child's tools; the shipped `intercomBridge.mode` is `off`, which gives lanes
+  no `contact_supervisor` at all. `extensions/subagent-tools.test.ts` reads the wire `tools` array
+  for a root and a real child.
 - Non-TTY stdin: pi in `--mode json`/`--print` waits on stdin. Tests close it (`stdio: ["ignore", ...]`
   or `</dev/null`). RPC mode keeps stdin open by design.
 - **Push authority:** lanes never push. The lane guard refuses `git push` for every lane agent
@@ -309,10 +319,9 @@ run after an acknowledgement timeout. Only the root dispatches or resumes lanes.
 
 ### Child results from older runs
 
-A child runtime has no completion notifier in pi-subagents 0.90.0: `fanout-child.js` gives it the
-`subagent` tool but no result watcher, poller or `sendMessage` path, and the package's own route,
-a blocking child `bg_wait` (`wait-tool.js:6`), is off because the home sets `waitTool: false`
-(passed explicitly to every child, `child-launch.js:177-181`). Its `agent_end` drain
+A child runtime has no completion notifier in pi-subagents 0.91.0: `fanout-child.js` gives it the
+`subagent` tool and `subagent_wait` (no result watcher, poller or `sendMessage` path), and
+`loop-guard/lane.ts` refuses `subagent_wait` so lanes never block on a wait tool. Its `agent_end` drain
 (`auto-drain.js`) waits only for queued or running children and injects no result, so before this
 seam a senior that ended its turn to wait settled without ever seeing its child's output.
 
@@ -1173,26 +1182,21 @@ paths are exact, bash write detection is best-effort.
   settle that an earlier handler already continues, and loop-continuation skips its nudge when
   `continue` is already set, so one silent turn never gets both; after the terminal notice the nudge
   chain still applies.
-- **Subagent `options` (pi-subagents 0.90.0):** a model `subagent` call carries most fields inside
-  one `options` object, which the package flattens to `{...topLevel, ...options}` only inside its
-  execute (`src/extension/subagent-options.js`). Every loop-pi `tool_call` reader of a subagent call
-  (loop-guard root and lane, lane-worktrees, loop-state) reads the merged view from
-  `loop-guard/subagent-view.ts`; a call, or a present `options`, that is not a plain object is
-  refused by the root guard. A field loop-pi rewrites (`extensionBindings`, `lane`) is removed from
-  `options` and set once at the top level; lane-worktrees refuses a `lane` given in both places with
-  different values, as the package does. The exception is `steeringRecovery`, an `options` key: the
-  root guard removes any top-level copy and sets `options.steeringRecovery = false` on every
-  `action: "steer"`. With recovery on, a steer that misses the package's 3 s acknowledgement
-  interrupts the child and waits a fixed 15 s for the pause; a child that pauses later is left paused
-  with the message unapplied until an explicit `resume` (upstream issue 2956, still true in 0.79.2).
-  From 0.83.0 `options.script` carries workflow script text: the package lowers it to
-  `workflowScript` after the `tool_call` hooks run, so loop-guard reads `script` in the merged view
-  as a workflow carrier and refuses it like `workflow` (`rules.ts` `carriesWorkflow`,
-  `isSubagentLaunch`). 0.85.0 also converts string scalars inside `options` (`"true"`, `"120000"`)
-  to their declared types after the hooks; loop-pi's value checks on the raw call fail closed on a
-  string (`worktree: "true"` is not retained), so no guard reads the converted value.
-  A control action must name its run. 0.85.0 refuses an id-less interrupt itself (upstream #3081);
-  the guard remains the backstop. `interrupt`, `stop` and `steer` read `runId ?? id`, while
+- **Subagent `options` and split tools (pi-subagents 0.91.0):** `subagent` and `subagent_resume`
+  carry advanced fields inside `options`, which the package validates and flattens inside its execute.
+  Every loop-pi `tool_call` reader reads the merged view from `loop-guard/subagent-view.ts`; a call,
+  or a present `options`, that is not a plain object is refused by the root guard. A field loop-pi
+  rewrites (`extensionBindings`, `lane`, `requireLauncher`) is removed from `options` and set once at
+  the top level; lane-worktrees refuses a `lane` given in both places with different values. For
+  `subagent_steer` (which lowers `{ action: "steer", ...params }` with no `options` property),
+  `disableSteeringRecovery` sets top-level `steeringRecovery = false` (keeping `options.steeringRecovery = false`
+  for legacy `subagent` `action: "steer"` calls). With recovery on, a steer that misses the package's
+  3 s acknowledgement interrupts the child and waits 15 s for the pause (upstream issue 2956).
+  `subagent_stop` requires a non-empty `ids` array of explicit run ids; `subagent_resume` and
+  `subagent_steer` require an explicit non-empty `id`; `subagent_reply` requires an explicit
+  non-empty `replyTo`. All 56 seams in this document were audited against `@earendil-works/pi-coding-agent`
+  1.12.0 and `pi-subagents` 0.91.0; seams not calling out a 0.91.0/1.12.0 change above carry no
+  runtime contract change.
   `resume` reads `id ?? runId` (`async-resume.js` `assertRunId`). The guard preserves those
   precedence rules (`rules.ts` `controlTargetBlock`). `stop`, `steer` and `resume` also accept
   `dir`. `options.script`, `workflowScript` and `workflowScriptPath` are refused under every
@@ -1842,7 +1846,7 @@ pi joins every extension status on one footer line and cuts it at the terminal w
   the pairing is dropped at `agent_settled`. A wake that reaches a busy
   root as a steer starts no run and carries no notice. The notice is advisory text only: no request
   is blocked, wrapped or retried, and the wake text, push detection and nudge chain are unchanged.
-- **Nested runs (pi-subagents 0.90.0).** `subagent status` lists the runs whose `status.json`
+- **Nested runs (pi-subagents 0.91.0).** `subagent_status` lists the runs whose `status.json`
   `sessionId` is the asking session's file. A run a lane launches (depth 2) carries the lane's
   session file, so the root's own listing omits it and `status id=<run>` answers "Async run not
   found". Every child session sits under the launching session's directory

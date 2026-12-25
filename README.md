@@ -290,7 +290,7 @@ and its branch after every return. This works without the historical `loop-pi-pr
 A writer with a lane header must request this allocation or name a `cwd` inside its retained
 tree. A writer asking for its own worktree with a header that cannot be read is refused, and the
 refusal shows the exact form. Workflows keep their native handling. For a repair, use
-`subagent {action: "resume", id: "<latest run id>", message: "<repair brief path>"}` in the
+`subagent_resume {id: "<latest run id>", message: "<repair brief path>"}` in the
 owning session. Keep the new run id for the next repair. Run `/loop-closeout` when finished.
 It removes clean terminal worktrees, keeps unmerged branches and lists dirty or live trees
 in `<run dir>/teardown.json`. Historical runs can also release trees on root land or park.
@@ -407,8 +407,8 @@ bytes, and an unknown field's error lists the event's allowed fields.
 
 ## Limits, stated plainly
 
-- **Pinned pi.** The runtime is pinned to `@earendil-works/pi-coding-agent` 1.10.0 and
-  pi-subagents 0.90.0. The extensions use pi's extension API, which still changes between minor
+- **Pinned pi.** The runtime is pinned to `@earendil-works/pi-coding-agent` 1.12.0 and
+  pi-subagents 0.91.0. The extensions use pi's extension API, which still changes between minor
   releases; a bump means re-running the tests and a real loop, not just the installer.
 - **Not a sandbox.** loop-guard is a fence against honest mistakes, parsed from the command text.
   A determined model can get round it (an interpreter, an encoded string, a file it writes and then

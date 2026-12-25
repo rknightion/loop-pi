@@ -4349,6 +4349,8 @@ export interface SubagentInput {
 export function isSubagentLaunch(raw: SubagentInput): boolean {
   const input = subagentFields(raw);
   if (typeof input.agent === "string" && typeof input.task === "string") return true;
+  if (Array.isArray(input.tasks)) return true;
+  if (Array.isArray(input.chain)) return true;
   if (typeof input.workflowScript === "string") return true;
   if (typeof input.workflowScriptPath === "string") return true;
   // pi-subagents 0.83.0 takes script text as `options.script` and lowers it to `workflowScript`;
@@ -4428,8 +4430,16 @@ export function evaluateSubagentPolicyFields(raw: SubagentInput): Decision {
   if (input.gate !== undefined) {
     return block("loop-guard: `subagent` calls may not carry `gate` (spawns a shell in the host process).");
   }
+  if (input.fast !== undefined) {
+    return block("loop-guard: `subagent` calls may not set `fast` (operator `/speed` owns the speed tier).");
+  }
   const target = controlTargetBlock(input);
   if (target) return target;
+  if (input.tasks !== undefined || input.chain !== undefined) {
+    return block(
+      "loop-guard: batch `tasks` and `chain` launches are not used in loop-pi. Launch each lane as its own async `subagent` call with {agent, task}.",
+    );
+  }
   // pi-subagents' own guidance asks for one workflow call holding
   // every child. The loop protocol launches each lane as its own async call instead:
   // only single-agent launches get the checkpoint steer before `timeoutMs`,
@@ -4465,6 +4475,73 @@ export function evaluateSubagentPolicyFields(raw: SubagentInput): Decision {
   return allow();
 }
 
+function evaluateSplitSubagentCommon(raw: SubagentInput): { decision: Decision; input?: Record<string, unknown> } {
+  const merged = subagentCallView(raw);
+  if (!merged.ok) return { decision: block(merged.reason) };
+  const input = merged.view;
+  if (input.machine !== undefined) {
+    return { decision: block("loop-guard: `subagent` calls may not set `machine` (root rule, C4 item 4).") };
+  }
+  const policy = evaluateSubagentPolicyFields(input);
+  if (policy.block) return { decision: policy };
+  return { decision: allow(), input };
+}
+
+export function evaluateSubagentResume(raw: SubagentInput): Decision {
+  const common = evaluateSplitSubagentCommon(raw);
+  if (common.decision.block) return common.decision;
+  const input = common.input!;
+  if (!named(input.id)) {
+    return block("loop-guard: `subagent_resume` needs an explicit non-empty run `id`.");
+  }
+  return allow();
+}
+
+export function evaluateSubagentSteer(raw: SubagentInput): Decision {
+  const common = evaluateSplitSubagentCommon(raw);
+  if (common.decision.block) return common.decision;
+  const input = common.input!;
+  if (!named(input.id)) {
+    return block("loop-guard: `subagent_steer` needs an explicit non-empty run `id`.");
+  }
+  return allow();
+}
+
+export function evaluateSubagentStop(raw: SubagentInput): Decision {
+  const common = evaluateSplitSubagentCommon(raw);
+  if (common.decision.block) return common.decision;
+  const input = common.input!;
+  const ids = input.ids;
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every(named)) {
+    return block("loop-guard: `subagent_stop` needs a non-empty `ids` array of explicit run ids.");
+  }
+  return allow();
+}
+
+export function evaluateSubagentReply(raw: SubagentInput): Decision {
+  const common = evaluateSplitSubagentCommon(raw);
+  if (common.decision.block) return common.decision;
+  const input = common.input!;
+  if (!named(input.replyTo)) {
+    return block("loop-guard: `subagent_reply` needs an explicit non-empty `replyTo` id.");
+  }
+  return allow();
+}
+
+export function evaluateSubagentStatus(raw: SubagentInput): Decision {
+  return evaluateSplitSubagentCommon(raw).decision;
+}
+
+export function evaluateSubagentAgents(raw: SubagentInput): Decision {
+  return evaluateSplitSubagentCommon(raw).decision;
+}
+
+export function evaluateSubagentWorkflow(): Decision {
+  return block(
+    "loop-guard: `subagent_workflow` is blocked; loop-pi runs no workflows. Launch each lane as its own async `subagent` call with {agent, task}.",
+  );
+}
+
 export function evaluateWatchProcess(asyncRunActive: boolean): Decision {
   if (asyncRunActive) {
     return block(
@@ -4473,6 +4550,10 @@ export function evaluateWatchProcess(asyncRunActive: boolean): Decision {
     );
   }
   return allow();
+}
+
+export function evaluateSubagentWait(): Decision {
+  return block("loop-guard: `subagent_wait` is blocked; the root waits by push (loop-wait), never a blocking wait tool.");
 }
 
 export function evaluateBgWait(): Decision {

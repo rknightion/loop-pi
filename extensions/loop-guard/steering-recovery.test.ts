@@ -21,3 +21,13 @@ test("other calls are left alone", () => {
     assert.equal(JSON.stringify(input), before);
   }
 });
+
+test("subagent_steer sets top-level steeringRecovery false", () => {
+  for (const input of [
+    { id: "r", message: "m" },
+    { id: "r", message: "m", steeringRecovery: true },
+  ] as Record<string, unknown>[]) {
+    disableSteeringRecovery(input, "subagent_steer");
+    assert.equal(input.steeringRecovery, false);
+  }
+});

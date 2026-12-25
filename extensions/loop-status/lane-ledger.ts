@@ -58,9 +58,14 @@ function liveRow(value: unknown): Live | null {
   return { lane, kind: role(kind), issue: matches(issue, ISSUE) ? issue : null, started: time };
 }
 
-function identity(input: unknown): Identity | null {
+function identity(input: unknown, toolName?: string): Identity | null {
   const fields = subagentFields(input);
-  const brief = fields.action === undefined ? parseBrief(fields.task) : fields.action === "resume" ? parseBrief(fields.message) : null;
+  const brief =
+    toolName === "subagent_resume" || fields.action === "resume"
+      ? parseBrief(fields.message)
+      : fields.action === undefined
+        ? parseBrief(fields.task)
+        : null;
   return brief && matches(brief.lane, ID) ? { lane: brief.lane, issue: matches(brief.task, ISSUE) ? brief.task : null } : null;
 }
 
@@ -471,8 +476,8 @@ export function installLaneLedger(pi: ExtensionAPI): void {
   // Native start events redact task text. Match only the exact launch call, never a display label,
   // and do not add a live row for a preflight or blocked invocation.
   pi.on("tool_call", (event) => {
-    if (!ctx || event.toolName !== "subagent") return;
-    const owner = identity(event.input);
+    if (!ctx || (event.toolName !== "subagent" && event.toolName !== "subagent_resume")) return;
+    const owner = identity(event.input, event.toolName);
     if (owner) calls.set(event.toolCallId, owner);
   });
   pi.on("tool_execution_end", (event) => { calls.delete(event.toolCallId); });
@@ -484,7 +489,7 @@ export function installLaneLedger(pi: ExtensionAPI): void {
     refresh();
   });
   pi.on("tool_result", (event) => {
-    if (!ctx || event.toolName !== "subagent" || event.isError) return;
+    if (!ctx || (event.toolName !== "subagent" && event.toolName !== "subagent_resume") || event.isError) return;
     const details = object(event.details);
     const id = details.runId ?? details.asyncId;
     const owner = calls.get(event.toolCallId);

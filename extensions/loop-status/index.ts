@@ -445,9 +445,10 @@ export default function (pi: ExtensionAPI): void {
   // the listing does not already show, and answer an id that is one of them instead of "not found".
   pi.on("tool_result", (event) => {
     try {
-      if (event.toolName !== "subagent") return;
+      if (event.toolName !== "subagent_status" && event.toolName !== "subagent") return;
       const input = (event.input ?? {}) as { action?: unknown; id?: unknown; runId?: unknown; dir?: unknown; view?: unknown; options?: { view?: unknown } };
-      if (input.action !== "status" || input.dir !== undefined || input.view !== undefined || input.options?.view !== undefined) return;
+      if (event.toolName === "subagent" && input.action !== "status") return;
+      if (input.dir !== undefined || input.view !== undefined || input.options?.view !== undefined) return;
       const first = event.content?.[0];
       const text = first?.type === "text" ? first.text : "";
       const requested = typeof input.id === "string" ? input.id : typeof input.runId === "string" ? input.runId : undefined;

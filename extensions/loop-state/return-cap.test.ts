@@ -66,7 +66,7 @@ const nativePreview = (output: string, mode: "artifact" | "saved" | "summary") =
 };
 
 test("pinned native preview exposes the old allowed 40-line v2 return cut mid-block", () => {
-  assert.equal(JSON.parse(readFileSync(new URL("../../node_modules/pi-subagents/package.json", import.meta.url), "utf8")).version, "0.90.0");
+  assert.equal(JSON.parse(readFileSync(new URL("../../node_modules/pi-subagents/package.json", import.meta.url), "utf8")).version, "0.91.0");
   const block = oldAllowedReturn("partial");
   assert.equal(JSON.parse(block.split("\n")[1]).tail.split("\n").length, 40);
   assert.equal(parseLaneReturn(block)!.status, "partial");
@@ -313,10 +313,11 @@ test("the loop-state extension caps with the saved output recorded from the asyn
 test("installed pi-subagents clears a pending notice only on an identical stored notice", async () => {
   const { unreplayedPendingNotices } = await import(new URL("../../node_modules/pi-subagents/src/runs/background/notify.js", import.meta.url).href);
   const pending = { type: "custom", customType: "subagent-notify-pending", data: { message: { customType: "subagent-notify", content: "big" } } };
-  const bundledNotify = await import(bundledModuleUrl("runs/background/notify", ["unreplayedPendingNotices"]));
+  const bundledNotify = await import(bundledModuleUrl("runs/background/notify", ["unreplayedPendingNotices"], ["runs/background/stale-run-reconciler"]));
+  const sessionOf = (entries: unknown[]) => ({ getSessionId: () => "test-session", getBranch: () => entries, getEntries: () => entries });
   for (const [label, pendingNotices] of [["source", unreplayedPendingNotices], ["installed bundle", bundledNotify.unreplayedPendingNotices]] as const) {
-    assert.equal(pendingNotices([pending, { type: "custom_message", customType: "subagent-notify", content: "capped" }]).length, 1, `${label}: a capped preview cannot acknowledge the full notice`);
-    assert.equal(pendingNotices([pending, { type: "custom_message", customType: "subagent-notify", content: "big" }]).length, 0, `${label}: the identical stored notice acknowledges it`);
+    assert.equal(pendingNotices(sessionOf([pending, { type: "custom_message", customType: "subagent-notify", content: "capped" }])).length, 1, `${label}: a capped preview cannot acknowledge the full notice`);
+    assert.equal(pendingNotices(sessionOf([pending, { type: "custom_message", customType: "subagent-notify", content: "big" }])).length, 0, `${label}: the identical stored notice acknowledges it`);
   }
 });
 

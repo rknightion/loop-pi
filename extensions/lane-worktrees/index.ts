@@ -968,14 +968,14 @@ export default function (pi: ExtensionAPI) {
     }
     // All loop launches have a run directory. Only historical launches write loop-pi-proto.
     const dir = runDir();
-    if (event.toolName !== "subagent" || !dir) return;
+    if ((event.toolName !== "subagent" && event.toolName !== "subagent_resume") || !dir) return;
     const input = event.input as Record<string, unknown>;
     // pi-subagents 0.77.0 flattens `options` only inside execute: read every field through the same
     // merged view the guard uses. A malformed `options` is left to the package, which refuses it.
     const merged = subagentCallView(input);
     if (!merged.ok) return;
     const fields = merged.view;
-    if (fields.action === "resume") {
+    if (event.toolName === "subagent_resume" || fields.action === "resume") {
       const target = typeof fields.id === "string" ? fields.id.trim() : typeof fields.runId === "string" ? fields.runId.trim() : typeof fields.dir === "string" ? basename(resolve(fields.dir)) : undefined;
       const retained = target ? [...patchRuns.values()].filter((r) => r.runId === target || r.runId.startsWith(target)) : [];
       if (retained.length === 1) patchCalls.set(event.toolCallId, { lane: retained[0].lane, task: retained[0].task });

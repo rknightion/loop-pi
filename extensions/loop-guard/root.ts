@@ -18,7 +18,28 @@ import { deleteSubagentField, disableSteeringRecovery } from "./subagent-view.ts
 import { installRequestCeiling, installRetryBackoff } from "../request-ceiling/index.ts";
 import { bindLaneIdentity } from "./push-grant.ts";
 import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
-import { C3_AGENTS, SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateBgWait, evaluateBriefHeader, evaluateSubagentCall, evaluateSubagentLaunchTool, evaluateWatchProcess, isAsyncSubagentLaunch, isSubagentLaunch, wrappedGateCommands, bindGateExecution } from "./rules.ts";
+import {
+  bindGateExecution,
+  C3_AGENTS,
+  evaluateBashCommand,
+  evaluateBgWait,
+  evaluateBriefHeader,
+  evaluateSubagentAgents,
+  evaluateSubagentCall,
+  evaluateSubagentLaunchTool,
+  evaluateSubagentReply,
+  evaluateSubagentResume,
+  evaluateSubagentStatus,
+  evaluateSubagentSteer,
+  evaluateSubagentStop,
+  evaluateSubagentWait,
+  evaluateSubagentWorkflow,
+  evaluateWatchProcess,
+  isAsyncSubagentLaunch,
+  isSubagentLaunch,
+  SUBAGENT_LAUNCH_TOOL,
+  wrappedGateCommands,
+} from "./rules.ts";
 import { bindRequiredLauncher, pinLaneDefinitions, readManagedLabel, unpinnedLaneReason, type LanePin } from "./launcher-pin.ts";
 import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { isSubagentWakeRun } from "../loop-continuation/state.ts";
@@ -167,7 +188,10 @@ export default function (pi: ExtensionAPI) {
   // active for the session, which is the safe direction for a rule whose purpose is "don't block a
   // pushed completion".
   pi.on("tool_execution_start", (event) => {
-    if (event.toolName === "subagent" && isAsyncSubagentLaunch(event.args ?? {})) {
+    if (
+      (event.toolName === "subagent" && isAsyncSubagentLaunch(event.args ?? {})) ||
+      (event.toolName === "subagent_resume" && (event.args as { options?: { async?: unknown } } | undefined)?.options?.async !== false)
+    ) {
       pendingAsyncLaunches.add(event.toolCallId);
     }
   });
@@ -365,6 +389,90 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
+    if (event.toolName === "subagent_resume") {
+      if (childRegistrationFailed) {
+        return guardBlock(
+          "loop-root",
+          "loop-guard: registerRequiredChildExtensions failed earlier this session, so a child cannot be " +
+            "guaranteed to load the required child extension; every subagent call is blocked (fail closed).",
+        );
+      }
+      const wrongModel = subagentOverrideBlock(event.input);
+      if (wrongModel) return guardBlock("loop-root", wrongModel.reason);
+      const input = event.input as Record<string, unknown>;
+      const decision = evaluateSubagentResume(input);
+      if (decision.block) return guardBlock("loop-root", decision.reason);
+      deleteSubagentField(input, "extensionBindings");
+      deleteSubagentField(input, "requireLauncher");
+      return;
+    }
+
+    if (event.toolName === "subagent_status") {
+      const wrongModel = subagentOverrideBlock(event.input);
+      if (wrongModel) return guardBlock("loop-root", wrongModel.reason);
+      const input = event.input as Record<string, unknown>;
+      const decision = evaluateSubagentStatus(input);
+      if (decision.block) return guardBlock("loop-root", decision.reason);
+      if (proto()) {
+        const target = typeof input.id === "string" ? input.id : "*";
+        if (statusSinceWake.has(target)) {
+          return guardBlock(
+            "loop-root",
+            `loop-guard: \`subagent_status\` for '${target}' was already read and nothing has woken the root since. ` +
+              "Never poll between wakes: end the turn; a lane return, a loop-watch or a loop-wake wakes the root.",
+          );
+        }
+        statusSinceWake.add(target);
+      }
+      deleteSubagentField(input, "extensionBindings");
+      return;
+    }
+
+    if (event.toolName === "subagent_steer") {
+      const wrongModel = subagentOverrideBlock(event.input);
+      if (wrongModel) return guardBlock("loop-root", wrongModel.reason);
+      const input = event.input as Record<string, unknown>;
+      const decision = evaluateSubagentSteer(input);
+      if (decision.block) return guardBlock("loop-root", decision.reason);
+      deleteSubagentField(input, "extensionBindings");
+      disableSteeringRecovery(input, "subagent_steer");
+      return;
+    }
+
+    if (event.toolName === "subagent_stop") {
+      const wrongModel = subagentOverrideBlock(event.input);
+      if (wrongModel) return guardBlock("loop-root", wrongModel.reason);
+      const input = event.input as Record<string, unknown>;
+      const decision = evaluateSubagentStop(input);
+      if (decision.block) return guardBlock("loop-root", decision.reason);
+      deleteSubagentField(input, "extensionBindings");
+      return;
+    }
+
+    if (event.toolName === "subagent_reply") {
+      const wrongModel = subagentOverrideBlock(event.input);
+      if (wrongModel) return guardBlock("loop-root", wrongModel.reason);
+      const input = event.input as Record<string, unknown>;
+      const decision = evaluateSubagentReply(input);
+      if (decision.block) return guardBlock("loop-root", decision.reason);
+      deleteSubagentField(input, "extensionBindings");
+      return;
+    }
+
+    if (event.toolName === "subagent_agents") {
+      const wrongModel = subagentOverrideBlock(event.input);
+      if (wrongModel) return guardBlock("loop-root", wrongModel.reason);
+      const input = event.input as Record<string, unknown>;
+      const decision = evaluateSubagentAgents(input);
+      if (decision.block) return guardBlock("loop-root", decision.reason);
+      deleteSubagentField(input, "extensionBindings");
+      return;
+    }
+
+    if (event.toolName === "subagent_workflow") {
+      return guardBlock("loop-root", evaluateSubagentWorkflow().reason);
+    }
+
     if (event.toolName === SUBAGENT_LAUNCH_TOOL) {
       return guardBlock("loop-root", evaluateSubagentLaunchTool().reason);
     }
@@ -381,6 +489,10 @@ export default function (pi: ExtensionAPI) {
     if (event.toolName === "watch_start") {
       const command = (event.input as Record<string, unknown>).command;
       return evaluateShellLikeToolCall(typeof command === "string" ? command : "", ctx, event.input as Record<string, unknown>);
+    }
+
+    if (event.toolName === "subagent_wait") {
+      return guardBlock("loop-root", evaluateSubagentWait().reason);
     }
 
     if (event.toolName === "bg_wait") {

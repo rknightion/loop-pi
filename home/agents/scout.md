@@ -1,7 +1,6 @@
 ---
 name: scout
 description: SCOUT lane: bounded read-only mapping, tracker lookups, CI or log reduction and one timed wait.
-advertise: true
 model: openai/gpt-6-luna
 thinking: high
 tools: read, grep, find, ls, bash

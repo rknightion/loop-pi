@@ -169,7 +169,9 @@ test("the launcher's root declares no contact_supervisor stub, while a child's w
   assert.ok(root.includes("subagent"), `the root can delegate: ${root.join(",")}`);
   for (const name of exclusions) assert.ok(!root.includes(name), `the root's request omits ${name}: ${root.join(",")}`);
   assert.ok(!root.includes("contact_supervisor"), `the root's request omits contact_supervisor: ${root.join(",")}`);
-  assert.ok(root.includes("subagent_supervisor"), `the root keeps the tool it answers children with: ${root.join(",")}`);
+  assert.ok(!root.includes("subagent_wait"), `the root's request omits subagent_wait: ${root.join(",")}`);
+  assert.ok(!root.includes("subagent_workflow"), `the root's request omits subagent_workflow: ${root.join(",")}`);
+  assert.ok(root.includes("subagent_reply"), `the root keeps the tool it answers children with: ${root.join(",")}`);
   assert.ok(child.includes("contact_supervisor"), `the child's request still declares contact_supervisor: ${child.join(",")}`);
 });
 

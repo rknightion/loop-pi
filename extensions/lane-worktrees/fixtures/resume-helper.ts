@@ -25,7 +25,7 @@ export default function (pi: ExtensionAPI) {
     }
   });
   pi.on("tool_call", (event) => {
-    if (event.toolName !== "subagent") return;
+    if (event.toolName !== "subagent" && event.toolName !== "subagent_resume") return;
     const input = event.input as Record<string, unknown>;
     if (input.id === "LAST_RUN" && last) input.id = last;
     if (input.id === "FIRST_RUN" && first) input.id = first;

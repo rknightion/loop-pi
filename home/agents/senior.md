@@ -1,7 +1,6 @@
 ---
 name: senior
 description: SENIOR lane: freezing a shared contract (seam, interface, data model, migration design), an unknown cause, a security or privacy call, a design return, or a worker or composer failure escalated by the root; commits locally only.
-advertise: true
 model: openai/gpt-6.3-astra
 thinking: medium
 tools: read, bash, edit, write, grep, find, ls, watch_process, subagent

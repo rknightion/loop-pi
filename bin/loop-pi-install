@@ -659,7 +659,6 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
         f"export PI_CODING_AGENT_DIR='{home}'",
         f"export PI_SUBAGENTS_TEMP_ROOT='{home}/tmp'",
         "export PI_SKIP_VERSION_CHECK=1",
-        "export PI_SUBAGENT_WAIT_TOOL_ENABLED=false",
         'case "${1-}" in',
         f"  --version|-v) exec '{node}' '{pi}' --version ;;",
         "esac",
@@ -762,18 +761,17 @@ def launcher_text(
             "done",
             "unset loop_pi_arg loop_pi_skip",
         ]
-        # subagent is loaded up front and bg_wait is never declared: some OpenAI-compatible proxies
-        # never acknowledge a request whose tool list grew mid-conversation (subagents_enable does
-        # that), and `waitTool: false` leaves bg_wait declared although the root waits by push.
-        # contact_supervisor is a stub at the top level (it only returns an error); a child registers
-        # the working tool itself, and children do not inherit this flag.
+        # Exclude tools the root must not see: contact_supervisor is a top-level stub (children
+        # register their own working tool and do not inherit --exclude-tools), subagent_wait is
+        # blocked because the root waits by push, and subagent_child_command / subagent_dismiss
+        # are un-gated rare tools that would otherwise activate eagerly when tool-search is off.
         lines += [
             'if [ "$loop_pi_resume" = 1 ]; then',
             f'  set -- --provider {provider} --model {model} "$@"',
             "else",
             f'  set -- --provider {provider} --model {model} --thinking {thinking} "$@"',
             "fi",
-            f"exec '{node}' '{pi}' {flags} --exclude-tools subagents_enable,bg_wait,contact_supervisor \"$@\"",
+            f"exec '{node}' '{pi}' {flags} --exclude-tools contact_supervisor,subagent_wait,subagent_child_command,subagent_dismiss \"$@\"",
         ]
     return "\n".join(lines) + "\n"
 

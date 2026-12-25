@@ -270,7 +270,7 @@ export function formatNestedRuns(runs: NestedRun[]): string {
     "",
     ...runs.map((run) => `- ${runLine(run)}`),
     "",
-    `Check one with subagent({ action: "status", id }).`,
+    `Check one with subagent_status({ id }).`,
   ].join("\n");
 }
 

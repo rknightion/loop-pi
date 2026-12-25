@@ -1,7 +1,6 @@
 ---
 name: senior-escalation
 description: ESCALATION lane (tripwire or owner-named): judgement and execution after earlier rounds failed.
-advertise: true
 model: openai/gpt-6.3-astra
 thinking: medium
 tools: read, bash, edit, write, grep, find, ls, watch_process
