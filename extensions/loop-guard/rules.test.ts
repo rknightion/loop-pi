@@ -1439,3 +1439,322 @@ test("process-substitution script operand is separated from fd-0 < <(...) stdin 
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Cloud CLI global option placement for op, aws and gcloud.
+// ---------------------------------------------------------------------------
+
+interface CloudCliSpec {
+  head: string;
+  words: string[];
+  tail: string[];
+  label: string;
+  opts: [string, string][];
+  bools: string[];
+}
+
+function withGlobalOptions(spec: CloudCliSpec): string[] {
+  const commands: string[] = [];
+  for (const [flag, value] of spec.opts) {
+    for (let pos = 0; pos <= spec.words.length; pos++) {
+      const before = spec.words.slice(0, pos);
+      const after = spec.words.slice(pos);
+      commands.push([spec.head, ...before, flag, value, ...after, ...spec.tail].join(" "));
+      commands.push([spec.head, ...before, `${flag}=${value}`, ...after, ...spec.tail].join(" "));
+    }
+  }
+  for (const flag of spec.bools) {
+    for (let pos = 0; pos < spec.words.length; pos++) {
+      const before = spec.words.slice(0, pos);
+      const after = spec.words.slice(pos);
+      commands.push([spec.head, ...before, flag, ...after, ...spec.tail].join(" "));
+    }
+  }
+  return commands;
+}
+
+const CLOUD_CLI_SSO_LANE = { awsProfileIsSso: () => true };
+
+const CLOUD_CLI_PROTECTED_OPS: CloudCliSpec[] = [
+  {
+    head: "op",
+    words: ["item", "create"],
+    tail: ["--category", "login"],
+    label: "op item write",
+    opts: [["--account", "acct"], ["--format", "json"]],
+    bools: ["--debug"],
+  },
+  {
+    head: "op",
+    words: ["item", "edit"],
+    tail: ["my-item", "password=x"],
+    label: "op item write",
+    opts: [["--account", "acct"]],
+    bools: ["--no-color"],
+  },
+  {
+    head: "op",
+    words: ["service-account", "create"],
+    tail: ["ci-bot"],
+    label: "op service-account create",
+    opts: [["--account", "acct"], ["--config", "/tmp/op"]],
+    bools: ["--debug"],
+  },
+  {
+    head: "op",
+    words: ["connect", "token", "create"],
+    tail: ["my-tok", "--server", "srv"],
+    label: "op connect token create",
+    opts: [["--account", "acct"]],
+    bools: ["--iso-timestamps"],
+  },
+  {
+    head: "aws",
+    words: ["secretsmanager", "put-secret-value"],
+    tail: ["--secret-id", "x"],
+    label: "aws secretsmanager write",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--no-cli-pager"],
+  },
+  {
+    head: "aws",
+    words: ["secretsmanager", "create-secret"],
+    tail: ["--name", "x"],
+    label: "aws secretsmanager write",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--no-paginate"],
+  },
+  {
+    head: "aws",
+    words: ["secretsmanager", "update-secret"],
+    tail: ["--secret-id", "x"],
+    label: "aws secretsmanager write",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--debug"],
+  },
+  {
+    head: "aws",
+    words: ["iam", "create-access-key"],
+    tail: ["--user-name", "ci"],
+    label: "aws iam create-access-key",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--no-cli-pager"],
+  },
+  {
+    head: "aws",
+    words: ["iam", "create-login-profile"],
+    tail: ["--user-name", "ci"],
+    label: "aws iam create-login-profile",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--no-cli-pager"],
+  },
+  {
+    head: "aws",
+    words: ["iam", "update-login-profile"],
+    tail: ["--user-name", "ci"],
+    label: "aws iam update-login-profile",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--no-cli-pager"],
+  },
+  {
+    head: "aws",
+    words: ["iam", "create-service-specific-credential"],
+    tail: ["--user-name", "ci"],
+    label: "aws iam create-service-specific-credential",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--no-cli-pager"],
+  },
+  {
+    head: "aws",
+    words: ["iam", "reset-service-specific-credential"],
+    tail: ["--service-specific-credential-id", "id"],
+    label: "aws iam reset-service-specific-credential",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"]],
+    bools: ["--no-cli-pager"],
+  },
+  {
+    head: "gcloud",
+    words: ["iam", "service-accounts", "keys", "create"],
+    tail: ["k.json", "--iam-account", "a@b"],
+    label: "gcloud iam service-accounts keys create",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+  {
+    head: "gcloud",
+    words: ["alpha", "iam", "service-accounts", "keys", "create"],
+    tail: ["k.json", "--iam-account", "a@b"],
+    label: "gcloud iam service-accounts keys create",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+  {
+    head: "gcloud",
+    words: ["beta", "iam", "service-accounts", "keys", "create"],
+    tail: ["k.json", "--iam-account", "a@b"],
+    label: "gcloud iam service-accounts keys create",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+];
+
+const CLOUD_CLI_PROTECTED_EXTRA: { command: string; label: string }[] = [
+  { command: "op --account item item create --category login", label: "op item write" },
+  { command: "aws --profile iam iam create-access-key --user-name ci", label: "aws iam create-access-key" },
+  { command: "aws --region iam secretsmanager create-secret --name x", label: "aws secretsmanager write" },
+  { command: "aws -- iam create-access-key --user-name ci", label: "aws iam create-access-key" },
+  { command: "aws --reg eu-west-2 iam create-access-key --user-name ci", label: "aws iam create-access-key" },
+  { command: "aws iam --reg eu-west-2 create-access-key --user-name ci", label: "aws iam create-access-key" },
+  { command: "aws --reg=eu-west-2 iam create-access-key --user-name ci", label: "aws iam create-access-key" },
+  { command: "aws --out json secretsmanager create-secret --name x", label: "aws secretsmanager write" },
+  { command: "aws secretsmanager --out json put-secret-value --secret-id x", label: "aws secretsmanager write" },
+  { command: "aws --prof sso iam create-access-key --user-name ci", label: "aws iam create-access-key" },
+  { command: "aws iam --prof sso create-login-profile --user-name ci", label: "aws iam create-login-profile" },
+  { command: "aws --no-cli-p iam create-access-key --user-name ci", label: "aws iam create-access-key" },
+  { command: "aws --reg iam secretsmanager create-secret --name x", label: "aws secretsmanager write" },
+  { command: "gcloud --project iam iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
+  { command: "gcloud alpha iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
+  { command: "gcloud beta iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
+  { command: "gcloud --project beta beta iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
+];
+
+const CLOUD_CLI_PROTECTED_CASES: { command: string; label: string }[] = [
+  ...CLOUD_CLI_PROTECTED_OPS.flatMap((spec) =>
+    withGlobalOptions(spec).map((command) => ({ command, label: spec.label })),
+  ),
+  ...CLOUD_CLI_PROTECTED_EXTRA,
+];
+
+test("cloud CLI global options: protected op, aws and gcloud operations are refused for lanes", () => {
+  for (const { command, label } of CLOUD_CLI_PROTECTED_CASES) {
+    const decision = evaluateBashCommand(command, "lane", 0, CLOUD_CLI_SSO_LANE);
+    assert.equal(decision.block, true, `expected lane block for: ${command}`);
+    assert.ok(decision.reason?.includes(label), `expected reason to include '${label}' for: ${command} (got: ${decision.reason})`);
+    assert.doesNotMatch(decision.reason ?? "", /fallback scan/, `expected direct rule for: ${command}`);
+    const rootDecision = evaluateBashCommand(command, "root", 0, CLOUD_CLI_SSO_LANE);
+    assert.equal(rootDecision.block, false, `expected root allow for: ${command} (got: ${rootDecision.reason})`);
+  }
+});
+
+test("cloud CLI global options: protected op, aws and gcloud operations are refused through the fallback scan", () => {
+  for (const { command, label } of CLOUD_CLI_PROTECTED_CASES) {
+    const unparseable = `${command} 'unterminated`;
+    assert.equal(parseCommand(unparseable, "lane"), null, `expected unparseable input for: ${unparseable}`);
+    const decision = evaluateBashCommand(unparseable, "lane", 0, CLOUD_CLI_SSO_LANE);
+    assert.equal(decision.block, true, `expected fallback block for: ${unparseable}`);
+    assert.match(decision.reason ?? "", /fallback scan/, `expected fallback reason for: ${unparseable}`);
+    assert.ok(decision.reason?.includes(label), `expected fallback reason to include '${label}' for: ${unparseable} (got: ${decision.reason})`);
+    const rootDecision = evaluateBashCommand(unparseable, "root", 0, CLOUD_CLI_SSO_LANE);
+    assert.equal(rootDecision.block, false, `expected root allow on fallback for: ${unparseable} (got: ${rootDecision.reason})`);
+  }
+});
+
+const CLOUD_CLI_READ_OPS: CloudCliSpec[] = [
+  {
+    head: "op",
+    words: ["item", "get"],
+    tail: ["my-item"],
+    label: "",
+    opts: [["--account", "acct"], ["--format", "json"]],
+    bools: ["--debug"],
+  },
+  {
+    head: "aws",
+    words: ["secretsmanager", "list-secrets"],
+    tail: [],
+    label: "",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"], ["--reg", "eu-west-2"], ["--out", "json"], ["--prof", "sso"]],
+    bools: ["--no-cli-pager", "--no-cli-p"],
+  },
+  {
+    head: "aws",
+    words: ["iam", "list-users"],
+    tail: [],
+    label: "",
+    opts: [["--region", "eu-west-2"], ["--profile", "sso"], ["--reg", "eu-west-2"], ["--out", "json"], ["--prof", "sso"]],
+    bools: ["--no-cli-pager", "--no-cli-p"],
+  },
+  {
+    head: "gcloud",
+    words: ["iam", "service-accounts", "keys", "list"],
+    tail: ["--iam-account", "a@b"],
+    label: "",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+  {
+    head: "gcloud",
+    words: ["alpha", "iam", "service-accounts", "keys", "list"],
+    tail: ["--iam-account", "a@b"],
+    label: "",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+  {
+    head: "gcloud",
+    words: ["beta", "iam", "service-accounts", "keys", "list"],
+    tail: ["--iam-account", "a@b"],
+    label: "",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+];
+
+test("cloud CLI global options: read operations stay allowed for lanes on both check paths", () => {
+  for (const spec of CLOUD_CLI_READ_OPS) {
+    for (const command of withGlobalOptions(spec)) {
+      const decision = evaluateBashCommand(command, "lane", 0, CLOUD_CLI_SSO_LANE);
+      assert.equal(decision.block, false, `expected lane allow for: ${command} (got: ${decision.reason})`);
+      const unparseable = `${command} 'unterminated`;
+      assert.equal(parseCommand(unparseable, "lane"), null, `expected unparseable input for: ${unparseable}`);
+      const fallback = evaluateBashCommand(unparseable, "lane", 0, CLOUD_CLI_SSO_LANE);
+      assert.equal(fallback.block, false, `expected fallback allow for: ${unparseable} (got: ${fallback.reason})`);
+    }
+  }
+});
+
+const CLOUD_CLI_PROTECTED_WORD_VALUES: string[] = [
+  "aws iam get-user --user-name create-access-key",
+  "aws --region eu-west-2 iam get-user --user-name create-access-key",
+  "aws --profile create-access-key iam list-users",
+  "aws --region iam s3 ls",
+  "aws secretsmanager get-secret-value --secret-id put-secret-value",
+  "aws secretsmanager describe-secret --secret-id create-secret",
+  "aws s3 cp iam create-access-key",
+  "aws iam --unknown-flag create-access-key list-users",
+  "aws --reg iam s3 ls",
+  "aws --prof create-access-key iam list-users",
+  "aws iam --c create-access-key list-users",
+  "aws iam --cli create-access-key list-users",
+  "aws iam --no-c create-access-key list-users",
+  "aws iam -r create-access-key list-users",
+  "op item get create",
+  "op item get edit",
+  "op --account create item get my-item",
+  "op item --account create get my-item",
+  "op item --vault create get my-item",
+  "op item get --vault create my-item",
+  "op connect token list --server create",
+  "gcloud iam service-accounts keys list --iam-account create",
+  "gcloud --project iam compute instances list",
+  "gcloud iam service-accounts --project create keys list --iam-account a@b",
+  "gcloud iam service-accounts describe create",
+  "gcloud compute instances describe iam service-accounts keys create",
+  "gcloud iam service-accounts keys --unknown create list",
+  "gcloud alpha iam service-accounts keys list --iam-account a@b",
+  "gcloud beta iam service-accounts keys list --iam-account a@b",
+  "gcloud --project beta compute instances list",
+  "gcloud beta compute instances describe iam service-accounts keys create",
+  "gcloud alpha iam service-accounts keys list --iam-account create",
+];
+
+test("cloud CLI global options: option values and resource names equal to protected words stay allowed", () => {
+  for (const command of CLOUD_CLI_PROTECTED_WORD_VALUES) {
+    const decision = evaluateBashCommand(command, "lane", 0, CLOUD_CLI_SSO_LANE);
+    assert.equal(decision.block, false, `expected lane allow for: ${command} (got: ${decision.reason})`);
+    const unparseable = `${command} 'unterminated`;
+    assert.equal(parseCommand(unparseable, "lane"), null, `expected unparseable input for: ${unparseable}`);
+    const fallback = evaluateBashCommand(unparseable, "lane", 0, CLOUD_CLI_SSO_LANE);
+    assert.equal(fallback.block, false, `expected fallback allow for: ${unparseable} (got: ${fallback.reason})`);
+  }
+});

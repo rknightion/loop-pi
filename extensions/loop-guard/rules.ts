@@ -2787,11 +2787,83 @@ const AWS_IAM_CREDENTIALS = new Set([
   "reset-service-specific-credential",
 ]);
 
-/** The aws `<service> <operation>` pair, found past any global options (`aws --region x iam ...`). */
-function awsServiceCall(rest: string[], service: string, operations: ReadonlySet<string>): string | undefined {
-  const at = rest.indexOf(service);
-  if (at < 0 || !operations.has(rest[at + 1] ?? "")) return undefined;
-  return rest[at + 1];
+const OP_GLOBAL_VALUE_OPTIONS = new Set(["--account", "--config", "--encoding", "--format", "--session"]);
+const OP_GLOBAL_BOOL_OPTIONS = new Set(["--cache", "--debug", "--help", "-h", "--iso-timestamps", "--no-color", "--version", "-v"]);
+// The AWS CLI reference's global options that take the next word as their value.
+const AWS_GLOBAL_VALUE_OPTIONS = new Set([
+  "--profile", "--region", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
+  "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format", "--cli-error-format",
+]);
+const AWS_GLOBAL_BOOL_OPTIONS = new Set([
+  "--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request", "--no-cli-pager",
+  "--cli-auto-prompt", "--no-cli-auto-prompt", "--version", "--help",
+]);
+const GCLOUD_GLOBAL_VALUE_OPTIONS = new Set([
+  "--account", "--billing-project", "--configuration", "--flags-file", "--flatten", "--format",
+  "--project", "--verbosity", "--access-token-file", "--impersonate-service-account", "--trace-token",
+]);
+const GCLOUD_GLOBAL_BOOL_OPTIONS = new Set([
+  "--quiet", "-q", "--no-quiet", "--help", "-h", "--version", "-v",
+  "--log-http", "--no-log-http", "--user-output-enabled", "--no-user-output-enabled",
+]);
+
+/** Classify a flag token against `valueOptions` and `boolOptions`. When `allowAbbrev` is true
+ *  (matching AWS CLI's long-option prefix resolution), an unambiguous `--` prefix resolves to its
+ *  unique match across both sets. */
+function classifyCliOption(
+  token: string,
+  valueOptions: ReadonlySet<string>,
+  boolOptions: ReadonlySet<string>,
+  allowAbbrev: boolean,
+): "value" | "bool" | undefined {
+  if (valueOptions.has(token)) return "value";
+  if (boolOptions.has(token)) return "bool";
+  if (!allowAbbrev || !token.startsWith("--") || token.length <= 2) return undefined;
+  let match: "value" | "bool" | undefined;
+  for (const opt of valueOptions) {
+    if (!opt.startsWith(token)) continue;
+    if (match !== undefined) return undefined;
+    match = "value";
+  }
+  for (const opt of boolOptions) {
+    if (!opt.startsWith(token)) continue;
+    if (match !== undefined) return undefined;
+    match = "bool";
+  }
+  return match;
+}
+
+/** Leading command words past known global options (in `--x value`, `--x=value` or boolean form).
+ *  Stops at the first unknown flag without `=` so its value is never read as a command word. */
+function cliCommandWords(
+  rest: string[],
+  valueOptions: ReadonlySet<string>,
+  boolOptions: ReadonlySet<string>,
+  allowAbbrev = false,
+): string[] {
+  const words: string[] = [];
+  let optionsEnded = false;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (!optionsEnded) {
+      if (t === "--") {
+        optionsEnded = true;
+        continue;
+      }
+      if (t.startsWith("-")) {
+        if (t.includes("=")) continue;
+        const kind = classifyCliOption(t, valueOptions, boolOptions, allowAbbrev);
+        if (kind === "value") {
+          i++;
+          continue;
+        }
+        if (kind === "bool") continue;
+        break;
+      }
+    }
+    words.push(t);
+  }
+  return words;
 }
 
 /** gh's arguments with every `-R X`, `-RX`, `-R=X`, `--repo X` and `--repo=X` removed, so the
@@ -2848,18 +2920,20 @@ export function classifyLaneForbidden(tokens: string[], options: { proto?: boole
     if (rest[0] === "token" && rest[1] === "create") return found(`${head} token create`, "credential");
   }
   if (head === "op") {
-    if (rest[0] === "item" && ["create", "edit"].includes(rest[1])) return found("op item write", "secret");
-    if (rest[0] === "service-account" && rest[1] === "create") return found("op service-account create", "credential");
-    if (rest[0] === "connect" && rest[1] === "token" && rest[2] === "create") return found("op connect token create", "credential");
+    const words = cliCommandWords(rest, OP_GLOBAL_VALUE_OPTIONS, OP_GLOBAL_BOOL_OPTIONS);
+    if (words[0] === "item" && ["create", "edit"].includes(words[1])) return found("op item write", "secret");
+    if (words[0] === "service-account" && words[1] === "create") return found("op service-account create", "credential");
+    if (words[0] === "connect" && words[1] === "token" && words[2] === "create") return found("op connect token create", "credential");
   }
   if (head === "aws") {
-    if (awsServiceCall(rest, "secretsmanager", AWS_SECRET_WRITES)) return found("aws secretsmanager write", "secret");
-    const iam = awsServiceCall(rest, "iam", AWS_IAM_CREDENTIALS);
-    if (iam) return found(`aws iam ${iam}`, "credential");
+    const words = cliCommandWords(rest, AWS_GLOBAL_VALUE_OPTIONS, AWS_GLOBAL_BOOL_OPTIONS, true);
+    if (words[0] === "secretsmanager" && AWS_SECRET_WRITES.has(words[1] ?? "")) return found("aws secretsmanager write", "secret");
+    if (words[0] === "iam" && AWS_IAM_CREDENTIALS.has(words[1] ?? "")) return found(`aws iam ${words[1]}`, "credential");
   }
   if (head === "gcloud") {
-    const at = rest.indexOf("iam");
-    if (at >= 0 && rest[at + 1] === "service-accounts" && rest[at + 2] === "keys" && rest[at + 3] === "create")
+    const words = cliCommandWords(rest, GCLOUD_GLOBAL_VALUE_OPTIONS, GCLOUD_GLOBAL_BOOL_OPTIONS);
+    const start = words[0] === "alpha" || words[0] === "beta" ? 1 : 0;
+    if (words[start] === "iam" && words[start + 1] === "service-accounts" && words[start + 2] === "keys" && words[start + 3] === "create")
       return found("gcloud iam service-accounts keys create", "credential");
   }
   if (head === "az" && rest[0] === "ad") {
@@ -3584,11 +3658,6 @@ const AWS_KEY_VARIABLES = new Set([
   "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE",
 ]);
 const AWS_KEY_FIELDS = new Set(["aws_access_key_id", "aws_secret_access_key", "aws_session_token"]);
-// The AWS CLI reference's global options that take the next word as their value (--profile is judged apart).
-const AWS_GLOBAL_VALUE_OPTIONS = new Set([
-  "--region", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
-  "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format", "--cli-error-format",
-]);
 // `aws configure` alone prompts for static keys; these subcommands list profiles or expose or write keys.
 const AWS_CONFIGURE_DENIED = new Set(["list-profiles", "export-credentials", "import", "mfa-login"]);
 // A word naming the shared credentials file under a home directory, alone or as an option's value. A word
