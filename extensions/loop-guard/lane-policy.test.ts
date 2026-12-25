@@ -156,7 +156,7 @@ test("required native child boundary refuses policy overrides without widening c
     const reason = JSON.stringify(result.message.content);
     const topLevelStrictUnknown = row.shape === "top" && ["acceptance", "gate", "workflow", "thinking", "extensionBindings", "maxRuntimeMs"].includes(String(row.field));
     const expected = topLevelStrictUnknown
-      ? /loop-guard:|Validation failed for tool \\"subagent\\"/
+      ? /loop-guard:|Validation failed for tool \\"subagent\\"|subagent: for several children at once/
       : row.field === "control" || row.field === "thinking"
         ? /loop-guard: only the root may launch or resume lanes/
         : /loop-guard:/;

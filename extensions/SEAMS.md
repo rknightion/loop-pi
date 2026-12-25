@@ -258,7 +258,7 @@ public statement of those contracts.
   authenticated: this tells a reinstall from an honest hand edit, not from a writer who also
   changes the label. The installer writes the receipt after the agent files, so a launch between
   the two is refused and succeeds once the install finishes. The recovery descriptor
-  records the requirement and `action: "resume"` carries it forward (0.85.0 #3137/#3163), so a
+  records the requirement and `subagent_resume` carries it forward (0.85.0 #3137/#3163), so a
   resumed lane runs under `nopush` and is refused if the definition changed since.
   `launcher-pin.e2e.test.ts` proves each case on the pinned runtime. Nested lane launches are not
   pinned; their own agent's `launcher` still applies.
@@ -312,7 +312,8 @@ or an OS sandbox. Ordinary installations without the paired flags keep their exi
 ## Root-only dispatch
 
 The managed home sets `maxSubagentDepth: 1`: pi-subagents counts the root at depth 0 and its lanes
-at depth 1. The required lane guard independently refuses `subagent` execution and `action: "resume"`
+at depth 1. The required lane guard independently refuses `subagent` execution and `subagent_resume`
+(plus legacy `action: "resume"`)
 so `PI_SUBAGENT_MAX_DEPTH` and previously saved launch settings cannot let a lane start another lane.
 Read-only and otherwise permitted control actions remain available; lane steering cannot revive a
 run after an acknowledgement timeout. Only the root dispatches or resumes lanes.
@@ -1362,7 +1363,7 @@ source sends a `loop-*` custom message type the set does not name.
   `complete`, `candidate` (proof owed), `partial` (list unfinished work), `blocked` and `failed`.
   The return journal keeps `candidate` distinct and does not re-admit it for implementation.
   Every return keeps the worktree and branch. For repairs, the owning session calls
-  `subagent({action: "resume", id: "<latest run id>", message: "<repair brief path>"})`.
+  `subagent_resume({id: "<latest run id>", message: "<repair brief path>"})`.
   This continues the original child session in that cwd and yields a new run id.
   State records each run's relative cwd. Resume (including after reload or managed session resume
   in a new launcher run directory) requires a unique run match, verified ownership and confinement
@@ -1460,7 +1461,7 @@ source sends a `loop-*` custom message type the set does not name.
   never goes into the label, as it never goes into the key. The label never names a worktree or
   branch: retained launches run with `worktree: false`, and on the native path the package names
   worktrees from `params.lane?.key ?? params.workflowKey` (`subagent-executor.js`,
-  `async-execution.js`); the label is only a fallback after `lane.key` (`subagent-runner.js`). Refused, shared-cwd and untouched launches, and `action: "resume"`, get no
+  `async-execution.js`); the label is only a fallback after `lane.key` (`subagent-runner.js`). Refused, shared-cwd and untouched launches, and `subagent_resume`, get no
   label. Optional `nativeNames [{key,lane,task,runs}]` in
   `lane-worktrees-state` records native launch and tool-resume run correlations when results provide
   a run id; multiple naming-identity prefix matches refuse, while package validation remains
@@ -1856,7 +1857,7 @@ pi joins every extension status on one footer line and cuts it at the terminal w
   nothing, and skips anything it cannot parse; a parsed `status.json` is reused until its inode, size,
   mtime or ctime changes, and entries for runs that left the index are dropped. The extension then (a) appends a "Nested runs below
   this session's lanes" section, each with its parent lane run id when a listed lane's session file
-  names it, to a no-id `subagent status` result; (b) answers `status id=<nested run or unique
+  names it, to a no-id `subagent_status` result; (b) answers `subagent_status` for `<nested run or unique
   prefix>` in any state in place of "Async run not found", leaving every other result untouched;
   and (c) shows `(+N nested)` beside the lane count. Views (`fleet`, `transcript`) and `dir`
   lookups are never altered. An unset `PI_SUBAGENTS_TEMP_ROOT` shows no nested runs. From
