@@ -102,7 +102,7 @@ test("CLI/RPC fixture (loop-status/e2e.test.ts) does not write synthetic runs in
     timeout: 90_000,
   });
   assert.equal(result.status, 0, `loop-status/e2e.test.ts failed:\n${result.stdout}\n${result.stderr}`);
-  assert.match(result.stdout, /ℹ tests 6\b/, `nested runner must execute tests:\n${result.stdout}`);
+  assert.match(result.stdout, /ℹ tests 7\b/, `nested runner must execute tests:\n${result.stdout}`);
   assertSentinelUntouched(s, "loop-status/e2e.test.ts");
 });
 
