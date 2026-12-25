@@ -67,8 +67,11 @@ function createHarness(opts: {
   editorText?: string;
   hasOverlay?: boolean;
   isIdle?: boolean;
+  hasPendingMessages?: boolean;
   terminalRows?: number;
-  branchEntries?: Array<{ type: string; customType?: string; data?: unknown }>;
+  confirmDelayMs?: number;
+  sendUserMessageMode?: "deliver-void" | "drop-void";
+  branchEntries?: Array<{ type: string; customType?: string; data?: unknown; message?: unknown }>;
   sendUserMessageImpl?: (content: unknown, options?: unknown) => Promise<void>;
 } = {}) {
   const handlers = new Map<string, EventHandler[]>();
@@ -88,7 +91,9 @@ function createHarness(opts: {
   let editorText = opts.editorText ?? "";
   let hasOverlay = opts.hasOverlay ?? false;
   let idle = opts.isIdle ?? true;
-  let branchEntries = opts.branchEntries ? [...opts.branchEntries] : [];
+  let pendingMessages = opts.hasPendingMessages ?? false;
+  let branchEntries: Array<{ type: string; customType?: string; data?: unknown; message?: unknown }> =
+    opts.branchEntries ? [...opts.branchEntries] : [];
   let customOpenCount = 0;
 
   const tui = {
@@ -135,11 +140,30 @@ function createHarness(opts: {
     sendMessage: (message: unknown, options?: unknown) => {
       sentMessages.push({ message, options });
     },
-    sendUserMessage: async (content: unknown, options?: unknown) => {
+    sendUserMessage: (content: unknown, options?: unknown) => {
+      const deliverToSession = () => {
+        sentUserMessages.push({ content, options });
+        const message = {
+          role: "user",
+          content: [{ type: "text", text: String(content) }],
+        };
+        branchEntries.push({ type: "message", message });
+        for (const h of handlers.get("message_start") ?? []) {
+          void h({ type: "message_start", message }, ctx);
+        }
+        for (const h of handlers.get("message_end") ?? []) {
+          void h({ type: "message_end", message }, ctx);
+        }
+      };
       if (opts.sendUserMessageImpl) {
-        await opts.sendUserMessageImpl(content, options);
+        return opts.sendUserMessageImpl(content, options).then(deliverToSession);
       }
-      sentUserMessages.push({ content, options });
+      if (opts.sendUserMessageMode === "drop-void") {
+        sentUserMessages.push({ content, options });
+        return undefined;
+      }
+      deliverToSession();
+      return undefined;
     },
   } as unknown as ExtensionAPI;
 
@@ -148,6 +172,7 @@ function createHarness(opts: {
     mode: opts.mode ?? "tui",
     cwd: opts.cwd ?? "/tmp",
     isIdle: () => idle,
+    hasPendingMessages: () => pendingMessages,
     sessionManager: {
       getBranch: () => branchEntries,
     },
@@ -186,10 +211,12 @@ function createHarness(opts: {
     },
   } as unknown as ExtensionContext;
 
-  loopQuestions(api, {
+  const deps = {
     runDir: () => opts.runDir,
     flushRetryDelaysMs: [0],
-  });
+    confirmDelayMs: opts.confirmDelayMs ?? 5,
+  };
+  loopQuestions(api, deps as Parameters<typeof loopQuestions>[1]);
 
   api.events.on(CHANGED_CHANNEL, (d) => {
     changedEvents.push(d as { pendingCount: number; reason: string });
@@ -255,7 +282,10 @@ function createHarness(opts: {
     setIdle: (value: boolean) => {
       idle = value;
     },
-    setBranchEntries: (entries: Array<{ type: string; customType?: string; data?: unknown }>) => {
+    setHasPendingMessages: (value: boolean) => {
+      pendingMessages = value;
+    },
+    setBranchEntries: (entries: Array<{ type: string; customType?: string; data?: unknown; message?: unknown }>) => {
       branchEntries = [...entries];
     },
     emitBus,
@@ -994,4 +1024,222 @@ test("overlay legibility: extreme 40x10 terminal keeps a usable scrollable body 
   const pagedDown = overlay.render(34);
   assert.ok(pagedDown.length <= 8);
   assert.ok(flattenBox(pagedDown).includes("Second choice"), "PgDn must reveal scrolled body content");
+});
+
+test("AC1: void sendUserMessage that never delivers resends and restores batch and draft with warning", async () => {
+  const h = createHarness({
+    runDir: "/tmp/run-ac1",
+    sendUserMessageMode: "drop-void",
+    confirmDelayMs: 5,
+  });
+  await h.fire("session_start");
+
+  await h.callAskUser({
+    questions: [
+      { id: "q1", header: "Env", question: "Target env?", options: [{ label: "Staging" }, { label: "Prod" }] },
+      { id: "q2", header: "Note", question: "Extra note?", options: [{ label: "None" }] },
+    ],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  // Pick option 2 ("Prod") on Q1, enter Other on Q2 and submit.
+  h.customCalls[0].sendKey("2");
+  h.customCalls[0].sendKey("2");
+  for (const ch of "verify canary") h.customCalls[0].sendKey(ch);
+  h.customCalls[0].sendKey("\r");
+  h.customCalls[0].sendKey("\r");
+  await sleep(60);
+
+  // sendUserMessage returned nothing and never delivered to the session: must retry and restore with warning.
+  assert.ok(h.sentUserMessages.length >= 2, `expected resend attempt, got ${h.sentUserMessages.length} call(s)`);
+  assert.equal(h.query()?.batchCount, 1, "undelivered batch must be restored to pending");
+  assert.ok(
+    h.notifications.some((n) => n.type === "warning"),
+    "operator must receive a warning when reply delivery fails",
+  );
+
+  // Reopening restores the submitted answers in the draft.
+  const shortcut = h.shortcuts.get("ctrl+q");
+  assert.ok(shortcut);
+  const reopen = shortcut.handler(h.ctx);
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 2);
+  h.customCalls[1].sendKey("\t");
+  h.customCalls[1].sendKey("\t");
+  const review = flattenBox(h.customCalls[1].render(80));
+  assert.ok(review.includes("Env: Prod"), `expected restored selection, got: ${review}`);
+  assert.ok(review.includes("Note: [Other] verify canary"), `expected restored Other text, got: ${review}`);
+  h.customCalls[1].sendKey("\x1b");
+  await reopen;
+});
+
+test("AC2: delivered reply is sent exactly once across compaction between submit and flush", async () => {
+  const h = createHarness({
+    runDir: "/tmp/run-ac2",
+    sendUserMessageMode: "deliver-void",
+    confirmDelayMs: 5,
+  });
+  await h.fire("session_start");
+
+  await h.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  await h.fire("session_before_compact");
+  h.customCalls[0].sendKey("1");
+  await flushMicrotasks();
+  assert.equal(h.sentUserMessages.length, 0);
+
+  await h.fire("session_compact");
+  await sleep(60);
+
+  assert.equal(h.sentUserMessages.length, 1, "delivered reply must be sent exactly once");
+  assert.equal(h.query(), null);
+  assert.equal(h.notifications.filter((n) => n.type === "warning").length, 0);
+
+  // Reloading on the same branch after delivery restores nothing.
+  await h.fire("session_start");
+  await flushMicrotasks();
+  assert.equal(h.query(), null);
+});
+
+test("AC3: force-minimise while typing in Other restores text into editor without marking question answered", async () => {
+  const h = createHarness({
+    runDir: "/tmp/run-ac3",
+    terminalRows: 24,
+    sendUserMessageMode: "deliver-void",
+    confirmDelayMs: 5,
+  });
+  await h.fire("session_start");
+
+  await h.callAskUser({
+    questions: [
+      { id: "q1", header: "Env", question: "Target env?", options: [{ label: "Staging" }, { label: "Prod" }] },
+      { id: "q2", header: "Note", question: "Extra note?", options: [{ label: "None" }] },
+    ],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  // Open Other editor on Q1 and type text without submitting it.
+  h.customCalls[0].sendKey("3");
+  for (const ch of "staging-west") h.customCalls[0].sendKey(ch);
+
+  // Blocking question arrives and force-minimises the async overlay.
+  const syncPromise = h.callAskUser({
+    questions: [{ id: "gate", header: "Gate", question: "Approve?", options: [{ label: "Yes" }] }],
+    blocking: true,
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 2);
+  h.customCalls[1].sendKey("x");
+  await syncPromise;
+
+  // Reopen the async overlay: text must be back in the inline editor and Q1 must NOT be marked answered.
+  const shortcut = h.shortcuts.get("ctrl+q");
+  assert.ok(shortcut);
+  const reopen = shortcut.handler(h.ctx);
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 3);
+
+  const reopenedRender = h.customCalls[2].render(80);
+  const flatReopened = flattenBox(reopenedRender);
+  assert.ok(flatReopened.includes("Type your answer"), `expected inline editor open, got: ${flatReopened}`);
+  assert.ok(flatReopened.includes("staging-west"), `expected open editor text preserved, got: ${flatReopened}`);
+  assert.equal(reopenedRender[1]?.includes("✓ Env"), false, "question must not be marked answered while editing");
+
+  // Cancelling the restored edit leaves Q1 unanswered.
+  h.customCalls[2].sendKey("\x1b");
+  assert.equal(h.query()?.asyncOverlayOpen, true, "Esc from restored editor must keep overlay open");
+  assert.equal(h.customCalls[2].render(80)[1]?.includes("✓ Env"), false);
+  h.customCalls[2].sendKey("\x1b");
+  await reopen;
+});
+
+test("AC4: minimised draft persists across session_start on same branch; dismissed or submitted batch restores no draft", async () => {
+  const h = createHarness({
+    runDir: "/tmp/run-ac4",
+    sendUserMessageMode: "deliver-void",
+    confirmDelayMs: 5,
+  });
+  await h.fire("session_start");
+
+  await h.callAskUser({
+    questions: [
+      { id: "q1", header: "Env", question: "Target env?", options: [{ label: "Staging" }, { label: "Prod" }] },
+      { id: "q2", header: "Note", question: "Extra note?", options: [{ label: "None" }] },
+      { id: "q3", header: "Confirm", question: "Proceed?", options: [{ label: "Yes" }] },
+    ],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1);
+
+  // Answer Q1 ("Prod") and Q2 (Other: "check logs"), leaving Q3 unanswered, then minimise with Esc.
+  h.customCalls[0].sendKey("2");
+  h.customCalls[0].sendKey("2");
+  for (const ch of "check logs") h.customCalls[0].sendKey(ch);
+  h.customCalls[0].sendKey("\r");
+  h.customCalls[0].sendKey("\x1b");
+  await flushMicrotasks();
+
+  // Simulate reload / resume via session_start on the same branch.
+  await h.fire("session_start");
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 1, "session_start must not auto-open overlay");
+  assert.equal(h.query()?.batchCount, 1);
+
+  // Reopen via Ctrl+Q and check Submit review tab shows persisted selection and Other text.
+  const shortcut = h.shortcuts.get("ctrl+q");
+  assert.ok(shortcut);
+  const reopen1 = shortcut.handler(h.ctx);
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 2);
+  h.customCalls[1].sendKey("\t");
+  const review1 = flattenBox(h.customCalls[1].render(80));
+  assert.ok(review1.includes("Env: Prod"), `expected persisted selection, got: ${review1}`);
+  assert.ok(review1.includes("Note: [Other] check logs"), `expected persisted Other text, got: ${review1}`);
+  assert.ok(review1.includes("Confirm: (unanswered)"), `expected Q3 unanswered, got: ${review1}`);
+
+  // Dismiss the batch and reload: restores no batch and no draft.
+  h.customCalls[1].sendKey("x");
+  await reopen1;
+  await h.fire("session_start");
+  await flushMicrotasks();
+  assert.equal(h.query(), null);
+  const afterDismissState = h.appendedEntries.filter((e) => e.customType === QUESTIONS_ENTRY_TYPE).at(-1)?.data as
+    | { pending?: unknown[]; drafts?: Record<string, unknown> }
+    | undefined;
+  assert.equal(afterDismissState?.pending?.length ?? 0, 0);
+  assert.equal(Object.keys(afterDismissState?.drafts ?? {}).length, 0);
+
+  // Minimise a second batch with a draft, reopen, finish & submit it, then reload: restores no batch and no draft.
+  await h.callAskUser({
+    questions: [
+      { id: "q1", header: "Env", question: "Target env?", options: [{ label: "Staging" }, { label: "Prod" }] },
+      { id: "q2", header: "Confirm", question: "Proceed?", options: [{ label: "Yes" }] },
+    ],
+  });
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 3);
+  h.customCalls[2].sendKey("1");
+  h.customCalls[2].sendKey("\x1b");
+  await flushMicrotasks();
+
+  const reopen2 = shortcut.handler(h.ctx);
+  await flushMicrotasks();
+  assert.equal(h.customOpenCount, 4);
+  h.customCalls[3].sendKey("1");
+  h.customCalls[3].sendKey("\r");
+  await reopen2;
+  await sleep(30);
+
+  await h.fire("session_start");
+  await flushMicrotasks();
+  assert.equal(h.query(), null);
+  const afterSubmitState = h.appendedEntries.filter((e) => e.customType === QUESTIONS_ENTRY_TYPE).at(-1)?.data as
+    | { pending?: unknown[]; drafts?: Record<string, unknown> }
+    | undefined;
+  assert.equal(afterSubmitState?.pending?.length ?? 0, 0);
+  assert.equal(Object.keys(afterSubmitState?.drafts ?? {}).length, 0);
 });
