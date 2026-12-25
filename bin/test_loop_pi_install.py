@@ -2633,6 +2633,48 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(levels, [expected, "minimal"])
                     self.assertEqual(argv[-4:], ["--thinking", "minimal", "-p", "hello"])
 
+    def test_launcher_omits_default_thinking_on_resume_and_keeps_it_on_fresh_runs(self):
+        def thinking_levels(args: tuple[str, ...]) -> list[str]:
+            proc, log, _ = self.run_launcher(args=args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            argv = log[-1].split("args=", 1)[1].split()
+            return [argv[i + 1] for i, value in enumerate(argv) if value == "--thinking"]
+
+        # Fresh runs keep the pinned default, even when a resume-like word is a flag value or after --.
+        for fresh_args in (
+            (),
+            ("--name", "--resume"),
+            ("-n", "-r"),
+            ("--system-prompt", "--continue"),
+            ("--", "--resume"),
+            ("-p", "--", "-c"),
+        ):
+            with self.subTest(fresh=fresh_args):
+                self.assertEqual(thinking_levels(fresh_args), ["high"])
+
+        # Resuming or continuing omits the launcher default so pi keeps the session's stored effort.
+        for resume_args in (
+            ("--resume",),
+            ("-r",),
+            ("--continue",),
+            ("-c",),
+            ("--session", "abc123"),
+            ("--fork", "abc123"),
+            ("--plain", "--resume"),
+        ):
+            with self.subTest(resume=resume_args):
+                self.assertEqual(thinking_levels(resume_args), [])
+
+        # An explicit --thinking on resume or continue still wins.
+        for explicit_args in (
+            ("--resume", "--thinking", "low"),
+            ("--thinking", "low", "--continue"),
+            ("--session", "abc123", "--thinking", "medium"),
+        ):
+            expected = explicit_args[explicit_args.index("--thinking") + 1]
+            with self.subTest(explicit=explicit_args):
+                self.assertEqual(thinking_levels(explicit_args), [expected])
+
     def git_repo(self) -> Path:
         repo = self.tmp / "repo"
         repo.mkdir()
