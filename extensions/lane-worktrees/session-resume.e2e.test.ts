@@ -171,8 +171,8 @@ test("ordinary managed quit/resume rebinds cross-repo candidate without patch, r
       match: "RESUME_REPAIR",
       once: true,
       toolCalls: [{
-        name: "subagent",
-        args: { action: "resume", id: "LAST_RUN", message: "REPAIR_FOLLOWUP" },
+        name: "subagent_resume",
+        args: { id: "LAST_RUN", message: "REPAIR_FOLLOWUP" },
       }],
     },
     {
@@ -284,7 +284,7 @@ test("ordinary managed quit/resume rebinds cross-repo candidate without patch, r
     const beforeResume = session.events.length;
     session.send({ id: "resume-repair", type: "prompt", message: "RESUME_REPAIR" });
     const resumed = await session.waitFor(
-      (e) => e.type === "tool_execution_end" && e.toolName === "subagent" && session.events.indexOf(e) >= beforeResume,
+      (e) => e.type === "tool_execution_end" && e.toolName === "subagent_resume" && session.events.indexOf(e) >= beforeResume,
       45_000,
     );
     assert.equal(resumed.isError ?? false, false, `resuming verified cross-repo worker must succeed: ${JSON.stringify(resumed.result)}`);
@@ -397,8 +397,8 @@ test("intervening plain resume preserves verified worker ownership so subsequent
       match: "RESUME_AFTER_PLAIN",
       once: true,
       toolCalls: [{
-        name: "subagent",
-        args: { action: "resume", id: "LAST_RUN", message: "REPAIR_V2" },
+        name: "subagent_resume",
+        args: { id: "LAST_RUN", message: "REPAIR_V2" },
       }],
     },
     {
@@ -487,7 +487,7 @@ test("intervening plain resume preserves verified worker ownership so subsequent
     const beforeResume = session.events.length;
     session.send({ id: "resume", type: "prompt", message: "RESUME_AFTER_PLAIN" });
     const resumed = await session.waitFor(
-      (e) => e.type === "tool_execution_end" && e.toolName === "subagent" && session.events.indexOf(e) >= beforeResume,
+      (e) => e.type === "tool_execution_end" && e.toolName === "subagent_resume" && session.events.indexOf(e) >= beforeResume,
       45_000,
     );
     assert.equal(resumed.isError ?? false, false, `managed resume after intervening plain resume must succeed: ${JSON.stringify(resumed.result)}`);

@@ -1,7 +1,6 @@
 ---
 name: reviewer
 description: REVIEW lane: read-only correctness, false-pass and security review of a diff or patch.
-advertise: true
 model: openai/gpt-6.2-sol
 thinking: high
 tools: read, grep, find, ls, bash

@@ -1,7 +1,6 @@
 ---
 name: worker
 description: WORKER lane: default for implementation and repairs with a clear check. Work in an isolated tree and return a local commit.
-advertise: true
 model: openai/gpt-6.2-sol
 thinking: high
 tools: read, bash, edit, write, grep, find, ls, watch_process

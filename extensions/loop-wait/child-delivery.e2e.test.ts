@@ -72,9 +72,9 @@ function setupHome(): { agentDir: string; subagentTemp: string; cwd: string } {
     join(agentDir, "settings.json"),
     JSON.stringify({ packages: [PI_SUBAGENTS_PACKAGE_DIR], subagents: { agentExcludeDirs: ["~/.agents"] } }),
   );
-  // Keep the shipped wait setting. Only this fixture permits depth 2 to watch legacy delivery.
+  // Only this fixture permits depth 2 to watch legacy delivery.
   mkdirSync(join(agentDir, "extensions", "subagent"), { recursive: true });
-  writeFileSync(join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ waitTool: false, maxSubagentDepth: 2 }));
+  writeFileSync(join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ maxSubagentDepth: 2 }));
   const agent = (name: string, extra: string[]) =>
     writeFileSync(
       join(agentDir, "agents", `${name}.md`),

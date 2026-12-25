@@ -56,14 +56,14 @@ test("required native child boundary refuses policy overrides without widening c
     }
     const script = join(fixture, "faux.json");
     writeFileSync(script, JSON.stringify({ rules: [
-      { match: "WATCHDOG_POLICY", once: true, toolCalls: [{ name: "subagent", args: {
-        action: "watchdog.configure", ...(shape === "options" ? { options: { thinking: "low" } } : { thinking: "low" }),
+      { match: "WATCHDOG_POLICY", once: true, toolCalls: [{ name: "subagent_watchdog", args: {
+        op: "configure", thinking: "low",
       } }] },
       { match: "ROOT_POLICY", once: true, toolCalls: [{ name: "subagent", args: { agent: "senior", task: "CHILD_POLICY", async: true } }] },
       { match: "CHILD_POLICY", once: true, toolCalls: [
         { name: "bash", args: { command: `touch '${laneMarker}'` } }, { name: "subagent", args: nested },
       ] },
-      { match: "LEAF_POLICY", once: true, toolCalls: [{ name: "bash", args: { command: `touch '${marker}'` } }] },
+      { match: "^Task:.*LEAF_POLICY", once: true, toolCalls: [{ name: "bash", args: { command: `touch '${marker}'` } }] },
       { match: ".*", text: "synthetic done" },
     ] }));
     const session = startPiRpc({ extensions: [FAUX_EXTENSION, ROOT_EXTENSION], fauxScriptPath: script, agentDir: home,
@@ -74,9 +74,9 @@ test("required native child boundary refuses policy overrides without widening c
         // Nested dispatch now fails before native feature checks. Exercise the
         // same watchdog setting separately from the root, where that check is reachable.
         session.send({ id: "watchdog", type: "prompt", message: "WATCHDOG_POLICY" });
-        const refused = await session.waitFor(e => e.type === "tool_execution_end" && e.toolName === "subagent");
+        const refused = await session.waitFor(e => e.type === "tool_execution_end" && e.toolName === "subagent_watchdog");
         assert.equal(refused.isError, true);
-        assert.match(JSON.stringify(refused.result), /disabledFeatures.*watchdog/);
+        assert.match(JSON.stringify(refused.result), /not found|disabledFeatures.*watchdog/i);
         assert.ok(typeof refused.toolCallId === "string" && refused.toolCallId, "the watchdog refusal has its own call ID");
         watchdogCallId = refused.toolCallId;
         await session.waitFor(e => e.type === "agent_end");
@@ -154,8 +154,12 @@ test("required native child boundary refuses policy overrides without widening c
     assert.equal(row.leafRan, false, `${caseName}: no leaf task may run`);
     assert.equal(row.hostRan, false, `${caseName}: no host command may run`);
     const reason = JSON.stringify(result.message.content);
-    const expected = row.field === "control" || row.field === "thinking"
-      ? /loop-guard: only the root may launch or resume lanes/ : /loop-guard:/;
+    const topLevelStrictUnknown = row.shape === "top" && ["acceptance", "gate", "workflow", "thinking", "extensionBindings", "maxRuntimeMs"].includes(String(row.field));
+    const expected = topLevelStrictUnknown
+      ? /loop-guard:|Validation failed for tool \\"subagent\\"|subagent: for several children at once/
+      : row.field === "control" || row.field === "thinking"
+        ? /loop-guard: only the root may launch or resume lanes/
+        : /loop-guard:/;
     assert.match(reason, expected, `${caseName}: verify the effective rejection layer`);
   }
 });

@@ -45,7 +45,7 @@ for (const reload of [false, true]) {
       { match: "SPAWN_NESTED", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: "Lane: L1 · Task: T1 · Tier: guarded\nLanding: returns candidate\nObjective: NESTED_WORK", worktree: true, cwd: join(repo, "sub") } }] },
       { match: "NESTED_WORK", once: true, toolCalls: [{ name: "bash", args: { command: `pwd > '${out}/cwd' && echo NESTED_STARTED` } }] },
       { match: "NESTED_STARTED", once: true, text: "NESTED_CHECKPOINT" },
-      { match: "RESUME_NESTED", once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "LAST_RUN", message: "CHECK_NESTED_CWD" } }] },
+      { match: "RESUME_NESTED", once: true, toolCalls: [{ name: "subagent_resume", args: { id: "LAST_RUN", message: "CHECK_NESTED_CWD" } }] },
       { match: "CHECK_NESTED_CWD", once: true, toolCalls: [{ name: "bash", args: { command: "pwd > escaped-resume && echo ESCAPED_CWD" } }] },
       { match: "ESCAPED_CWD", once: true, text: "UNSAFE_RESUME" },
       { match: ".*", text: "ok" },
@@ -80,7 +80,7 @@ for (const reload of [false, true]) {
       }
       const start = session.events.length;
       session.send({ id: "resume", type: "prompt", message: "RESUME_NESTED" });
-      const refused = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent" && session.events.indexOf(e) >= start, 60_000);
+      const refused = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent_resume" && session.events.indexOf(e) >= start, 60_000);
       Object.assign(evidence, { path, cwd, outside, runId, launch, refused });
       assert.equal(refused.isError, true, "real native resume must be blocked before pi-subagents follows the nested link");
       assert.match(JSON.stringify(refused.result), /cwd/);
@@ -126,13 +126,13 @@ for (const order of ["guard-first", "worktrees-first"] as const) {
       const block = '```lane-return\n' + JSON.stringify({ v: 2, lane: "L1", status, sha: null, landed: false, base, check: "test", exit: status === "complete" ? 0 : null, tail: "checkpoint", ci: null, coderabbit: null, questions: [] }) + '\n```';
       const landing = status === "blocked" ? "returns candidate" : "lands-after-green";
       const script = writeFauxScript([
-        { match: "SPAWN_LANE", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: `Lane: L1 · Task: T1 · Tier: guarded\nLanding: ${landing}\nObjective: CHILD_WORK`, ...(order === "guard-first" ? { isolation: "worktree" } : { worktree: true }), extensionBindings: { "loop-pi.guard/1": { agent: "worker" } } } }] },
+        { match: "SPAWN_LANE", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: `Lane: L1 · Task: T1 · Tier: guarded\nLanding: ${landing}\nObjective: CHILD_WORK`, worktree: true, options: { extensionBindings: { "loop-pi.guard/1": { agent: "worker" } } } } }] },
         // The required lane guard must run despite extensions: []; no lane may push, whatever
         // bindings a parent forges. A missing guard would reach Git, not this rule.
         { match: "CHILD_WORK", once: true, toolCalls: [{ name: "bash", args: { command: "git push" } }] },
         { match: "lanes never push", once: true, toolCalls: [{ name: "bash", args: { command: `pwd > '${out}/pwd' && printf %s "$PI_SUBAGENT_EXTENSION_BINDINGS" > '${out}/bindings' && echo candidate > candidate && git add candidate && git commit -qm lane-candidate && echo COMMITTED` } }] },
         { match: "COMMITTED", once: true, text: `CONTEXT_SENTINEL\n${block}` },
-        { match: "RESUME_NOW", once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "LAST_RUN", message: "RESUME_CHECK" } }] },
+        { match: "RESUME_NOW", once: true, toolCalls: [{ name: "subagent_resume", args: { id: "LAST_RUN", message: "RESUME_CHECK" } }] },
         // faux matches history only via the latest user/tool text, so check the transcript on disk
         // below rather than hard-coding a model assertion about what it remembers.
         { match: "RESUME_CHECK", once: true, toolCalls: [{ name: "bash", args: { command: `pwd > '${out}/resume' && git rev-parse HEAD >> '${out}/resume' && echo RESUMED_IN` } }] },
@@ -141,7 +141,7 @@ for (const order of ["guard-first", "worktrees-first"] as const) {
         { match: "SPAWN_REPLACEMENT", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: "Lane: L1 · Task: T2 · Tier: guarded\nLanding: returns candidate\nObjective: REPLACEMENT_WORK", worktree: true } }] },
         { match: "REPLACEMENT_WORK", once: true, toolCalls: [{ name: "bash", args: { command: `pwd > '${out}/replacement' && echo REPLACEMENT_DONE` } }] },
         { match: "REPLACEMENT_DONE", once: true, text: block },
-        { match: "RESUME_RELEASED", once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "FIRST_RUN", message: "OLD_RESUME_CHECK" } }] },
+        { match: "RESUME_RELEASED", once: true, toolCalls: [{ name: "subagent_resume", args: { id: "FIRST_RUN", message: "OLD_RESUME_CHECK" } }] },
         { match: ".*", text: "ok" },
       ]);
       const extensions = [FAUX_EXTENSION, ...HELPERS, ...(order === "guard-first" ? [GUARD, WORKTREES] : [WORKTREES, GUARD])];
@@ -185,7 +185,7 @@ for (const order of ["guard-first", "worktrees-first"] as const) {
         session = startPiRpc({ ...opts, sessionArgs: ["--session", sessionFile] });
         // resume-helper's latest run is reconstructed from the parent branch on restart.
         session.send({ id: "resume", type: "prompt", message: "RESUME_NOW" });
-        const resumed = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent", 60_000);
+        const resumed = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent_resume", 60_000);
         assert.equal(resumed.isError ?? false, false, JSON.stringify(resumed.result));
         await waitForCondition(() => notify().some((e) => JSON.stringify(e.message).includes("RESUMED_OK")) ? true : undefined, 60_000);
         const [where, sha] = readFileSync(join(out, "resume"), "utf8").trim().split("\n");
@@ -206,7 +206,7 @@ for (const order of ["guard-first", "worktrees-first"] as const) {
         const replacementPath = readFileSync(join(out, "replacement"), "utf8").trim();
         const beforeOldResume = session.events.length;
         session.send({ id: "old-resume", type: "prompt", message: "RESUME_RELEASED" });
-        const refused = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent" && session.events.indexOf(e) >= beforeOldResume, 60_000);
+        const refused = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent_resume" && session.events.indexOf(e) >= beforeOldResume, 60_000);
         assert.equal(refused.isError, true, "a released native run must not resume into another allocation owner");
         assert.notEqual(replacementPath, path, "allocation IDs are never reused after explicit release");
         assert.equal(existsSync(path), false);
@@ -252,7 +252,7 @@ test("markerless loop dispatches, resumes a repair in place, merges and reaps vi
       command: `pwd > '${out}/first' && echo initial > change && git add change && git commit -qm candidate && echo INITIAL_COMMITTED`,
     } }] },
     { match: "INITIAL_COMMITTED", once: true, text: 'CANDIDATE_READY\n```lane-return\n{"v":3,"lane":"L1","status":"candidate"}\n```' },
-    { match: "REQUEST_FIX", once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "LAST_RUN", message: "REPAIR_BRIEF" } }] },
+    { match: "REQUEST_FIX", once: true, toolCalls: [{ name: "subagent_resume", args: { id: "LAST_RUN", message: "REPAIR_BRIEF" } }] },
     { match: "REPAIR_BRIEF", once: true, toolCalls: [{ name: "bash", args: {
       command: `pwd > '${out}/second' && echo repaired > change && git commit -qm repair -- change && echo REPAIR_COMMITTED`,
     } }] },
@@ -268,7 +268,7 @@ test("markerless loop dispatches, resumes a repair in place, merges and reaps vi
     const start = session.events.length;
     expectDetachedRuns(subRoot, count);
     session.send({ id: message, type: "prompt", message });
-    const launch = await session.waitFor(e => e.type === "tool_execution_end" && e.toolName === "subagent" && session.events.indexOf(e) >= start, 30_000);
+    const launch = await session.waitFor(e => e.type === "tool_execution_end" && (e.toolName === "subagent" || e.toolName === "subagent_resume") && session.events.indexOf(e) >= start, 30_000);
     assert.ok(!launch.isError, JSON.stringify(launch.result));
     await session.waitFor(e => e.type === "message_end" && JSON.stringify(e.message).includes(done), 45_000);
     await waitForDetachedWriters(subRoot, count);

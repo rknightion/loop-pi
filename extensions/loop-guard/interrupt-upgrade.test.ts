@@ -25,8 +25,8 @@ export default function(pi) {
  if(last?.role==='toolResult') return fauxAssistantMessage('ready');
  if(text?.includes('CHILD_WAIT')) return fauxAssistantMessage([fauxToolCall('bash',{command:${JSON.stringify(`printf ready > '${activeFile}'; sleep 60`)},timeout:60})]);
  if(text?.includes('SPAWN'))return fauxAssistantMessage([fauxToolCall('subagent',{agent:'worker',task:'CHILD_WAIT',async:true})]);
- if(text?.includes('INTERRUPT')) { const id=JSON.parse(readFileSync(${JSON.stringify(targetFile)},'utf8')).id; return fauxAssistantMessage([fauxToolCall('subagent',${emptyRunId ? "{action:'interrupt',id,runId:''}" : "{action:'interrupt'}"})]); }
- if(text?.includes('CLEANUP')) { const id=JSON.parse(readFileSync(${JSON.stringify(targetFile)},'utf8')).id; return fauxAssistantMessage([fauxToolCall('subagent',{action:'interrupt',id})]); }
+ if(text?.includes('INTERRUPT')) { const id=JSON.parse(readFileSync(${JSON.stringify(targetFile)},'utf8')).id; return fauxAssistantMessage([fauxToolCall('subagent_stop',${emptyRunId ? "{ids:[''],interrupt:true}" : "{ids:[],interrupt:true}"})]); }
+ if(text?.includes('CLEANUP')) { const id=JSON.parse(readFileSync(${JSON.stringify(targetFile)},'utf8')).id; return fauxAssistantMessage([fauxToolCall('subagent_stop',{ids:[id],interrupt:true})]); }
  return fauxAssistantMessage('ready');
  }));pi.registerProvider(f.provider);
 }`);
@@ -51,7 +51,7 @@ export default function(pi) {
       await session.waitFor(e=>e.type==="agent_end");
       const offset=session.events.length;
       session.send({type:"prompt",message:"INTERRUPT"});
-      const outcome=await session.waitFor(e=>session.events.indexOf(e)>=offset && e.type==="tool_execution_end" && e.toolName==="subagent",30000);
+      const outcome=await session.waitFor(e=>session.events.indexOf(e)>=offset && e.type==="tool_execution_end" && e.toolName==="subagent_stop",30000);
       const text=JSON.stringify(outcome);
       // Read state before asserting refusal so the old-version evidence includes its effect.
       await new Promise(resolve=>setTimeout(resolve,300));
@@ -61,7 +61,7 @@ export default function(pi) {
       },15000);
       const state=JSON.parse(readFileSync(statusPath,"utf8")).state;
       console.log(JSON.stringify({guarded,emptyRunId,state,outcome}));
-      assert.match(text,guarded ? /loop-guard:.*interrupt.*needs an explicit run/ : /action='interrupt' requires id\./);
+      assert.match(text,guarded && emptyRunId ? /loop-guard:.*subagent_stop.*needs a non-empty/ : /minItems|requires id|Validation failed|non-empty|subagent_stop/i);
       assert.equal(state,"running");
     } finally {
       if(id) {

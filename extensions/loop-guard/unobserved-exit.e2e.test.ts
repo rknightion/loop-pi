@@ -119,7 +119,7 @@ async function statusFromAnotherPi(f: Fixture, runId: string, beforeStatus?: () 
     extensions: [FAUX_EXTENSION, ROOT_EXTENSION],
     fauxScriptPath: writeFauxScript([
       { match: "IDLE_PROMPT", text: "idle" },
-      { match: "STATUS_PLEASE", once: true, toolCalls: [{ name: "subagent", args: { action: "status", id: runId } }] },
+      { match: "STATUS_PLEASE", once: true, toolCalls: [{ name: "subagent_status", args: { id: runId } }] },
       { match: ".*", text: "ok" },
     ]),
     agentDir: f.agentDir, subagentTempRoot: f.subagentTemp, cwd: f.cwd,
@@ -134,7 +134,7 @@ async function statusFromAnotherPi(f: Fixture, runId: string, beforeStatus?: () 
     }
     const from = other.events.length;
     other.send({ id: "status", type: "prompt", message: "STATUS_PLEASE" });
-    const end = await other.waitFor((e) => other.events.indexOf(e) >= from && e.type === "tool_execution_end" && e.toolName === "subagent", 30_000);
+    const end = await other.waitFor((e) => other.events.indexOf(e) >= from && e.type === "tool_execution_end" && e.toolName === "subagent_status", 30_000);
     assert.notEqual(end.isError, true, `the second Pi's status call must succeed: ${text(end)}`);
     await other.waitFor((e) => other.events.indexOf(e) > other.events.indexOf(end) && e.type === "agent_end", 20_000);
     return text(end);

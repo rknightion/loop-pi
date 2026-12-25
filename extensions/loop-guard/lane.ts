@@ -11,7 +11,21 @@ import { hookScriptsToRun, runHookScripts } from "./hooks.ts";
 import { installModelFamily, subagentOverrideBlock } from "./model-family.ts";
 import { disableSteeringRecovery, hasSubagentField, subagentFields } from "./subagent-view.ts";
 import { installRequestCeiling, installRetryBackoff } from "../request-ceiling/index.ts";
-import { SUBAGENT_LAUNCH_TOOL, evaluateBashCommand, evaluateSubagentLaunchTool, evaluateSubagentPolicyFields, wrappedGateCommands, bindGateExecution } from "./rules.ts";
+import {
+  bindGateExecution,
+  evaluateBashCommand,
+  evaluateSubagentAgents,
+  evaluateSubagentLaunchTool,
+  evaluateSubagentPolicyFields,
+  evaluateSubagentReply,
+  evaluateSubagentStatus,
+  evaluateSubagentSteer,
+  evaluateSubagentStop,
+  evaluateSubagentWait,
+  evaluateSubagentWorkflow,
+  SUBAGENT_LAUNCH_TOOL,
+  wrappedGateCommands,
+} from "./rules.ts";
 import { loadGateDeclarations, worktreeContains } from "./gates.ts";
 import { parseLaneBinding } from "./push-grant.ts";
 import { installPostEditAdvisory } from "../post-edit-advisory/index.ts";
@@ -141,6 +155,49 @@ export default function (pi: ExtensionAPI) {
         return guardBlock("loop-lane", "loop-guard: only the root may launch or resume lanes.");
       }
       disableSteeringRecovery(event.input);
+      return;
+    }
+
+    if (event.toolName === "subagent_resume") {
+      return guardBlock("loop-lane", "loop-guard: only the root may launch or resume lanes.");
+    }
+
+    if (event.toolName === "subagent_workflow") {
+      return guardBlock("loop-lane", evaluateSubagentWorkflow().reason);
+    }
+
+    if (event.toolName === "subagent_wait") {
+      return guardBlock("loop-lane", evaluateSubagentWait().reason);
+    }
+
+    if (event.toolName === "subagent_steer") {
+      if (hasSubagentField(event.input, "extensionBindings")) {
+        return guardBlock("loop-lane", "loop-guard: lanes may not supply extensionBindings; only the root binds lane identity.");
+      }
+      const override = subagentOverrideBlock(event.input);
+      if (override) return guardBlock("loop-lane", override.reason);
+      const decision = evaluateSubagentSteer(event.input as Record<string, unknown>);
+      if (decision.block) return guardBlock("loop-lane", decision.reason);
+      disableSteeringRecovery(event.input as Record<string, unknown>, "subagent_steer");
+      return;
+    }
+
+    if (event.toolName === "subagent_stop" || event.toolName === "subagent_reply" || event.toolName === "subagent_status" || event.toolName === "subagent_agents") {
+      if (hasSubagentField(event.input, "extensionBindings")) {
+        return guardBlock("loop-lane", "loop-guard: lanes may not supply extensionBindings; only the root binds lane identity.");
+      }
+      const override = subagentOverrideBlock(event.input);
+      if (override) return guardBlock("loop-lane", override.reason);
+      const input = event.input as Record<string, unknown>;
+      const decision =
+        event.toolName === "subagent_stop"
+          ? evaluateSubagentStop(input)
+          : event.toolName === "subagent_reply"
+            ? evaluateSubagentReply(input)
+            : event.toolName === "subagent_status"
+              ? evaluateSubagentStatus(input)
+              : evaluateSubagentAgents(input);
+      if (decision.block) return guardBlock("loop-lane", decision.reason);
       return;
     }
 

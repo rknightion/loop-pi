@@ -1,7 +1,6 @@
 ---
 name: composer
 description: COMPOSE lane: composes reviewed candidates into a landing batch, or writes a board batch; commits locally only and returns the commit SHA.
-advertise: true
 model: openai/gpt-6.2-sol
 thinking: high
 tools: read, bash, edit, write, grep, find, ls, watch_process

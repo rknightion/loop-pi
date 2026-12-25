@@ -190,7 +190,7 @@ test("concurrent private-brief siblings share clean refs and resume without chan
     await session.close();
     writeFileSync(script, JSON.stringify({ rules: [
       ...siblings.flatMap((sibling) => [
-        { match: `RESUME_${sibling.n}`, once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: sibling.runId, message: `CHECK_CWD_${sibling.n}` } }] },
+        { match: `RESUME_${sibling.n}`, once: true, toolCalls: [{ name: "subagent_resume", args: { id: sibling.runId, message: `CHECK_CWD_${sibling.n}` } }] },
         { match: `CHECK_CWD_${sibling.n}`, once: true, toolCalls: [{ name: "bash", args: { command: `pwd > '${f.out}/resume-${sibling.n}' && git rev-parse HEAD >> '${f.out}/resume-${sibling.n}' && echo RESUMED_${sibling.n}` } }] },
         { match: `RESUMED_${sibling.n}`, once: true, text: `RESUME_DONE_${sibling.n}` },
       ]),
@@ -202,7 +202,7 @@ test("concurrent private-brief siblings share clean refs and resume without chan
       const otherContext = readFileSync(other.sessionFile, "utf8");
       const start = session.events.length;
       session.send({ id: `resume-${sibling.n}`, type: "prompt", message: `RESUME_${sibling.n}` });
-      const resumed = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent" && session.events.indexOf(e) >= start, 60_000);
+      const resumed = await session.waitFor((e) => e.type === "tool_execution_end" && e.toolName === "subagent_resume" && session.events.indexOf(e) >= start, 60_000);
       assert.equal(resumed.isError ?? false, false, JSON.stringify(resumed));
       await waitForCondition(() => session.events.slice(start).some((e) => JSON.stringify(e).includes(`RESUME_DONE_${sibling.n}`)) ? true : undefined, 60_000);
       assert.deepEqual(readFileSync(join(f.out, `resume-${sibling.n}`), "utf8").trim().split("\n"), [sibling.cwd, sibling.sha]);

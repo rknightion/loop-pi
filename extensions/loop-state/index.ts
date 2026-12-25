@@ -752,6 +752,11 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
 
   pi.on("tool_call", (event) => {
     try {
+      if (event.toolName === "subagent_resume") {
+        const brief = resumeBrief(event.input as Record<string, unknown>);
+        if (brief) briefs.set(event.toolCallId, brief);
+        return;
+      }
       if (event.toolName !== "subagent") return;
       const input = event.input as Record<string, unknown>;
       if (input.action === "resume") {
@@ -769,7 +774,7 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
 
   pi.on("tool_result", (event) => {
     try {
-      if (event.toolName !== "subagent") return;
+      if (event.toolName !== "subagent" && event.toolName !== "subagent_resume") return;
       const brief = briefs.get(event.toolCallId);
       if (!brief) return;
       briefs.delete(event.toolCallId);

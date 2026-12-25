@@ -16,10 +16,13 @@ mention Codex- or Claude-only tools, use the pi equivalent.
   senior work for unresolved design, risk or a mistake that the checks could miss. A local reviewer
   cannot clear a required hosted review.
 - Only the root launches or resumes lanes. No lane pushes; only the root runs `git push`.
-- Root dispatch: launch each lane as its own async `subagent` call with `{agent, task}`. Use only the
-  agents this home defines. That is the
-  operator-authorised protocol here. Never launch a workflow (the `workflow` field, or the older
-  `workflowScript` / `workflowScriptPath`); pi-subagents' "exactly one top-level workflow call" guidance does not apply in this home.
+- Root dispatch: launch each lane as its own async `subagent` call with `{agent, task}` (never
+  `tasks` or `options.chain`), resume a lane with `subagent_resume({id, message})`, and use
+  `subagent_status`, `subagent_steer`, `subagent_stop`, and `subagent_reply` for control (when
+  `codemode` is active, call the hidden control tools through `tools.subagent_resume(...)`,
+  `tools.subagent_status(...)`, etc.). Use only the agents this home defines. Never call
+  `subagent_workflow` or `subagent_wait`; pi-subagents' workflow and blocking-wait patterns do not
+  apply in this home.
 - Scratch paths: call `scratch_register(path, kind, keep?, disposable?)` for every scratch worktree,
   gate dir and cache dir you create (`keep` for what a later loop needs, `disposable` for throwaway
   dirs). Closeout removes only registered clean landed worktrees and disposable dirs and lists the

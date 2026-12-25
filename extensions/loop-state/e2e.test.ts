@@ -239,7 +239,7 @@ test(`ordinary native resumes each retain their own identity and stay live past 
   mkdirSync(join(s.agentDir, "agents"), { recursive: true });
   writeFileSync(join(s.agentDir, "settings.json"), JSON.stringify({ packages: [PI_SUBAGENTS_PACKAGE_DIR], subagents: { agentExcludeDirs: ["~/.agents"] } }));
   writeFileSync(join(s.agentDir, "agents", "reviewer.md"),
-    ["---", "name: reviewer", "description: Test reviewer", "tools: bash", "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "", "worker"].join("\n"));
+    ["---", "name: reviewer", "description: Test reviewer", "tools: bash", "timeoutMs: 60000", "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "", "worker"].join("\n"));
   const block = (lane: string) => '```lane-return\n' + JSON.stringify({ v: 2, lane, status: "complete", sha: null, landed: false, check: "fixture", exit: 0 }) + '\n```';
   const observed = join(s.repo, "starts.jsonl");
   const completed = join(s.repo, "completions.jsonl");
@@ -272,14 +272,14 @@ sys.exit(result.returncode)
       let latest;
       pi.events.on("subagent:async-started", d => { latest = d.id; appendFileSync(${JSON.stringify(observed)}, JSON.stringify(d) + "\\n"); });
       pi.events.on("subagent:async-complete", d => appendFileSync(${JSON.stringify(completed)}, JSON.stringify(d) + "\\n"));
-      pi.on("tool_call", e => { if (e.toolName === "subagent" && e.input.id === "LATEST_TEST_RUN") e.input.id = latest; });
+      pi.on("tool_call", e => { if ((e.toolName === "subagent" || e.toolName === "subagent_resume") && e.input.id === "LATEST_TEST_RUN") e.input.id = latest; });
     };
   `);
   writeFileSync(s.stub, readFileSync(s.stub, "utf8").replace("export default function (pi) {", "export default function (pi) { install(pi);"));
   const script = writeFauxScript([
     { match: "SPAWN_ORIGINAL", once: true, toolCalls: [{ name: "subagent", args: { agent: "reviewer", task: "Lane: L1 · Task: T1 · Tier: guarded\nObjective: ORIGINAL_CHILD" } }] },
     ...([1, 2] as const).flatMap(index => [
-      { match: `ROOT_FOLLOWUP_${index}`, once: true, toolCalls: [{ name: "subagent", args: { action: "resume", id: "LATEST_TEST_RUN", timeoutMs: 30_000, message: index === 1 ? "FOLLOWUP_1" : "Lane: L2 · Task: T2 · Tier: guarded\nObjective: FOLLOWUP_2" } }] },
+      { match: `ROOT_FOLLOWUP_${index}`, once: true, toolCalls: [{ name: "subagent_resume", args: { id: "LATEST_TEST_RUN", options: { timeoutMs: 30_000 }, message: index === 1 ? "FOLLOWUP_1" : "Lane: L2 · Task: T2 · Tier: guarded\nObjective: FOLLOWUP_2" } }] },
       { match: `FOLLOWUP_${index}`, delayMs: 3000, text: block(index === 1 ? "L1" : "L2") },
     ]),
     { match: "ORIGINAL_CHILD", text: block("L1") },
