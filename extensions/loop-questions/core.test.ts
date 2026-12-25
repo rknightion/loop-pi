@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
+  addUnconfirmedReply,
   batchHeadline,
+  branchHasReply,
   checkUnattendedRun,
   dismissAllBatches,
   dismissOldestBatch,
+  draftFromAnswers,
   EMPTY_QUESTIONS_STATE,
   enqueueBatch,
   formatDismissedNote,
@@ -20,6 +23,8 @@ import {
   QUESTIONS_ENTRY_TYPE,
   removeBatch,
   restoreQuestionsState,
+  restoreUnconfirmedReply,
+  setBatchDraft,
   singleLine,
 } from "./core.ts";
 
@@ -240,4 +245,83 @@ test("checkUnattendedRun checks CLOSEOUT.md run folders and LOOP_PI_RUN_DIR, ign
     chmodSync(locked, 0o700);
     assert.equal(res.unattended, true);
   }
+});
+
+test("setBatchDraft and restoreQuestionsState persist drafts and openOther, prune orphans, and drop dismissed drafts", () => {
+  const norm = normalizeQuestions([
+    { id: "q1", header: "Env", question: "Where?", options: [{ label: "Staging" }, { label: "Prod" }] },
+    { id: "q2", header: "Note", question: "Note?", options: [{ label: "None" }] },
+  ]);
+  assert.equal(norm.ok, true);
+  if (!norm.ok) return;
+
+  const added = enqueueBatch(EMPTY_QUESTIONS_STATE, norm.questions, { batchId: "q-draft001" });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+
+  const withDraft = setBatchDraft(added.state, "q-draft001", {
+    currentTab: 1,
+    answers: {
+      q1: { id: "q1", header: "Env", selected: ["Prod"] },
+    },
+    openOther: { questionId: "q2", text: "wip text" },
+  });
+  assert.deepEqual(withDraft.drafts?.["q-draft001"]?.openOther, { questionId: "q2", text: "wip text" });
+  assert.equal(withDraft.drafts?.["q-draft001"]?.answers.q2, undefined);
+
+  const restored = restoreQuestionsState([
+    {
+      type: "custom",
+      customType: QUESTIONS_ENTRY_TYPE,
+      data: {
+        ...withDraft,
+        drafts: {
+          ...withDraft.drafts,
+          "q-orphan": { currentTab: 0, answers: {} },
+        },
+      },
+    },
+  ]);
+  assert.equal(restored.drafts?.["q-orphan"], undefined);
+  assert.deepEqual(restored.drafts?.["q-draft001"], withDraft.drafts?.["q-draft001"]);
+
+  const dismissed = removeBatch(withDraft, "q-draft001").state;
+  assert.deepEqual(dismissed, EMPTY_QUESTIONS_STATE);
+});
+
+test("unconfirmed replies survive reload unless seen in a user message on the branch", () => {
+  const norm = normalizeQuestions([{ id: "q1", header: "Env", question: "Where?", options: [{ label: "Prod" }] }]);
+  assert.equal(norm.ok, true);
+  if (!norm.ok) return;
+
+  const batch = { batchId: "q-unconf01", createdAt: "2026-12-25T10:00:00.000Z", questions: norm.questions };
+  const answers = [{ id: "q1", header: "Env", selected: ["Prod"] }];
+  const replyText = formatReplyEnvelope(batch, answers);
+  const withUnconfirmed = addUnconfirmedReply(EMPTY_QUESTIONS_STATE, {
+    batch,
+    draft: draftFromAnswers(batch, answers),
+    text: replyText,
+  });
+
+  // Assistant quoting the reply tag does NOT count as delivered user input.
+  const assistantOnly = restoreQuestionsState([
+    { type: "custom", customType: QUESTIONS_ENTRY_TYPE, data: withUnconfirmed },
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: replyText }] } },
+  ]);
+  assert.equal(assistantOnly.unconfirmed?.length, 1);
+
+  // Restoring unconfirmed moves batch back to pending with its draft.
+  const recovered = restoreUnconfirmedReply(assistantOnly, "q-unconf01");
+  assert.equal(recovered.state.unconfirmed, undefined);
+  assert.equal(recovered.state.pending.length, 1);
+  assert.deepEqual(recovered.state.drafts?.["q-unconf01"]?.answers.q1?.selected, ["Prod"]);
+
+  // Once a user message carrying the batch id is on the branch, unconfirmed is dropped.
+  const entriesWithUser = [
+    { type: "custom", customType: QUESTIONS_ENTRY_TYPE, data: withUnconfirmed },
+    { type: "message", message: { role: "user", content: [{ type: "text", text: replyText }] } },
+  ];
+  assert.equal(branchHasReply(entriesWithUser, "q-unconf01"), true);
+  const afterUser = restoreQuestionsState(entriesWithUser);
+  assert.deepEqual(afterUser, EMPTY_QUESTIONS_STATE);
 });

@@ -50,14 +50,28 @@ export interface QuestionAnswer {
   otherText?: string;
 }
 
+export interface QuestionOpenOther {
+  questionId: string;
+  text: string;
+}
+
 export interface QuestionDraft {
   currentTab: number;
   answers: Record<string, QuestionAnswer>;
+  openOther?: QuestionOpenOther;
+}
+
+export interface UnconfirmedReply {
+  batch: QuestionBatch;
+  draft: QuestionDraft;
+  text: string;
 }
 
 export interface QuestionsState {
   v: 1;
   pending: QuestionBatch[];
+  drafts?: Record<string, QuestionDraft>;
+  unconfirmed?: UnconfirmedReply[];
 }
 
 export interface PendingQuestionsSummary {
@@ -171,6 +185,32 @@ export function normalizeQuestions(raw: unknown): NormalizeResult {
   return { ok: true, questions };
 }
 
+function buildQuestionsState(
+  pending: QuestionBatch[],
+  drafts?: Record<string, QuestionDraft>,
+  unconfirmed?: UnconfirmedReply[],
+): QuestionsState {
+  let keptDrafts: Record<string, QuestionDraft> | undefined;
+  if (drafts && pending.length > 0) {
+    const pendingIds = new Set(pending.map((b) => b.batchId));
+    for (const [batchId, draft] of Object.entries(drafts)) {
+      if (!pendingIds.has(batchId)) continue;
+      if (!keptDrafts) keptDrafts = {};
+      keptDrafts[batchId] = draft;
+    }
+  }
+  const keptUnconfirmed = unconfirmed && unconfirmed.length > 0 ? unconfirmed : undefined;
+  if (pending.length === 0 && !keptDrafts && !keptUnconfirmed) {
+    return EMPTY_QUESTIONS_STATE;
+  }
+  return {
+    v: 1,
+    pending,
+    ...(keptDrafts ? { drafts: keptDrafts } : {}),
+    ...(keptUnconfirmed ? { unconfirmed: keptUnconfirmed } : {}),
+  };
+}
+
 export function enqueueBatch(
   state: QuestionsState,
   questions: QuestionItem[],
@@ -189,7 +229,7 @@ export function enqueueBatch(
   };
   return {
     ok: true,
-    state: { v: 1, pending: [...state.pending, batch] },
+    state: buildQuestionsState([...state.pending, batch], state.drafts, state.unconfirmed),
     batch,
   };
 }
@@ -202,7 +242,7 @@ export function removeBatch(
   if (index === -1) return { state, removed: null };
   const removed = state.pending[index];
   const pending = [...state.pending.slice(0, index), ...state.pending.slice(index + 1)];
-  return { state: { v: 1, pending }, removed };
+  return { state: buildQuestionsState(pending, state.drafts, state.unconfirmed), removed };
 }
 
 export function dismissOldestBatch(
@@ -210,42 +250,262 @@ export function dismissOldestBatch(
 ): { state: QuestionsState; removed: QuestionBatch | null } {
   if (state.pending.length === 0) return { state, removed: null };
   const [removed, ...rest] = state.pending;
-  return { state: { v: 1, pending: rest }, removed };
+  return { state: buildQuestionsState(rest, state.drafts, state.unconfirmed), removed };
 }
 
 export function dismissAllBatches(
   state: QuestionsState,
 ): { state: QuestionsState; removed: QuestionBatch[] } {
   if (state.pending.length === 0) return { state, removed: [] };
-  return { state: EMPTY_QUESTIONS_STATE, removed: [...state.pending] };
+  return {
+    state: buildQuestionsState([], undefined, state.unconfirmed),
+    removed: [...state.pending],
+  };
 }
 
-function isValidBatch(raw: unknown): raw is QuestionBatch {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-  const b = raw as { batchId?: unknown; createdAt?: unknown; questions?: unknown };
-  if (typeof b.batchId !== "string" || b.batchId.trim() === "") return false;
-  if (typeof b.createdAt !== "string" || b.createdAt.trim() === "") return false;
-  const norm = normalizeQuestions(b.questions);
-  return norm.ok;
+function sanitizeDraft(raw: unknown, batch: QuestionBatch): QuestionDraft | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const d = raw as { currentTab?: unknown; answers?: unknown; openOther?: unknown };
+  const directSubmit = batch.questions.length === 1 && !batch.questions[0].multiSelect;
+  const maxTab = directSubmit ? 0 : batch.questions.length;
+  const rawTab = typeof d.currentTab === "number" && Number.isFinite(d.currentTab) ? Math.floor(d.currentTab) : 0;
+  const currentTab = Math.min(Math.max(0, rawTab), maxTab);
+
+  const answers: Record<string, QuestionAnswer> = {};
+  if (d.answers && typeof d.answers === "object" && !Array.isArray(d.answers)) {
+    const rawAnswers = d.answers as Record<string, unknown>;
+    for (const q of batch.questions) {
+      const candidate = rawAnswers[q.id];
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+      const a = candidate as { selected?: unknown; otherText?: unknown };
+      const selected: string[] = [];
+      if (Array.isArray(a.selected)) {
+        const seen = new Set<string>();
+        for (const item of a.selected) {
+          if (typeof item !== "string" || seen.has(item)) continue;
+          seen.add(item);
+          selected.push(item);
+          if (!q.multiSelect) break;
+        }
+      }
+      const otherText = typeof a.otherText === "string" && a.otherText.trim() !== "" ? a.otherText : undefined;
+      if (selected.length === 0 && otherText === undefined) continue;
+      answers[q.id] = {
+        id: q.id,
+        header: q.header,
+        selected,
+        ...(otherText !== undefined ? { otherText } : {}),
+      };
+    }
+  }
+
+  let openOther: QuestionOpenOther | undefined;
+  if (d.openOther && typeof d.openOther === "object" && !Array.isArray(d.openOther)) {
+    const oo = d.openOther as { questionId?: unknown; text?: unknown };
+    if (
+      typeof oo.questionId === "string" &&
+      typeof oo.text === "string" &&
+      batch.questions.some((q) => q.id === oo.questionId)
+    ) {
+      openOther = { questionId: oo.questionId, text: oo.text };
+    }
+  }
+
+  if (currentTab === 0 && Object.keys(answers).length === 0 && openOther === undefined) {
+    return null;
+  }
+  return {
+    currentTab,
+    answers,
+    ...(openOther ? { openOther } : {}),
+  };
 }
 
-/** Restore the latest persisted QuestionsState from active-branch session entries. */
-export function restoreQuestionsState(
-  entries: readonly { type?: unknown; customType?: unknown; data?: unknown }[],
+export function setBatchDraft(
+  state: QuestionsState,
+  batchId: string,
+  draft: QuestionDraft | null | undefined,
 ): QuestionsState {
+  const batch = state.pending.find((b) => b.batchId === batchId);
+  if (!batch) return state;
+  const nextDrafts: Record<string, QuestionDraft> = { ...(state.drafts ?? {}) };
+  const clean = draft ? sanitizeDraft(draft, batch) : null;
+  if (clean) nextDrafts[batchId] = clean;
+  else delete nextDrafts[batchId];
+  return buildQuestionsState(state.pending, nextDrafts, state.unconfirmed);
+}
+
+export function draftFromAnswers(batch: QuestionBatch, answers: readonly QuestionAnswer[]): QuestionDraft {
+  const byId = new Map(answers.map((a) => [a.id, a]));
+  const record: Record<string, QuestionAnswer> = {};
+  for (const q of batch.questions) {
+    const ans = byId.get(q.id);
+    if (!ans) continue;
+    const otherText = typeof ans.otherText === "string" && ans.otherText.trim() !== "" ? ans.otherText : undefined;
+    if (ans.selected.length === 0 && otherText === undefined) continue;
+    record[q.id] = {
+      id: q.id,
+      header: q.header,
+      selected: [...ans.selected],
+      ...(otherText !== undefined ? { otherText } : {}),
+    };
+  }
+  return { currentTab: 0, answers: record };
+}
+
+export function addUnconfirmedReply(state: QuestionsState, reply: UnconfirmedReply): QuestionsState {
+  const existing = (state.unconfirmed ?? []).filter((u) => u.batch.batchId !== reply.batch.batchId);
+  return buildQuestionsState(state.pending, state.drafts, [...existing, reply]);
+}
+
+export function removeUnconfirmedReply(
+  state: QuestionsState,
+  batchId: string,
+): { state: QuestionsState; removed: UnconfirmedReply | null } {
+  const current = state.unconfirmed ?? [];
+  const index = current.findIndex((u) => u.batch.batchId === batchId);
+  if (index === -1) return { state, removed: null };
+  const removed = current[index];
+  const nextUnconfirmed = [...current.slice(0, index), ...current.slice(index + 1)];
+  return {
+    state: buildQuestionsState(state.pending, state.drafts, nextUnconfirmed),
+    removed,
+  };
+}
+
+export function restoreUnconfirmedReply(
+  state: QuestionsState,
+  batchId: string,
+): { state: QuestionsState; restored: UnconfirmedReply | null } {
+  const current = state.unconfirmed ?? [];
+  const index = current.findIndex((u) => u.batch.batchId === batchId);
+  if (index === -1) return { state, restored: null };
+  const restored = current[index];
+  const nextUnconfirmed = [...current.slice(0, index), ...current.slice(index + 1)];
+  const alreadyPending = state.pending.some((b) => b.batchId === batchId);
+  const nextPending = alreadyPending ? state.pending : [restored.batch, ...state.pending];
+  const nextDrafts: Record<string, QuestionDraft> = { ...(state.drafts ?? {}) };
+  const cleanDraft = sanitizeDraft(restored.draft, restored.batch);
+  if (cleanDraft) nextDrafts[batchId] = cleanDraft;
+  return {
+    state: buildQuestionsState(nextPending, nextDrafts, nextUnconfirmed),
+    restored,
+  };
+}
+
+function parseValidBatch(raw: unknown): QuestionBatch | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const b = raw as { batchId?: unknown; createdAt?: unknown; questions?: unknown };
+  if (typeof b.batchId !== "string" || b.batchId.trim() === "") return null;
+  if (typeof b.createdAt !== "string" || b.createdAt.trim() === "") return null;
+  const norm = normalizeQuestions(b.questions);
+  if (!norm.ok) return null;
+  return { batchId: b.batchId, createdAt: b.createdAt, questions: norm.questions };
+}
+
+export function extractMessageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const part of content) {
+    if (part && typeof part === "object" && (part as { type?: unknown }).type === "text") {
+      const text = (part as { text?: unknown }).text;
+      if (typeof text === "string") parts.push(text);
+    }
+  }
+  return parts.join("\n");
+}
+
+export function extractReplyBatchIds(text: string): string[] {
+  const ids: string[] = [];
+  for (const match of text.matchAll(/<loop_pi_question_reply batch="([^"]+)">/g)) {
+    if (match[1]) ids.push(match[1]);
+  }
+  return ids;
+}
+
+export function findDeliveredReplyBatchIds(
+  entries: readonly { type?: unknown; message?: unknown }[],
+): Set<string> {
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry?.type !== "message") continue;
+    const msg = entry.message as { role?: unknown; content?: unknown } | null | undefined;
+    if (msg?.role !== "user") continue;
+    const text = extractMessageText(msg.content);
+    for (const id of extractReplyBatchIds(text)) {
+      seen.add(id);
+    }
+  }
+  return seen;
+}
+
+export function branchHasReply(
+  entries: readonly { type?: unknown; message?: unknown }[],
+  batchId: string,
+): boolean {
+  const needle = `<loop_pi_question_reply batch="${batchId}">`;
+  for (const entry of entries) {
+    if (entry?.type !== "message") continue;
+    const msg = entry.message as { role?: unknown; content?: unknown } | null | undefined;
+    if (msg?.role !== "user") continue;
+    if (extractMessageText(msg.content).includes(needle)) return true;
+  }
+  return false;
+}
+
+/** Restore the latest persisted QuestionsState (pending batches, drafts, and unconfirmed replies) from active-branch session entries. */
+export function restoreQuestionsState(
+  entries: readonly { type?: unknown; customType?: unknown; data?: unknown; message?: unknown }[],
+): QuestionsState {
+  const deliveredIds = findDeliveredReplyBatchIds(entries);
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry?.type !== "custom" || entry.customType !== QUESTIONS_ENTRY_TYPE) continue;
-    const data = entry.data as { v?: unknown; pending?: unknown } | null | undefined;
+    const data = entry.data as {
+      v?: unknown;
+      pending?: unknown;
+      drafts?: unknown;
+      unconfirmed?: unknown;
+    } | null | undefined;
     if (!data || data.v !== 1 || !Array.isArray(data.pending)) return EMPTY_QUESTIONS_STATE;
+
     const pending: QuestionBatch[] = [];
     for (const raw of data.pending) {
-      if (!isValidBatch(raw)) continue;
-      const norm = normalizeQuestions(raw.questions);
-      if (norm.ok) pending.push({ batchId: raw.batchId, createdAt: raw.createdAt, questions: norm.questions });
+      const batch = parseValidBatch(raw);
+      if (batch) pending.push(batch);
       if (pending.length >= MAX_PENDING_BATCHES) break;
     }
-    return { v: 1, pending };
+
+    const drafts: Record<string, QuestionDraft> = {};
+    if (data.drafts && typeof data.drafts === "object" && !Array.isArray(data.drafts)) {
+      const rawDrafts = data.drafts as Record<string, unknown>;
+      for (const batch of pending) {
+        const clean = sanitizeDraft(rawDrafts[batch.batchId], batch);
+        if (clean) drafts[batch.batchId] = clean;
+      }
+    }
+
+    const pendingIds = new Set(pending.map((b) => b.batchId));
+    const unconfirmed: UnconfirmedReply[] = [];
+    if (Array.isArray(data.unconfirmed)) {
+      const seenUnconfirmed = new Set<string>();
+      for (const rawItem of data.unconfirmed) {
+        if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+        const item = rawItem as { batch?: unknown; draft?: unknown; text?: unknown };
+        const batch = parseValidBatch(item.batch);
+        if (!batch) continue;
+        if (deliveredIds.has(batch.batchId) || pendingIds.has(batch.batchId) || seenUnconfirmed.has(batch.batchId)) {
+          continue;
+        }
+        if (typeof item.text !== "string" || item.text.trim() === "") continue;
+        seenUnconfirmed.add(batch.batchId);
+        const draft = sanitizeDraft(item.draft, batch) ?? { currentTab: 0, answers: {} };
+        unconfirmed.push({ batch, draft, text: item.text });
+      }
+    }
+
+    return buildQuestionsState(pending, drafts, unconfirmed);
   }
   return EMPTY_QUESTIONS_STATE;
 }

@@ -15,14 +15,20 @@ import { type Static, Type } from "typebox";
 import { captureTui } from "../loop-status/program-status.ts";
 import { DeliveryQueue } from "../loop-wait/core.ts";
 import {
+  addUnconfirmedReply,
   batchHeadline,
+  branchHasReply,
   CHANGED_CHANNEL,
   checkUnattendedRun,
   DISMISSED_MESSAGE_TYPE,
   dismissAllBatches,
   dismissOldestBatch,
+  draftFromAnswers,
   EMPTY_QUESTIONS_STATE,
   enqueueBatch,
+  extractMessageText,
+  extractReplyBatchIds,
+  findDeliveredReplyBatchIds,
   formatDismissedNote,
   formatReplyEnvelope,
   formatSyncAnswerText,
@@ -37,10 +43,12 @@ import {
   QUESTIONS_ENTRY_TYPE,
   type QuestionAnswer,
   type QuestionBatch,
-  type QuestionDraft,
   type QuestionsState,
   removeBatch,
+  removeUnconfirmedReply,
   restoreQuestionsState,
+  restoreUnconfirmedReply,
+  setBatchDraft,
   singleLine,
   WIDGET_KEY,
 } from "./core.ts";
@@ -92,16 +100,18 @@ type ChangedReason = "queued" | "answered" | "dismissed" | "restored" | "sync-st
 interface QueuedReply {
   batchId: string;
   text: string;
-  retries: number;
 }
 
 export interface LoopQuestionsDeps {
   runDir?: () => string | undefined;
   flushRetryDelaysMs?: readonly number[];
+  confirmDelayMs?: number;
+  maxConfirmAttempts?: number;
 }
 
 const DEFAULT_FLUSH_RETRY_DELAYS_MS = [0, 20, 50, 100, 250];
-const MAX_DELIVERY_RETRIES = 5;
+const DEFAULT_CONFIRM_DELAY_MS = 1000;
+const DEFAULT_MAX_CONFIRM_ATTEMPTS = 2;
 const OVERLAY_OPTIONS = {
   width: "85%" as const,
   maxHeight: "80%" as const,
@@ -118,6 +128,8 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
 
   const runDir = deps.runDir ?? (() => process.env.LOOP_PI_RUN_DIR || undefined);
   const flushDelays = deps.flushRetryDelaysMs ?? DEFAULT_FLUSH_RETRY_DELAYS_MS;
+  const confirmDelayMs = Math.max(1, deps.confirmDelayMs ?? DEFAULT_CONFIRM_DELAY_MS);
+  const maxConfirmAttempts = Math.max(1, deps.maxConfirmAttempts ?? DEFAULT_MAX_CONFIRM_ATTEMPTS);
 
   let state: QuestionsState = EMPTY_QUESTIONS_STATE;
   let liveCtx: ExtensionContext | null = null;
@@ -127,10 +139,14 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
   let treeBusy = false;
   let overlayOpen = false;
   let overlayScheduled = false;
+  let branchGeneration = 0;
   let closeAsyncOverlay: (() => void) | null = null;
   let activeSyncQuestion: { headline: string; cancel: () => void } | null = null;
-  const drafts = new Map<string, QuestionDraft>();
   const flushTimers = new Set<ReturnType<typeof setTimeout>>();
+  const confirmTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const attemptCounts = new Map<string, number>();
+  const confirmedBatchIds = new Set<string>();
+  const emittedOwnerInputIds = new Set<string>();
 
   const ensureTui = (ctx: ExtensionContext | null): TUI | null => {
     if (cachedTui) return cachedTui;
@@ -210,6 +226,11 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     flushTimers.clear();
   };
 
+  const clearConfirmTimers = (): void => {
+    for (const timer of confirmTimers.values()) clearTimeout(timer);
+    confirmTimers.clear();
+  };
+
   const canDeliver = (): boolean => {
     if (compacting) return false;
     if (treeBusy) {
@@ -218,6 +239,109 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       else return false;
     }
     return true;
+  };
+
+  const isSeenInSession = (batchId: string): boolean => {
+    if (confirmedBatchIds.has(batchId)) return true;
+    const entries = liveCtx?.sessionManager?.getBranch?.();
+    if (Array.isArray(entries) && branchHasReply(entries, batchId)) {
+      confirmedBatchIds.add(batchId);
+      return true;
+    }
+    return false;
+  };
+
+  const confirmReply = (batchId: string): void => {
+    confirmedBatchIds.add(batchId);
+    const timer = confirmTimers.get(batchId);
+    if (timer) {
+      clearTimeout(timer);
+      confirmTimers.delete(batchId);
+    }
+    attemptCounts.delete(batchId);
+    deliveryQueue.removePending((item) => item.batchId === batchId);
+    const { state: next, removed } = removeUnconfirmedReply(state, batchId);
+    if (removed) {
+      state = next;
+      persist();
+    }
+  };
+
+  const restoreFailedReply = (batchId: string, reason: string): void => {
+    const timer = confirmTimers.get(batchId);
+    if (timer) {
+      clearTimeout(timer);
+      confirmTimers.delete(batchId);
+    }
+    attemptCounts.delete(batchId);
+    emittedOwnerInputIds.delete(batchId);
+    deliveryQueue.removePending((item) => item.batchId === batchId);
+    const { state: next, restored } = restoreUnconfirmedReply(state, batchId);
+    if (!restored) return;
+    state = next;
+    persist();
+    syncBanner(liveCtx);
+    emitChanged("restored");
+    if (liveCtx?.hasUI) {
+      try {
+        liveCtx.ui.notify(
+          `Answer for batch ${batchId} was not delivered (${reason}); restored to pending questions.`,
+          "warning",
+        );
+      } catch {
+        // Ignore notify errors during teardown.
+      }
+    }
+  };
+
+  const scheduleConfirmCheck = (batchId: string): void => {
+    const existing = confirmTimers.get(batchId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      confirmTimers.delete(batchId);
+      verifyOrRetryReply(batchId);
+    }, confirmDelayMs);
+    timer.unref?.();
+    confirmTimers.set(batchId, timer);
+  };
+
+  const verifyOrRetryReply = (batchId: string, opts: { aborted?: boolean } = {}): void => {
+    const entry = state.unconfirmed?.find((u) => u.batch.batchId === batchId);
+    if (!entry) return;
+    if (isSeenInSession(batchId)) {
+      confirmReply(batchId);
+      return;
+    }
+    if (deliveryQueue.pendingMatching((item) => item.batchId === batchId).length > 0) {
+      return;
+    }
+    if (opts.aborted) {
+      restoreFailedReply(batchId, "run aborted");
+      return;
+    }
+    // Never resend while compaction/tree is running, the agent is streaming, or pi holds a queued steer message.
+    if (
+      compacting ||
+      treeBusy ||
+      liveCtx?.isIdle?.() === false ||
+      liveCtx?.hasPendingMessages?.() === true
+    ) {
+      return;
+    }
+    const attempts = attemptCounts.get(batchId) ?? 0;
+    if (attempts < maxConfirmAttempts) {
+      deliveryQueue.send({ batchId, text: entry.text });
+      return;
+    }
+    restoreFailedReply(batchId, "delivery not confirmed");
+  };
+
+  const reconcileUnconfirmed = (opts: { aborted?: boolean } = {}): void => {
+    const list = state.unconfirmed;
+    if (!list || list.length === 0) return;
+    for (const entry of [...list]) {
+      verifyOrRetryReply(entry.batch.batchId, opts);
+    }
   };
 
   const scheduleFlush = (): void => {
@@ -231,37 +355,40 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     }
   };
 
+  const emitOwnerInputOnce = (batchId: string): void => {
+    if (emittedOwnerInputIds.has(batchId)) return;
+    emittedOwnerInputIds.add(batchId);
+    try {
+      pi.events.emit(OWNER_INPUT_CHANNEL, { source: "loop-questions", batchId });
+    } catch {
+      // A listener error must never block reply delivery.
+    }
+  };
+
   const deliveryQueue = new DeliveryQueue<QueuedReply>({
     isIdle: canDeliver,
     deliver: (item) => {
-      let emittedOwnerInput = false;
-      const emitOwnerInput = () => {
-        if (emittedOwnerInput) return;
-        emittedOwnerInput = true;
-        try {
-          pi.events.emit(OWNER_INPUT_CHANNEL, { source: "loop-questions", batchId: item.batchId });
-        } catch {
-          // A listener error must never block reply delivery.
-        }
-      };
+      if (isSeenInSession(item.batchId)) {
+        confirmReply(item.batchId);
+        return;
+      }
+      attemptCounts.set(item.batchId, (attemptCounts.get(item.batchId) ?? 0) + 1);
+      emitOwnerInputOnce(item.batchId);
       // "steer" lands after the current turn's tool calls, before the next model request, so a root that
       // keeps calling tools still sees the answer; "followUp" would wait until it stopped calling tools.
-      // Both go through pi's prompt() path, so steer throws the same compaction/branch errors as followUp
-      // and this retry matches them unchanged. Idle, either mode starts a turn.
-      const requeueIfTransient = (error: unknown): void => {
-        const message = error instanceof Error ? error.message : String(error);
-        if (item.retries < MAX_DELIVERY_RETRIES && /compaction|branch/i.test(message)) {
-          deliveryQueue.restore([{ ...item, retries: item.retries + 1 }]);
-          scheduleFlush();
-        }
-      };
+      // In pi 1.10.0, pi.sendUserMessage returns void and catches prompt errors internally, so delivery
+      // recovery confirms the user message via session events/transcript instead of relying on a promise.
       try {
         const pending = pi.sendUserMessage(item.text, { deliverAs: "steer" });
-        emitOwnerInput();
-        void Promise.resolve(pending).catch(requeueIfTransient);
-      } catch (error) {
-        requeueIfTransient(error);
+        void Promise.resolve(pending).catch(() => {});
+      } catch {
+        // Handled uniformly by session-confirmation tracking below.
       }
+      if (isSeenInSession(item.batchId)) {
+        confirmReply(item.batchId);
+        return;
+      }
+      scheduleConfirmCheck(item.batchId);
     },
   });
 
@@ -302,6 +429,7 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     while (state.pending.length > 0 && !activeSyncQuestion && liveCtx) {
       const batch = state.pending[0];
       const batchCount = state.pending.length;
+      const generation = branchGeneration;
       overlayOpen = true;
       let outcome: OverlayOutcome;
       try {
@@ -314,14 +442,16 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
                 mode: "async",
                 batchIndex: 0,
                 batchCount,
-                initialDraft: drafts.get(batch.batchId),
+                initialDraft: state.drafts?.[batch.batchId],
               },
               tui,
               theme,
               done,
             );
             closeAsyncOverlay = () => {
-              done({ action: "minimise", draft: component.getDraft() });
+              const draft = component.getDraft();
+              component.dispose();
+              done({ action: "minimise", draft });
             };
             return component;
           },
@@ -335,11 +465,12 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       }
       overlayOpen = false;
       closeAsyncOverlay = null;
-      if (!liveCtx) return;
+      if (!liveCtx || generation !== branchGeneration) return;
 
       if (outcome.action === "minimise") {
         if (state.pending.some((b) => b.batchId === batch.batchId)) {
-          drafts.set(batch.batchId, outcome.draft);
+          state = setBatchDraft(state, batch.batchId, outcome.draft);
+          persist();
         }
         syncBanner(liveCtx ?? ctx);
         return;
@@ -348,7 +479,6 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       if (outcome.action === "dismiss") {
         const { state: next, removed } = removeBatch(state, batch.batchId);
         state = next;
-        drafts.delete(batch.batchId);
         if (removed) {
           persist();
           syncBanner(liveCtx ?? ctx);
@@ -361,15 +491,19 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       // Submitted
       const { state: next, removed } = removeBatch(state, batch.batchId);
       state = next;
-      drafts.delete(batch.batchId);
       if (removed) {
+        const replyText = formatReplyEnvelope(removed, outcome.answers);
+        state = addUnconfirmedReply(state, {
+          batch: removed,
+          draft: draftFromAnswers(removed, outcome.answers),
+          text: replyText,
+        });
         persist();
         syncBanner(liveCtx ?? ctx);
         emitChanged("answered");
         deliveryQueue.send({
           batchId: removed.batchId,
-          text: formatReplyEnvelope(removed, outcome.answers),
-          retries: 0,
+          text: replyText,
         });
       }
     }
@@ -387,13 +521,51 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
   };
 
   const restoreFromBranch = (ctx: ExtensionContext): void => {
+    branchGeneration++;
     liveCtx = ctx;
+    clearConfirmTimers();
+    attemptCounts.clear();
+    emittedOwnerInputIds.clear();
+    confirmedBatchIds.clear();
+    deliveryQueue.removePending(() => true);
     if (closeAsyncOverlay) closeAsyncOverlay();
-    drafts.clear();
+
     const entries = ctx.sessionManager?.getBranch?.() ?? [];
+    for (const id of findDeliveredReplyBatchIds(entries)) {
+      confirmedBatchIds.add(id);
+    }
     state = restoreQuestionsState(entries);
+
+    if (state.unconfirmed && state.unconfirmed.length > 0) {
+      const recovered = [...state.unconfirmed];
+      for (const item of recovered) {
+        state = restoreUnconfirmedReply(state, item.batch.batchId).state;
+      }
+      persist();
+      if (ctx.hasUI) {
+        try {
+          ctx.ui.notify(
+            `Recovered ${recovered.length} undelivered question answer(s) into pending questions.`,
+            "warning",
+          );
+        } catch {
+          // Ignore notify errors.
+        }
+      }
+    }
+
     syncBanner(ctx);
     emitChanged("restored");
+  };
+
+  const recordUserMessage = (message: unknown): void => {
+    if (!message || typeof message !== "object") return;
+    const msg = message as { role?: unknown; content?: unknown };
+    if (msg.role !== "user") return;
+    const text = extractMessageText(msg.content);
+    for (const batchId of extractReplyBatchIds(text)) {
+      confirmReply(batchId);
+    }
   };
 
   // --- Cross-extension contract ---
@@ -426,6 +598,7 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       () => {
         treeBusy = false;
         scheduleFlush();
+        reconcileUnconfirmed();
       },
       { once: true },
     );
@@ -446,6 +619,7 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       () => {
         compacting = false;
         scheduleFlush();
+        reconcileUnconfirmed();
       },
       { once: true },
     );
@@ -455,12 +629,30 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     liveCtx = ctx;
     compacting = false;
     scheduleFlush();
+    reconcileUnconfirmed();
   });
 
   pi.on("session_compact_failed", (_event, ctx) => {
     liveCtx = ctx;
     compacting = false;
     scheduleFlush();
+    reconcileUnconfirmed();
+  });
+
+  pi.on("message_start", (event, ctx) => {
+    liveCtx = ctx;
+    recordUserMessage((event as { message?: unknown } | undefined)?.message);
+  });
+
+  pi.on("message_end", (event, ctx) => {
+    liveCtx = ctx;
+    recordUserMessage((event as { message?: unknown } | undefined)?.message);
+  });
+
+  pi.on("agent_settled", (event, ctx) => {
+    liveCtx = ctx;
+    const aborted = (event as { aborted?: unknown } | undefined)?.aborted === true;
+    reconcileUnconfirmed({ aborted });
   });
 
   pi.on("ui_prompt_start", () => {
@@ -472,7 +664,12 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
   });
 
   pi.on("session_shutdown", () => {
+    branchGeneration++;
     clearFlushTimers();
+    clearConfirmTimers();
+    attemptCounts.clear();
+    confirmedBatchIds.clear();
+    emittedOwnerInputIds.clear();
     deliveryQueue.removePending(() => true);
     activeSyncQuestion?.cancel();
     activeSyncQuestion = null;
@@ -481,7 +678,6 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     overlayOpen = false;
     overlayScheduled = false;
     state = EMPTY_QUESTIONS_STATE;
-    drafts.clear();
     piPromptActive = false;
     compacting = false;
     treeBusy = false;
@@ -769,7 +965,6 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
           ctx.ui.notify("No pending questions.", "info");
           return;
         }
-        drafts.delete(removed.batchId);
         persist();
         syncBanner(ctx);
         sendDismissedNotice([removed]);
@@ -784,7 +979,6 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
           ctx.ui.notify("No pending questions.", "info");
           return;
         }
-        drafts.clear();
         persist();
         syncBanner(ctx);
         sendDismissedNotice(removed);

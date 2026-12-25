@@ -277,6 +277,15 @@ test(
     // The reply landed while the chain was still running, so the chain's own tail never ran.
     assert.equal(requests.some((line) => line.includes(`CHAIN_OUT_${chainLength}`)), false);
     assert.ok(requests.some((line) => line.includes("CHAIN_OUT_99")));
+    // Verify the queued steering reply appears once in the conversation history (never resent while waiting behind sleep 2).
+    const firstBatchMatch = requests[firstWithReply].match(/<loop_pi_question_reply batch=\\"(q-[0-9a-f]{8})\\">/);
+    assert.ok(firstBatchMatch, "expected batch id in logged steer request");
+    const lastRequest = requests.at(-1) ?? "";
+    assert.equal(
+      lastRequest.split(firstBatchMatch[0]).length - 1,
+      1,
+      "queued steering reply must appear exactly once in conversation history",
+    );
   },
 );
 

@@ -1243,3 +1243,93 @@ test("AC4: minimised draft persists across session_start on same branch; dismiss
   assert.equal(afterSubmitState?.pending?.length ?? 0, 0);
   assert.equal(Object.keys(afterSubmitState?.drafts ?? {}).length, 0);
 });
+
+test("queued steering reply while streaming is not resent before delivery, and aborted run restores batch and draft", async () => {
+  // 1. Streaming + hasPendingMessages holds off resend across confirmDelayMs ticks until message_start arrives.
+  const h1 = createHarness({
+    runDir: "/tmp/run-queued-steer",
+    sendUserMessageMode: "drop-void",
+    isIdle: false,
+    hasPendingMessages: true,
+    confirmDelayMs: 5,
+  });
+  await h1.fire("session_start");
+  await h1.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+
+  h1.customCalls[0].sendKey("1");
+  await sleep(40);
+  assert.equal(h1.sentUserMessages.length, 1, "must not resend while reply is queued in pi steering queue");
+  assert.equal(h1.notifications.filter((n) => n.type === "warning").length, 0);
+
+  // Now pi drains steering and emits message_start.
+  h1.setHasPendingMessages(false);
+  h1.setIdle(true);
+  await h1.fire("message_start", { message: { role: "user", content: [{ type: "text", text: String(h1.sentUserMessages[0].content) }] } });
+  await h1.fire("agent_settled", { aborted: false });
+  await sleep(20);
+  assert.equal(h1.sentUserMessages.length, 1);
+  assert.equal(h1.query(), null);
+
+  // 2. If the run aborts before draining steering, agent_settled(aborted: true) restores batch + draft with warning.
+  const h2 = createHarness({
+    runDir: "/tmp/run-aborted-steer",
+    sendUserMessageMode: "drop-void",
+    isIdle: false,
+    hasPendingMessages: true,
+    confirmDelayMs: 5,
+  });
+  await h2.fire("session_start");
+  await h2.callAskUser({ questions: [SAMPLE_QUESTION] });
+  await flushMicrotasks();
+
+  h2.customCalls[0].sendKey("1");
+  await sleep(20);
+  assert.equal(h2.sentUserMessages.length, 1);
+
+  h2.setHasPendingMessages(false);
+  h2.setIdle(true);
+  await h2.fire("agent_settled", { aborted: true });
+  assert.equal(h2.query()?.batchCount, 1);
+  assert.ok(h2.notifications.some((n) => n.type === "warning"));
+});
+
+test("session_tree restores minimised drafts on target branch and drops them when switching away", async () => {
+  const h = createHarness({
+    runDir: "/tmp/run-tree-draft",
+    sendUserMessageMode: "deliver-void",
+    confirmDelayMs: 5,
+  });
+  await h.fire("session_start");
+
+  await h.callAskUser({
+    questions: [
+      { id: "q1", header: "Env", question: "Target env?", options: [{ label: "Staging" }, { label: "Prod" }] },
+      { id: "q2", header: "Confirm", question: "Proceed?", options: [{ label: "Yes" }] },
+    ],
+  });
+  await flushMicrotasks();
+  h.customCalls[0].sendKey("2");
+  h.customCalls[0].sendKey("\x1b");
+  await flushMicrotasks();
+
+  const savedBranch = h.ctx.sessionManager.getBranch() as Array<{ type: string; customType?: string; data?: unknown; message?: unknown }>;
+
+  // Switch to an empty branch -> clears pending & drafts.
+  h.setBranchEntries([]);
+  await h.fire("session_tree");
+  assert.equal(h.query(), null);
+
+  // Switch back to the branch with the minimised draft -> restores selection.
+  h.setBranchEntries(savedBranch);
+  await h.fire("session_tree");
+  assert.equal(h.query()?.batchCount, 1);
+  const shortcut = h.shortcuts.get("ctrl+q");
+  assert.ok(shortcut);
+  const reopen = shortcut.handler(h.ctx);
+  await flushMicrotasks();
+  h.customCalls[1].sendKey("\t");
+  assert.ok(flattenBox(h.customCalls[1].render(80)).includes("Env: Prod"));
+  h.customCalls[1].sendKey("\x1b");
+  await reopen;
+});
