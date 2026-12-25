@@ -239,7 +239,7 @@ test(`ordinary native resumes each retain their own identity and stay live past 
   mkdirSync(join(s.agentDir, "agents"), { recursive: true });
   writeFileSync(join(s.agentDir, "settings.json"), JSON.stringify({ packages: [PI_SUBAGENTS_PACKAGE_DIR], subagents: { agentExcludeDirs: ["~/.agents"] } }));
   writeFileSync(join(s.agentDir, "agents", "reviewer.md"),
-    ["---", "name: reviewer", "description: Test reviewer", "tools: bash", "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "", "worker"].join("\n"));
+    ["---", "name: reviewer", "description: Test reviewer", "tools: bash", "timeoutMs: 60000", "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "", "worker"].join("\n"));
   const block = (lane: string) => '```lane-return\n' + JSON.stringify({ v: 2, lane, status: "complete", sha: null, landed: false, check: "fixture", exit: 0 }) + '\n```';
   const observed = join(s.repo, "starts.jsonl");
   const completed = join(s.repo, "completions.jsonl");

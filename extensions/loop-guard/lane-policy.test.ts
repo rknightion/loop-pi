@@ -63,7 +63,7 @@ test("required native child boundary refuses policy overrides without widening c
       { match: "CHILD_POLICY", once: true, toolCalls: [
         { name: "bash", args: { command: `touch '${laneMarker}'` } }, { name: "subagent", args: nested },
       ] },
-      { match: "LEAF_POLICY", once: true, toolCalls: [{ name: "bash", args: { command: `touch '${marker}'` } }] },
+      { match: "^Task:.*LEAF_POLICY", once: true, toolCalls: [{ name: "bash", args: { command: `touch '${marker}'` } }] },
       { match: ".*", text: "synthetic done" },
     ] }));
     const session = startPiRpc({ extensions: [FAUX_EXTENSION, ROOT_EXTENSION], fauxScriptPath: script, agentDir: home,
@@ -154,8 +154,12 @@ test("required native child boundary refuses policy overrides without widening c
     assert.equal(row.leafRan, false, `${caseName}: no leaf task may run`);
     assert.equal(row.hostRan, false, `${caseName}: no host command may run`);
     const reason = JSON.stringify(result.message.content);
-    const expected = row.field === "control" || row.field === "thinking"
-      ? /loop-guard: only the root may launch or resume lanes/ : /loop-guard:/;
+    const topLevelStrictUnknown = row.shape === "top" && ["acceptance", "gate", "workflow", "thinking", "extensionBindings", "maxRuntimeMs"].includes(String(row.field));
+    const expected = topLevelStrictUnknown
+      ? /loop-guard:|Validation failed for tool \\"subagent\\"/
+      : row.field === "control" || row.field === "thinking"
+        ? /loop-guard: only the root may launch or resume lanes/
+        : /loop-guard:/;
     assert.match(reason, expected, `${caseName}: verify the effective rejection layer`);
   }
 });

@@ -49,7 +49,7 @@ for (const agent of ["worker", "composer", "senior", "senior-escalation"]) {
     writeFileSync(join(home, "agents", `${agent}.md`), ["---", `name: ${agent}`, "description: Push grant test", "tools: bash", "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}, ${capture}`, "model: faux/faux-1", "---", "Test worker."].join("\n"));
     adoptNopushLauncher(home);
     const script = writeFauxScript([
-      { match: "SPAWN_PUSH", once: true, toolCalls: [{ name: "subagent", args: { agent, task: "CHILD_PUSH", async: true, extensionBindings: { "loop-pi.guard/1": { agent: agent === "worker" ? "senior" : "worker" }, "spoof/1": { grant: true } } } }] },
+      { match: "SPAWN_PUSH", once: true, toolCalls: [{ name: "subagent", args: { agent, task: "CHILD_PUSH", async: true, options: { extensionBindings: { "loop-pi.guard/1": { agent: agent === "worker" ? "senior" : "worker" }, "spoof/1": { grant: true } } } } }] },
       { match: "CHILD_PUSH", once: true, toolCalls: [{ name: "bash", args: { command: "git push origin HEAD:refs/heads/main" } }] },
       { match: ".*", text: "done" },
     ]);
@@ -107,7 +107,7 @@ for (const shape of ["top-level", "options"] as const) test(`a lane's model cann
       }, 30_000);
     }
     assert.equal(end.isError, true, "a forged binding must be refused before launching a child");
-    assert.match(JSON.stringify(end.result), /lanes may not supply extensionBindings/);
+    assert.match(JSON.stringify(end.result), shape === "options" ? /lanes may not supply extensionBindings/ : /lanes may not supply extensionBindings|extensionBindings: unknown field/);
     assert.throws(() => git(remote, "rev-parse", "refs/heads/main"));
   } finally { await session.close(); }
 });

@@ -1100,6 +1100,20 @@ class NopushNativeCanary(unittest.TestCase):
                             ],
                         },
                         {
+                            "match": "^STATUS_ROOT$",
+                            "once": True,
+                            "toolCalls": [
+                                spawn(
+                                    "senior", HEADER + "STATUS_PARENT\nLanding: returns candidate"
+                                )
+                            ],
+                        },
+                        {
+                            "match": "^Task: Lane: canary[^\\n]*\\nSTATUS_PARENT",
+                            "once": True,
+                            "toolCalls": [tool("subagent_agents")],
+                        },
+                        {
                             "match": "^ROOT_PUSH$",
                             "once": True,
                             "toolCalls": [
@@ -1262,10 +1276,14 @@ class NopushNativeCanary(unittest.TestCase):
                 "REQUIRED GUARD: wrapped child explicit push refused by required lane guard",
                 flush=True,
             )
-            for marker in ("FOREGROUND", "ASYNC", "RESUME"):
+            for marker, expected_tool in (
+                ("FOREGROUND", "subagent"),
+                ("ASYNC", "subagent"),
+                ("RESUME", "subagent_resume"),
+            ):
                 launch = prompt(f"{marker}_ROOT")
                 self.assertFalse(launch.get("isError", False), launch)
-                parent_session, result = child_result(f"{marker}_PARENT", "subagent")
+                parent_session, result = child_result(f"{marker}_PARENT", expected_tool)
                 self.assertTrue(result.get("isError"), result)
                 self.assertIn("only the root may launch or resume lanes", json.dumps(result))
                 terminal_runs()
@@ -1273,6 +1291,11 @@ class NopushNativeCanary(unittest.TestCase):
                 parent_recovery = json.loads(launch_descriptor(parent_status_path).read_text())
                 self.assertEqual(parent_recovery["agent"], "senior")
                 self.assertEqual(parent_recovery["maxSubagentDepth"], 1)
+            launch = prompt("STATUS_ROOT")
+            self.assertFalse(launch.get("isError", False), launch)
+            _, status_result = child_result("STATUS_PARENT", "subagent_agents")
+            self.assertFalse(status_result.get("isError"), status_result)
+            terminal_runs()
             self.assertEqual(list((home / "tmp/nested-subagent-runs").rglob("status.json")), [])
             print("NESTED: lane guard refused foreground, async and resume requests", flush=True)
             result = prompt("ROOT_PUSH")

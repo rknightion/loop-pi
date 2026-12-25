@@ -135,7 +135,7 @@ test("a revived lane's bound report stays byte-identical and the repair block la
   const expected = Buffer.from(REPORT);
   const session = startPiRpc({
     extensions: [FAUX_EXTENSION, STATE_EXTENSION, s.stub],
-    fauxScriptPath: writeFauxScript(laneRules({ output: bound, outputMode: "file-only" }, REPORT, 1500)),
+    fauxScriptPath: writeFauxScript(laneRules({ output: bound, options: { outputMode: "file-only" } }, REPORT, 1500)),
     agentDir: s.agentDir, subagentTempRoot: freshDir("loop-state-repair-sub-"), cwd: s.repo,
     sessionArgs: [], extraArgs: ["--exclude-tools", "subagents_enable"], env: { LOOP_PI_RUN_DIR: runDir },
   });
@@ -190,7 +190,7 @@ test(`a root restarted into a fresh launcher run dir still records the repair ou
   const options = {
     extensions: [FAUX_EXTENSION, s.fastState, s.stub],
     // The repair outlives the first root process.
-    fauxScriptPath: writeFauxScript(laneRules({ output: bound, outputMode: "file-only" }, REPORT, 8000)),
+    fauxScriptPath: writeFauxScript(laneRules({ output: bound, options: { outputMode: "file-only" } }, REPORT, 8000)),
     agentDir: s.agentDir, subagentTempRoot: freshDir("loop-state-repair-sub-"), cwd: s.repo,
     extraArgs: ["--exclude-tools", "subagents_enable"],
   };

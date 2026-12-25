@@ -25,7 +25,8 @@ header line, Why, Done when, Scope, Others live in, Root-owned and a `Rules:` li
 - For changes in your isolated worktree, return the local commit as `sha` or a patch if the brief
   requests it. For a decision alone, return the reasoning and omit `sha`. Never push.
 - Do not launch or resume lanes. Only the root dispatches. If another lane is needed, tell the root
-  what it should do and why. Use `subagent` only for permitted management and control actions.
+  what it should do and why. Use `subagent_agents`, `subagent_status`, `subagent_steer`,
+  `subagent_stop` and `subagent_reply` only for permitted management and control actions.
 - You never write GitHub issues or the Project, and the Backlog only when your brief makes you a
   board lane. A status change or acceptance tick you want goes in your lane return (the optional
   `tracker` field); the root applies it.

@@ -78,7 +78,7 @@ for (const depthOverride of [undefined, "2"]) {
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [PI_SUBAGENTS_PACKAGE_DIR], defaultProjectTrust: "never", subagents: { disableBuiltins: true, agentExcludeDirs: ["~/.agents"] } }));
     // Give the fixture lane the native management tool even if shipped prompts or agent files change.
     for (const agent of ["senior", "worker"]) writeFileSync(join(agentDir, "agents", `${agent}.md`), [
-      "---", `name: ${agent}`, "description: Fixture lane", "tools: bash, subagent, subagent_resume, subagent_status", "extensions: []",
+      "---", `name: ${agent}`, "description: Fixture lane", "tools: bash, subagent", "extensions: []",
       `subagentOnlyExtensions: ${FAUX_EXTENSION}`, "model: faux/faux-1", "---", "Fixture.",
     ].join("\n"));
     adoptNopushLauncher(agentDir);
@@ -90,7 +90,7 @@ for (const depthOverride of [undefined, "2"]) {
         { match: "LANE_PROBE", once: true, toolCalls: [
           { name: "subagent", args: { agent: "worker", task: "NESTED_PROBE", async: true } },
           { name: "subagent_resume", args: { id: "fixture-run-not-present", message: "continue" } },
-          { name: "subagent_status", args: {} },
+          { name: "subagent_agents", args: {} },
           { name: "bash", args: { command: 'test "${LOOP_PI_SESSION_ID+x}" != x' } },
         ] },
         { match: ".*", text: "done" },
@@ -108,7 +108,7 @@ for (const depthOverride of [undefined, "2"]) {
         .flatMap(entry => readFileSync(join(entry.parentPath, entry.name), "utf8").trim().split("\n"))
         .map(line => JSON.parse(line).message)
         .filter(message => message?.role === "toolResult");
-      const results = tools.filter(message => ["subagent", "subagent_resume", "subagent_status"].includes(message.toolName));
+      const results = tools.filter(message => ["subagent", "subagent_resume", "subagent_agents"].includes(message.toolName));
       assert.equal(results.filter(message => message.isError && /only the root may launch or resume lanes/.test(message.content[0].text)).length, 2, "both native execution requests must be refused by the lane guard");
       assert.equal(results.filter(message => !message.isError).length, 1, "lane management remains available");
       assert.ok(tools.some(message => message.toolName === "bash" && !message.isError), "the native child shell must not inherit a session id");

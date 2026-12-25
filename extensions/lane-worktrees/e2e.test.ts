@@ -126,7 +126,7 @@ for (const order of ["guard-first", "worktrees-first"] as const) {
       const block = '```lane-return\n' + JSON.stringify({ v: 2, lane: "L1", status, sha: null, landed: false, base, check: "test", exit: status === "complete" ? 0 : null, tail: "checkpoint", ci: null, coderabbit: null, questions: [] }) + '\n```';
       const landing = status === "blocked" ? "returns candidate" : "lands-after-green";
       const script = writeFauxScript([
-        { match: "SPAWN_LANE", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: `Lane: L1 · Task: T1 · Tier: guarded\nLanding: ${landing}\nObjective: CHILD_WORK`, ...(order === "guard-first" ? { isolation: "worktree" } : { worktree: true }), extensionBindings: { "loop-pi.guard/1": { agent: "worker" } } } }] },
+        { match: "SPAWN_LANE", once: true, toolCalls: [{ name: "subagent", args: { agent: "worker", task: `Lane: L1 · Task: T1 · Tier: guarded\nLanding: ${landing}\nObjective: CHILD_WORK`, worktree: true, options: { extensionBindings: { "loop-pi.guard/1": { agent: "worker" } } } } }] },
         // The required lane guard must run despite extensions: []; no lane may push, whatever
         // bindings a parent forges. A missing guard would reach Git, not this rule.
         { match: "CHILD_WORK", once: true, toolCalls: [{ name: "bash", args: { command: "git push" } }] },
