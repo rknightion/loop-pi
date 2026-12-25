@@ -32,7 +32,7 @@ test("the status line changes when a lane starts and when it finishes", async ()
   const pi = start();
   try {
     const first = await pi.waitFor(isStatus);
-    assert.equal(text(first), "loop  ○ no loop · 0 timers · 0 watchers\nlanes 0 lanes\nroot  nudge 0/3 · hb -");
+    assert.match(text(first), /^loop  ○ no loop · 0 timers · 0 watchers\nlanes 0 lanes\nroot  faux-1 · \w+ \(\/thinking, Shift\+Tab\) · nudge 0\/3 · hb -$/);
     assert.equal(first.widgetPlacement, "belowEditor");
 
     let seen = pi.events.length;

@@ -744,16 +744,37 @@ def launcher_text(
             "fi",
             *post_edit_advisory_lines(home),
         ]
+        # Omit the default --thinking flag when resuming or continuing a session so pi restores the
+        # session's stored effort; an explicit --thinking from the caller still wins. Option-aware
+        # scanning stops at -- and skips values of flags that take an argument, so a fresh run
+        # never drops its pinned effort.
+        lines += [
+            "loop_pi_resume=0",
+            "loop_pi_skip=0",
+            'for loop_pi_arg in "$@"; do',
+            '  if [ "$loop_pi_skip" = 1 ]; then loop_pi_skip=0; continue; fi',
+            '  case "$loop_pi_arg" in',
+            "    --) break ;;",
+            "    --resume|-r|--continue|-c) loop_pi_resume=1 ;;",
+            "    --session|--fork) loop_pi_resume=1; loop_pi_skip=1 ;;",
+            "    --mode|--provider|--model|--api-key|--system-prompt|--append-system-prompt|--name|-n|--session-id|--session-dir|--models|--tools|-t|--exclude-tools|-xt|--thinking|--export|--extension|-e|--skill|--prompt-template|--theme|--use-theme|--tui-mode) loop_pi_skip=1 ;;",
+            "  esac",
+            "done",
+            "unset loop_pi_arg loop_pi_skip",
+        ]
         # subagent is loaded up front and bg_wait is never declared: some OpenAI-compatible proxies
         # never acknowledge a request whose tool list grew mid-conversation (subagents_enable does
         # that), and `waitTool: false` leaves bg_wait declared although the root waits by push.
         # contact_supervisor is a stub at the top level (it only returns an error); a child registers
         # the working tool itself, and children do not inherit this flag.
-        lines.append(
-            f"exec '{node}' '{pi}' {flags} --exclude-tools subagents_enable,bg_wait,contact_supervisor "
-            f"--provider {provider} --model {model} "
-            f'--thinking {thinking} "$@"'
-        )
+        lines += [
+            'if [ "$loop_pi_resume" = 1 ]; then',
+            f'  set -- --provider {provider} --model {model} "$@"',
+            "else",
+            f'  set -- --provider {provider} --model {model} --thinking {thinking} "$@"',
+            "fi",
+            f"exec '{node}' '{pi}' {flags} --exclude-tools subagents_enable,bg_wait,contact_supervisor \"$@\"",
+        ]
     return "\n".join(lines) + "\n"
 
 

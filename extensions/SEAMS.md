@@ -460,6 +460,12 @@ The installer's `DEFAULT_ROOT_ROUTE` is
 `{provider: "openai", model: "gpt-6.2-sol", thinking: "high"}`. Settings
 `loopPi.rootRoute` override those defaults. The generated model-root launcher places caller
 arguments last, after its provider, model and thinking flags, so explicit caller flags win.
+On a fresh launch the launcher always passes `--thinking <level>`, overriding any
+`defaultThinkingLevel` persisted into `<home>/settings.json` (for example from setting a default in
+`/thinking`). When caller arguments before any `--` include a session-resuming flag (`--resume`,
+`-r`, `--continue`, `-c`, `--session` or `--fork`, skipping values of options that take an
+argument), the launcher omits its default `--thinking` flag so pi restores the session's stored
+effort; an explicit `--thinking` from the caller still wins.
 The default family also admits `gpt-6-luna` for scouts, `gpt-6.3-astra` for senior work and
 `gpt-6.1-terra` for existing homes. Agent files pin the route. Model overrides on a dispatch stay blocked.
 
@@ -1784,9 +1790,11 @@ pi joins every extension status on one footer line and cuts it at the terminal w
 - There is no timer. The panel is rebuilt, coalesced to one microtask, on `subagent:async-started`,
   `subagent:async-complete`, `subagent:jobs-changed` (pi-subagents 0.90.0; emitted when one of this
   session's background runs changes, checked about every 5 s and only with a UI), `session_start`,
-  `agent_start`, `agent_settled`, `tool_execution_end`, `loop-continuation:resume-changed`, `speed:changed`
-  and `plan-usage:changed`, so ages are as of that rebuild; an unchanged panel is not set again.
-  Nothing is set without a UI.
+  `agent_start`, `agent_settled`, `tool_execution_end`, `model_select`, `thinking_level_select`,
+  `loop-continuation:resume-changed`, `speed:changed` and `plan-usage:changed`, so ages are as of
+  that rebuild; an unchanged panel is not set again. Nothing is set without a UI. On in-session
+  `/resume` (`session_start` with `reason: "resume"`), loop-status restores the resumed branch's
+  last `thinking_level_change` entry when pi's startup `--thinking` flag overwrote it.
 - Format (`status.ts` `formatPanel`), one labelled line each, parts joined by ` · `:
   - `loop  <state> · <N> timers · <N> watchers · next HH:MM (in <age>)`: the state is `● working`,
     `◐ waiting`, `↻ retrying at HH:MM`, `■ needs you` (armed, resting and waiting on nothing), `✓ closed`
@@ -1794,8 +1802,9 @@ pi joins every extension status on one footer line and cuts it at the terminal w
     loop-wait reply shows `timers ?` or `watchers ?`.
   - `lanes <N>/<cap> (or <N> lane(s) when no cap) · <agent> <age> ... · +<n> more · +<n> nested · $<cost> spent`:
     the oldest `MAX_NAMED_LANES` (3) lanes by name and age, then a count of the rest.
-  - `root  model <P>% of <wall> (or model ?, or absent before the first root request) · nudge <n>/<max> ·
-    hb <age> ago (or hb -) · speed <tier> · lanes <tier>` (speed only when `speed:query` answers).
+  - `root  <model> · <effort> (/thinking, Shift+Tab) · model <P>% of <wall> (or model ?, or absent before the first root request) · nudge <n>/<max> ·
+    hb <age> ago (or hb -) · speed <tier> · lanes <tier>` (model and effort from `ctx.model.id` and
+    `pi.getThinkingLevel()`, omitted when absent; speed only when `speed:query` answers).
   - `plan  <P>% <window> / ... · resets <day HH:MM> · <credits> · <n> resets`, or `plan  codex ?`;
     the line is absent when `plan-usage:query` has nothing.
 - The terminal UI colours each part by tone from the theme: labels in the accent colour, the state by

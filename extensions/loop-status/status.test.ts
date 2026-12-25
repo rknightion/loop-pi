@@ -62,12 +62,14 @@ test("a known slot cap shows as lanes over cap; an unknown or invalid cap keeps 
   assert.equal(line({ laneCap: 0 }, "lanes"), "lanes 0 lanes");
 });
 
-test("the root line holds model time, the nudge chain, the heartbeat and the speed tiers", () => {
+test("the root line holds model, effort, model time, the nudge chain, the heartbeat and the speed tiers", () => {
   const modelTime = { state: "known" as const, modelMs: 45 * 60_000, wallMs: 190 * 60_000, share: 0.62, requests: 9 };
   assert.equal(
-    line({ modelTime, nudges: 2, heartbeatAt: NOW - 185_000, speed: { root: "std", lanes: "fast" } }, "root"),
-    "root  model 62% of 3h10m · nudge 2/3 · hb 3m ago · speed std · lanes fast",
+    line({ model: "gpt-6.3-astra", effort: "high", modelTime, nudges: 2, heartbeatAt: NOW - 185_000, speed: { root: "std", lanes: "fast" } }, "root"),
+    "root  gpt-6.3-astra · high (/thinking, Shift+Tab) · model 62% of 3h10m · nudge 2/3 · hb 3m ago · speed std · lanes fast",
   );
+  assert.equal(line({ model: "gpt-6.2-sol", effort: null }, "root"), "root  gpt-6.2-sol · nudge 0/3 · hb -");
+  assert.equal(line({ model: null, effort: "medium" }, "root"), "root  medium (/thinking, Shift+Tab) · nudge 0/3 · hb -");
   assert.equal(line({ modelTime: { state: "unknown" } }, "root"), "root  model ? · nudge 0/3 · hb -");
   assert.equal(line({ modelTime: { state: "none" } }, "root"), "root  nudge 0/3 · hb -");
 });
