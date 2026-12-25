@@ -2807,12 +2807,39 @@ const GCLOUD_GLOBAL_BOOL_OPTIONS = new Set([
   "--log-http", "--no-log-http", "--user-output-enabled", "--no-user-output-enabled",
 ]);
 
+/** Classify a flag token against `valueOptions` and `boolOptions`. When `allowAbbrev` is true
+ *  (matching AWS CLI's long-option prefix resolution), an unambiguous `--` prefix resolves to its
+ *  unique match across both sets. */
+function classifyCliOption(
+  token: string,
+  valueOptions: ReadonlySet<string>,
+  boolOptions: ReadonlySet<string>,
+  allowAbbrev: boolean,
+): "value" | "bool" | undefined {
+  if (valueOptions.has(token)) return "value";
+  if (boolOptions.has(token)) return "bool";
+  if (!allowAbbrev || !token.startsWith("--") || token.length <= 2) return undefined;
+  let match: "value" | "bool" | undefined;
+  for (const opt of valueOptions) {
+    if (!opt.startsWith(token)) continue;
+    if (match !== undefined) return undefined;
+    match = "value";
+  }
+  for (const opt of boolOptions) {
+    if (!opt.startsWith(token)) continue;
+    if (match !== undefined) return undefined;
+    match = "bool";
+  }
+  return match;
+}
+
 /** Leading command words past known global options (in `--x value`, `--x=value` or boolean form).
  *  Stops at the first unknown flag without `=` so its value is never read as a command word. */
 function cliCommandWords(
   rest: string[],
   valueOptions: ReadonlySet<string>,
   boolOptions: ReadonlySet<string>,
+  allowAbbrev = false,
 ): string[] {
   const words: string[] = [];
   let optionsEnded = false;
@@ -2825,11 +2852,12 @@ function cliCommandWords(
       }
       if (t.startsWith("-")) {
         if (t.includes("=")) continue;
-        if (valueOptions.has(t)) {
+        const kind = classifyCliOption(t, valueOptions, boolOptions, allowAbbrev);
+        if (kind === "value") {
           i++;
           continue;
         }
-        if (boolOptions.has(t)) continue;
+        if (kind === "bool") continue;
         break;
       }
     }
@@ -2898,7 +2926,7 @@ export function classifyLaneForbidden(tokens: string[], options: { proto?: boole
     if (words[0] === "connect" && words[1] === "token" && words[2] === "create") return found("op connect token create", "credential");
   }
   if (head === "aws") {
-    const words = cliCommandWords(rest, AWS_GLOBAL_VALUE_OPTIONS, AWS_GLOBAL_BOOL_OPTIONS);
+    const words = cliCommandWords(rest, AWS_GLOBAL_VALUE_OPTIONS, AWS_GLOBAL_BOOL_OPTIONS, true);
     if (words[0] === "secretsmanager" && AWS_SECRET_WRITES.has(words[1] ?? "")) return found("aws secretsmanager write", "secret");
     if (words[0] === "iam" && AWS_IAM_CREDENTIALS.has(words[1] ?? "")) return found(`aws iam ${words[1]}`, "credential");
   }
