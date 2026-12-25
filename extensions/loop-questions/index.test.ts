@@ -892,3 +892,67 @@ test("overlay legibility: the direct-submit footer lists Space", async () => {
   await flushMicrotasks();
   assert.ok(flattenBox(h.customCalls[0].render(68)).includes("1-3/Space/Enter pick"));
 });
+
+test("overlay legibility: multi-question footer wraps at 80 columns showing every key including Esc minimise and Esc dismiss", async () => {
+  const questions = [
+    SAMPLE_QUESTION,
+    { id: "q2", header: "Confirm", question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] },
+  ];
+
+  // Async mode -> Esc minimise
+  const hAsync = createHarness({ runDir: "/tmp/run-footer-async" });
+  await hAsync.fire("session_start");
+  await hAsync.callAskUser({ questions });
+  await flushMicrotasks();
+  const asyncLines = hAsync.customCalls[0].render(68);
+  for (const line of asyncLines) {
+    assert.equal(visibleWidth(line), 68);
+  }
+  assert.ok(
+    flattenBox(asyncLines).includes("↑/↓ move • 1-3/Space/Enter select • ←/→/Tab tabs • x dismiss • Esc minimise"),
+    `expected full async footer, got: ${flattenBox(asyncLines)}`,
+  );
+
+  // Sync mode -> Esc dismiss
+  const hSync = createHarness({ runDir: undefined });
+  await hSync.fire("session_start");
+  const pending = hSync.callAskUser({ questions, blocking: true });
+  await flushMicrotasks();
+  const syncLines = hSync.customCalls[0].render(68);
+  for (const line of syncLines) {
+    assert.equal(visibleWidth(line), 68);
+  }
+  assert.ok(
+    flattenBox(syncLines).includes("↑/↓ move • 1-3/Space/Enter select • ←/→/Tab tabs • x dismiss • Esc dismiss"),
+    `expected full sync footer, got: ${flattenBox(syncLines)}`,
+  );
+  hSync.customCalls[0].sendKey("x");
+  await pending;
+});
+
+test("overlay legibility: wrapped footer stays within small terminal row limits", async () => {
+  const questions = [
+    {
+      id: "q1",
+      header: "Choice",
+      question: "Pick one option?",
+      options: Array.from({ length: 6 }, (_, i) => ({
+        label: `Option ${i + 1}`,
+        description: `Description for option ${i + 1}`,
+      })),
+    },
+    { id: "q2", header: "Next", question: "Proceed?", options: [{ label: "Yes" }, { label: "No" }] },
+  ];
+
+  for (const terminalRows of [24, 10]) {
+    const h = createHarness({ runDir: `/tmp/run-footer-rows-${terminalRows}`, terminalRows });
+    await h.fire("session_start");
+    await h.callAskUser({ questions });
+    await flushMicrotasks();
+    const lines = h.customCalls[0].render(68);
+    const maxAllowed = Math.max(8, Math.min(Math.floor(terminalRows * 0.8), terminalRows - 2));
+    assert.ok(lines.length <= maxAllowed, `rows=${terminalRows}: expected <= ${maxAllowed} lines, got ${lines.length}`);
+    assert.ok(lines.at(-1)?.startsWith("╰"), `rows=${terminalRows}: bottom border must remain intact`);
+    assert.ok(flattenBox(lines).includes("Esc minimise"), `rows=${terminalRows}: Esc minimise must remain visible`);
+  }
+});
