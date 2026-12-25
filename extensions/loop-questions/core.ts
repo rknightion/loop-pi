@@ -216,7 +216,8 @@ export function enqueueBatch(
   questions: QuestionItem[],
   opts: { batchId?: string; createdAt?: string } = {},
 ): { ok: true; state: QuestionsState; batch: QuestionBatch } | { ok: false; error: string } {
-  if (state.pending.length >= MAX_PENDING_BATCHES) {
+  const unconfirmedCount = state.unconfirmed?.length ?? 0;
+  if (state.pending.length + unconfirmedCount >= MAX_PENDING_BATCHES) {
     return {
       ok: false,
       error: `Pending question queue is full (${MAX_PENDING_BATCHES} unanswered batches). Wait for the user to answer or dismiss existing questions.`,
@@ -474,7 +475,7 @@ export function restoreQuestionsState(
     for (const raw of data.pending) {
       const batch = parseValidBatch(raw);
       if (batch) pending.push(batch);
-      if (pending.length >= MAX_PENDING_BATCHES) break;
+      if (pending.length >= MAX_PENDING_BATCHES * 2) break;
     }
 
     const drafts: Record<string, QuestionDraft> = {};

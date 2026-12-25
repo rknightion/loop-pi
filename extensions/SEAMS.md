@@ -1977,7 +1977,8 @@ run).
   directing the root to `PARKED.md`.
 - **Async queue and persistence.** At most `MAX_PENDING_BATCHES` (8) unanswered async batches
   (`MAX_QUESTIONS_PER_BATCH` 6, `MAX_OPTIONS_PER_QUESTION` 6, plus an always-available `"Other"`
-  free-text choice). Every mutation appends a `loop-questions-state` (`QUESTIONS_ENTRY_TYPE`)
+  free-text choice; unconfirmed submitted replies reserve queue capacity until confirmed in the
+  session). Every mutation appends a `loop-questions-state` (`QUESTIONS_ENTRY_TYPE`)
   entry `{ v: 1, pending, drafts?, unconfirmed? }` to the session (`drafts` and `unconfirmed` are
   omitted when empty). Minimising an async overlay (`Esc`/`Ctrl+C` or forced minimise when a blocking
   prompt arrives) snapshots `currentTab`, saved `answers`, and any open `"Other"` inline editor
