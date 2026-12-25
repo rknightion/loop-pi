@@ -1,0 +1,159 @@
+name: Focused red-proof
+run-name: Proof of ${{ inputs.ref }} in ${{ inputs.package }} for ${{ inputs.run_pattern }}
+
+# Both halves of a proof are dispatched from main against pushed commits.
+# Keep runs independent even when their selectors match.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Pushed branch, tag or commit to test
+        type: string
+        required: true
+      package:
+        description: Test file or directory under extensions/ or bin/
+        type: string
+        required: true
+      run_pattern:
+        description: Node --test-name-pattern regex or pytest -k expression
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: red-proof-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    name: Focused red-proof
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Validate inputs
+        id: validate
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_PACKAGE: ${{ inputs.package }}
+          INPUT_RUN_PATTERN: ${{ inputs.run_pattern }}
+        shell: bash
+        run: |
+          if [[ ! "$INPUT_REF" =~ ^[[:alnum:]_][[:alnum:]_./-]*$ || "$INPUT_REF" == *..* || "$INPUT_REF" == */ ||
+                ! "$INPUT_RUN_PATTERN" =~ [^[:space:]] || "$INPUT_RUN_PATTERN" == *$'\n'* || "$INPUT_RUN_PATTERN" == *$'\r'* ||
+                ! "$INPUT_PACKAGE" =~ ^[[:alnum:]_.][[:alnum:]_./-]*$ || "$INPUT_PACKAGE" == *..* || "$INPUT_PACKAGE" == */ || "/$INPUT_PACKAGE/" == */../* ]]; then
+            echo "::error::Expected a valid ref, a relative package path under extensions/ or bin/, and a single-line non-empty run_pattern"
+            exit 1
+          fi
+          case "$INPUT_PACKAGE" in
+            extensions|extensions/*)
+              runtime="node"
+              ;;
+            bin|bin/*)
+              runtime="python"
+              ;;
+            *)
+              echo "::error::Invalid package '$INPUT_PACKAGE': expected a test file or directory under extensions/ or bin/"
+              exit 1
+              ;;
+          esac
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout target ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify checked-out target
+        env:
+          PACKAGE: ${{ inputs.package }}
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          if [[ ! -e "$PACKAGE" ]]; then
+            echo "::error::Target path $PACKAGE does not exist at $(git rev-parse --short HEAD)"
+            exit 1
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # renovate: datasource=node-version depName=node
+          node-version: "26.15.1"
+          cache: npm
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Set up just
+        uses: rknightion/.github/.github/actions/setup-just@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+
+      - name: Set up uv
+        uses: rknightion/.github/.github/actions/setup-uv@257cc4ef4873e83d71b3f6b764a94ced14d95bc9 # v1.65.1
+
+      - name: Sync locked Python tools
+        run: uv sync --locked --group test
+
+      - name: Require Python 3.15
+        run: uv run --locked python -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 15))'
+
+      - name: just setup
+        run: just setup
+
+      - name: Run selected Node tests
+        if: steps.validate.outputs.runtime == 'node'
+        env:
+          PACKAGE: ${{ inputs.package }}
+          PATTERN: ${{ inputs.run_pattern }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/node-proof.xml"
+          uv run --locked node --import ./extensions/test-support/hermetic-preload.ts --test \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=junit --test-reporter-destination="$report" \
+            --test-name-pattern="$PATTERN" \
+            "$PACKAGE"
+          python3 - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          def active_pass(case: ET.Element) -> bool:
+              if case.find("skipped") is not None or case.find("failure") is not None or case.find("error") is not None:
+                  return False
+              name = case.attrib.get("name", "")
+              file_attr = case.attrib.get("file", "")
+              if name and file_attr and Path(name).resolve() == Path(file_attr).resolve():
+                  return False
+              return True
+
+          if not any(active_pass(case) for case in ET.parse(sys.argv[1]).iter("testcase")):
+              sys.exit("No selected Node test passed")
+          PY
+
+      - name: Run selected Python tests
+        if: steps.validate.outputs.runtime == 'python'
+        env:
+          PACKAGE: ${{ inputs.package }}
+          PATTERN: ${{ inputs.run_pattern }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/python-proof.xml"
+          uv run --locked --group test python -m pytest \
+            --junitxml="$report" -k "$PATTERN" -- "$PACKAGE"
+          python3 - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          if not any(
+              case.find("skipped") is None and case.find("failure") is None and case.find("error") is None
+              for case in ET.parse(sys.argv[1]).iter("testcase")
+          ):
+              sys.exit("No selected Python test passed")
+          PY

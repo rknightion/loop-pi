@@ -51,6 +51,20 @@ test order and compatibility. For `review` or `code-review` use `pre-pr-review`.
 `just check` is the gate: run it before every commit. `just setup` installs dependencies and the
 git hooks.
 
+## Focused red proof
+
+Run `.github/workflows/red-proof.yml` for a focused hosted check on a pushed commit without running
+the full CI suite:
+
+```sh
+gh workflow run red-proof.yml -f ref="$sha" -f package="$test_path" -f run_pattern="$pattern"
+```
+
+- `package`: a test file or directory under `extensions/` (Node) or `bin/` (Python).
+- `run_pattern`: Node `--test-name-pattern` regular expression or pytest `-k` expression.
+- Fails if zero active tests pass (no match or only skipped tests). Use the same `package` and
+  `run_pattern` on the comparator and on the fix.
+
 ## Python
 
 The floor is Python 3.15, pinned in `.python-version` and used by CI. From the checkout, use

@@ -53,9 +53,11 @@ jobs:
   # On a push to main, says whether the merged pull request already tested this exact tree: the push
   # is the merge of one pull request that was up to date with main, the trees are equal, and that
   # pull request's ci-success and Python test checks passed on its head. The Linux test jobs then
-  # skip. Any doubt gives 'false' and they run. On other events it answers 'false'.
+  # skip. Any doubt gives 'false' and they run. Skipped on other events, so a pull request never
+  # waits for it.
   tested:
     name: tested
+    if: github.event_name == 'push'
     permissions:
       contents: read
       pull-requests: read # the pull request merged by this push
@@ -121,7 +123,7 @@ jobs:
   test-node:
     name: just test-node (${{ matrix.shard }})
     needs: [changes, tested]
-    if: needs.changes.outputs.heavy != 'false' && needs.tested.outputs.tested_tree != 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' && needs.tested.outputs.tested_tree != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -173,7 +175,7 @@ jobs:
   test-python:
     name: just test-python
     needs: [changes, tested]
-    if: needs.changes.outputs.heavy != 'false' && needs.tested.outputs.tested_tree != 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' && needs.tested.outputs.tested_tree != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -361,7 +363,8 @@ jobs:
   # the Python job and macOS may be skipped only on a pull request when the changes job succeeded and
   # decided that only docs/** or root *.md changed. The Node and Python jobs may also be skipped on a
   # push when the tested job succeeded and said the merged pull request already tested this tree.
-  # actionlint runs on pull requests only, so it may be skipped off a pull request.
+  # tested runs on pushes only, and actionlint runs on pull requests only, so each may be skipped
+  # off its own event.
   ci-success:
     name: ci-success
     if: always()
@@ -380,7 +383,9 @@ jobs:
             . as $n
             | ($n.tested.result == "success" and ($n.tested.outputs.tested_tree | IN("true", "false"))) as $verdict
             | ($verdict and $event == "push" and $n.tested.outputs.tested_tree == "true") as $tested
-            | ($n.changes.result == "success") and $verdict
+            | ($n.changes.result == "success")
+              and ($verdict
+                   or ($n.tested.result == "skipped" and $event != "push"))
               and ([$n.static, $n["history-scans"], $n["secret-scan"], $n.zizmor] | all(.result == "success"))
               and ($n.actionlint.result == "success"
                    or ($n.actionlint.result == "skipped" and $event != "pull_request"))
