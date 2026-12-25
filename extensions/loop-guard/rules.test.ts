@@ -1580,6 +1580,22 @@ const CLOUD_CLI_PROTECTED_OPS: CloudCliSpec[] = [
     opts: [["--project", "proj"], ["--account", "a@b"]],
     bools: ["--quiet", "-q"],
   },
+  {
+    head: "gcloud",
+    words: ["alpha", "iam", "service-accounts", "keys", "create"],
+    tail: ["k.json", "--iam-account", "a@b"],
+    label: "gcloud iam service-accounts keys create",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+  {
+    head: "gcloud",
+    words: ["beta", "iam", "service-accounts", "keys", "create"],
+    tail: ["k.json", "--iam-account", "a@b"],
+    label: "gcloud iam service-accounts keys create",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
 ];
 
 const CLOUD_CLI_PROTECTED_EXTRA: { command: string; label: string }[] = [
@@ -1588,6 +1604,9 @@ const CLOUD_CLI_PROTECTED_EXTRA: { command: string; label: string }[] = [
   { command: "aws --region iam secretsmanager create-secret --name x", label: "aws secretsmanager write" },
   { command: "aws -- iam create-access-key --user-name ci", label: "aws iam create-access-key" },
   { command: "gcloud --project iam iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
+  { command: "gcloud alpha iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
+  { command: "gcloud beta iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
+  { command: "gcloud --project beta beta iam service-accounts keys create k.json --iam-account a@b", label: "gcloud iam service-accounts keys create" },
 ];
 
 const CLOUD_CLI_PROTECTED_CASES: { command: string; label: string }[] = [
@@ -1654,6 +1673,22 @@ const CLOUD_CLI_READ_OPS: CloudCliSpec[] = [
     opts: [["--project", "proj"], ["--account", "a@b"]],
     bools: ["--quiet", "-q"],
   },
+  {
+    head: "gcloud",
+    words: ["alpha", "iam", "service-accounts", "keys", "list"],
+    tail: ["--iam-account", "a@b"],
+    label: "",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
+  {
+    head: "gcloud",
+    words: ["beta", "iam", "service-accounts", "keys", "list"],
+    tail: ["--iam-account", "a@b"],
+    label: "",
+    opts: [["--project", "proj"], ["--account", "a@b"]],
+    bools: ["--quiet", "-q"],
+  },
 ];
 
 test("cloud CLI global options: read operations stay allowed for lanes on both check paths", () => {
@@ -1691,6 +1726,11 @@ const CLOUD_CLI_PROTECTED_WORD_VALUES: string[] = [
   "gcloud iam service-accounts describe create",
   "gcloud compute instances describe iam service-accounts keys create",
   "gcloud iam service-accounts keys --unknown create list",
+  "gcloud alpha iam service-accounts keys list --iam-account a@b",
+  "gcloud beta iam service-accounts keys list --iam-account a@b",
+  "gcloud --project beta compute instances list",
+  "gcloud beta compute instances describe iam service-accounts keys create",
+  "gcloud alpha iam service-accounts keys list --iam-account create",
 ];
 
 test("cloud CLI global options: option values and resource names equal to protected words stay allowed", () => {

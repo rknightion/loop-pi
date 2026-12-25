@@ -2904,7 +2904,8 @@ export function classifyLaneForbidden(tokens: string[], options: { proto?: boole
   }
   if (head === "gcloud") {
     const words = cliCommandWords(rest, GCLOUD_GLOBAL_VALUE_OPTIONS, GCLOUD_GLOBAL_BOOL_OPTIONS);
-    if (words[0] === "iam" && words[1] === "service-accounts" && words[2] === "keys" && words[3] === "create")
+    const start = words[0] === "alpha" || words[0] === "beta" ? 1 : 0;
+    if (words[start] === "iam" && words[start + 1] === "service-accounts" && words[start + 2] === "keys" && words[start + 3] === "create")
       return found("gcloud iam service-accounts keys create", "credential");
   }
   if (head === "az" && rest[0] === "ad") {
