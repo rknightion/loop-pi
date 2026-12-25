@@ -956,3 +956,42 @@ test("overlay legibility: wrapped footer stays within small terminal row limits"
     assert.ok(flattenBox(lines).includes("Esc minimise"), `rows=${terminalRows}: Esc minimise must remain visible`);
   }
 });
+
+test("overlay legibility: extreme 40x10 terminal keeps a usable scrollable body row within row limit", async () => {
+  const questions = [
+    {
+      id: "q1",
+      header: "Choice",
+      question: "Pick one option?",
+      options: [
+        { label: "Option 1", description: "First choice" },
+        { label: "Option 2", description: "Second choice" },
+      ],
+    },
+    { id: "q2", header: "Next", question: "Proceed?", options: [{ label: "Yes" }, { label: "No" }] },
+  ];
+
+  // Simulate 40x10 terminal: 85% overlay width is floor(40 * 0.85) = 34 (30 inner cells).
+  const h = createHarness({ runDir: "/tmp/run-footer-40x10", terminalRows: 10 });
+  await h.fire("session_start");
+  await h.callAskUser({ questions });
+  await flushMicrotasks();
+
+  const overlay = h.customCalls[0];
+  const initial = overlay.render(34);
+  assert.ok(initial.length <= 8, `expected <= 8 lines, got ${initial.length}`);
+  assert.ok(initial.at(-1)?.startsWith("╰"), "bottom border must remain intact");
+  assert.ok(flattenBox(initial).includes("Pick one option?"), "body must keep a visible row on initial render");
+
+  // Moving Down focuses Option 2 and keeps it visible in the 1-row body viewport.
+  overlay.sendKey("\x1b[B");
+  const movedDown = overlay.render(34);
+  assert.ok(movedDown.length <= 8);
+  assert.ok(flattenBox(movedDown).includes("Option 2"), "focused Option 2 must stay visible");
+
+  // PgDn still scrolls body content rather than resetting to an empty body.
+  overlay.sendKey("\x1b[6~");
+  const pagedDown = overlay.render(34);
+  assert.ok(pagedDown.length <= 8);
+  assert.ok(flattenBox(pagedDown).includes("Second choice"), "PgDn must reveal scrolled body content");
+});

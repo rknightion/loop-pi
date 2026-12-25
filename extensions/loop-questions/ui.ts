@@ -495,7 +495,18 @@ export function createQuestionOverlay(
         : directSubmit
           ? `↑/↓ move • 1-${maxKey}/Space/Enter pick • x dismiss • ${escAction}`
           : `↑/↓ move • 1-${maxKey}/Space/Enter select • ←/→/Tab tabs • x dismiss • ${escAction}`;
-    for (const line of wrapTextWithAnsi(help, innerWidth)) {
+    const rawHelpLines = wrapTextWithAnsi(help, innerWidth);
+    const minBodyRows = Math.min(bodyLines.length, 1);
+    // Reserve at least one body row when terminal height is tight by capping wrapped footer rows.
+    const helpBudget =
+      maxOverlayRows === null
+        ? rawHelpLines.length
+        : Math.max(1, maxOverlayRows - headerLines.length - 2 - minBodyRows);
+    const helpLines =
+      rawHelpLines.length > helpBudget
+        ? [...rawHelpLines.slice(0, helpBudget - 1), rawHelpLines.slice(helpBudget - 1).join(" ")]
+        : rawHelpLines;
+    for (const line of helpLines) {
       footerLines.push(boxLine(theme.fg("dim", line), innerWidth, border));
     }
     footerLines.push(boxBottom(safeWidth, border));
