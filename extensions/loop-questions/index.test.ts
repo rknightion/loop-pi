@@ -892,3 +892,106 @@ test("overlay legibility: the direct-submit footer lists Space", async () => {
   await flushMicrotasks();
   assert.ok(flattenBox(h.customCalls[0].render(68)).includes("1-3/Space/Enter pick"));
 });
+
+test("overlay legibility: multi-question footer wraps at 80 columns showing every key including Esc minimise and Esc dismiss", async () => {
+  const questions = [
+    SAMPLE_QUESTION,
+    { id: "q2", header: "Confirm", question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] },
+  ];
+
+  // Async mode -> Esc minimise
+  const hAsync = createHarness({ runDir: "/tmp/run-footer-async" });
+  await hAsync.fire("session_start");
+  await hAsync.callAskUser({ questions });
+  await flushMicrotasks();
+  const asyncLines = hAsync.customCalls[0].render(68);
+  for (const line of asyncLines) {
+    assert.equal(visibleWidth(line), 68);
+  }
+  assert.ok(
+    flattenBox(asyncLines).includes("↑/↓ move • 1-3/Space/Enter select • ←/→/Tab tabs • x dismiss • Esc minimise"),
+    `expected full async footer, got: ${flattenBox(asyncLines)}`,
+  );
+
+  // Sync mode -> Esc dismiss
+  const hSync = createHarness({ runDir: undefined });
+  await hSync.fire("session_start");
+  const pending = hSync.callAskUser({ questions, blocking: true });
+  await flushMicrotasks();
+  const syncLines = hSync.customCalls[0].render(68);
+  for (const line of syncLines) {
+    assert.equal(visibleWidth(line), 68);
+  }
+  assert.ok(
+    flattenBox(syncLines).includes("↑/↓ move • 1-3/Space/Enter select • ←/→/Tab tabs • x dismiss • Esc dismiss"),
+    `expected full sync footer, got: ${flattenBox(syncLines)}`,
+  );
+  hSync.customCalls[0].sendKey("x");
+  await pending;
+});
+
+test("overlay legibility: wrapped footer stays within small terminal row limits", async () => {
+  const questions = [
+    {
+      id: "q1",
+      header: "Choice",
+      question: "Pick one option?",
+      options: Array.from({ length: 6 }, (_, i) => ({
+        label: `Option ${i + 1}`,
+        description: `Description for option ${i + 1}`,
+      })),
+    },
+    { id: "q2", header: "Next", question: "Proceed?", options: [{ label: "Yes" }, { label: "No" }] },
+  ];
+
+  for (const terminalRows of [24, 10]) {
+    const h = createHarness({ runDir: `/tmp/run-footer-rows-${terminalRows}`, terminalRows });
+    await h.fire("session_start");
+    await h.callAskUser({ questions });
+    await flushMicrotasks();
+    const lines = h.customCalls[0].render(68);
+    const maxAllowed = Math.max(8, Math.min(Math.floor(terminalRows * 0.8), terminalRows - 2));
+    assert.ok(lines.length <= maxAllowed, `rows=${terminalRows}: expected <= ${maxAllowed} lines, got ${lines.length}`);
+    assert.ok(lines.at(-1)?.startsWith("╰"), `rows=${terminalRows}: bottom border must remain intact`);
+    assert.ok(flattenBox(lines).includes("Esc minimise"), `rows=${terminalRows}: Esc minimise must remain visible`);
+  }
+});
+
+test("overlay legibility: extreme 40x10 terminal keeps a usable scrollable body row within row limit", async () => {
+  const questions = [
+    {
+      id: "q1",
+      header: "Choice",
+      question: "Pick one option?",
+      options: [
+        { label: "Option 1", description: "First choice" },
+        { label: "Option 2", description: "Second choice" },
+      ],
+    },
+    { id: "q2", header: "Next", question: "Proceed?", options: [{ label: "Yes" }, { label: "No" }] },
+  ];
+
+  // Simulate 40x10 terminal: 85% overlay width is floor(40 * 0.85) = 34 (30 inner cells).
+  const h = createHarness({ runDir: "/tmp/run-footer-40x10", terminalRows: 10 });
+  await h.fire("session_start");
+  await h.callAskUser({ questions });
+  await flushMicrotasks();
+
+  const overlay = h.customCalls[0];
+  const initial = overlay.render(34);
+  assert.ok(initial.length <= 8, `expected <= 8 lines, got ${initial.length}`);
+  assert.ok(initial.at(-1)?.startsWith("╰"), "bottom border must remain intact");
+  assert.ok(flattenBox(initial).includes("Pick one option?"), "body must keep a visible row on initial render");
+
+  // Moving Down focuses Option 2 and keeps it visible in the 1-row body viewport.
+  overlay.sendKey("\x1b[B");
+  const movedDown = overlay.render(34);
+  assert.ok(movedDown.length <= 8);
+  assert.ok(flattenBox(movedDown).includes("Option 2"), "focused Option 2 must stay visible");
+
+  // PgDn still scrolls body content rather than resetting to an empty body.
+  overlay.sendKey("\x1b[6~");
+  const pagedDown = overlay.render(34);
+  assert.ok(pagedDown.length <= 8);
+  assert.ok(flattenBox(pagedDown).includes("Second choice"), "PgDn must reveal scrolled body content");
+});

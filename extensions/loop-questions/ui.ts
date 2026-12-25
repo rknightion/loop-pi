@@ -495,33 +495,57 @@ export function createQuestionOverlay(
         : directSubmit
           ? `↑/↓ move • 1-${maxKey}/Space/Enter pick • x dismiss • ${escAction}`
           : `↑/↓ move • 1-${maxKey}/Space/Enter select • ←/→/Tab tabs • x dismiss • ${escAction}`;
-    footerLines.push(boxLine(theme.fg("dim", help), innerWidth, border));
+    const rawHelpLines = wrapTextWithAnsi(help, innerWidth);
+    const minBodyRows = Math.min(bodyLines.length, 1);
+    // Reserve at least one body row when terminal height is tight by capping wrapped footer rows.
+    const helpBudget =
+      maxOverlayRows === null
+        ? rawHelpLines.length
+        : Math.max(1, maxOverlayRows - headerLines.length - 2 - minBodyRows);
+    const helpLines =
+      rawHelpLines.length > helpBudget
+        ? [...rawHelpLines.slice(0, helpBudget - 1), rawHelpLines.slice(helpBudget - 1).join(" ")]
+        : rawHelpLines;
+    for (const line of helpLines) {
+      footerLines.push(boxLine(theme.fg("dim", line), innerWidth, border));
+    }
     footerLines.push(boxBottom(safeWidth, border));
 
     let visibleBody = bodyLines;
     if (maxOverlayRows !== null) {
-      const maxBodyRows = Math.max(2, maxOverlayRows - headerLines.length - footerLines.length);
+      const maxBodyRows = Math.max(0, maxOverlayRows - headerLines.length - footerLines.length);
       if (bodyLines.length > maxBodyRows) {
-        const windowRows = Math.max(1, maxBodyRows - 1);
-        lastWindowRows = windowRows;
-        const maxOffset = Math.max(0, bodyLines.length - windowRows);
-        scrollOffset = Math.min(Math.max(0, scrollOffset), maxOffset);
-        if (!manualScroll) {
-          if (focusEnd > scrollOffset + windowRows) {
-            scrollOffset = Math.min(maxOffset, focusEnd - windowRows);
+        if (maxBodyRows === 0) {
+          lastWindowRows = 0;
+          scrollOffset = 0;
+          visibleBody = [];
+        } else {
+          const showScrollHint = maxBodyRows >= 2;
+          const windowRows = showScrollHint ? maxBodyRows - 1 : 1;
+          lastWindowRows = windowRows;
+          const maxOffset = Math.max(0, bodyLines.length - windowRows);
+          scrollOffset = Math.min(Math.max(0, scrollOffset), maxOffset);
+          if (!manualScroll) {
+            if (focusEnd > scrollOffset + windowRows) {
+              scrollOffset = Math.min(maxOffset, focusEnd - windowRows);
+            }
+            if (focusStart < scrollOffset) {
+              scrollOffset = Math.max(0, focusStart);
+            }
           }
-          if (focusStart < scrollOffset) {
-            scrollOffset = Math.max(0, focusStart);
+          const slice = bodyLines.slice(scrollOffset, scrollOffset + windowRows);
+          if (showScrollHint) {
+            const above = scrollOffset;
+            const below = Math.max(0, bodyLines.length - (scrollOffset + slice.length));
+            const hints: string[] = [];
+            if (above > 0) hints.push(`↑ ${above} more above`);
+            if (below > 0) hints.push(`↓ ${below} more below`);
+            hints.push("PgUp/PgDn scroll");
+            visibleBody = [...slice, boxLine(theme.fg("dim", hints.join(" • ")), innerWidth, border)];
+          } else {
+            visibleBody = slice;
           }
         }
-        const slice = bodyLines.slice(scrollOffset, scrollOffset + windowRows);
-        const above = scrollOffset;
-        const below = Math.max(0, bodyLines.length - (scrollOffset + slice.length));
-        const hints: string[] = [];
-        if (above > 0) hints.push(`↑ ${above} more above`);
-        if (below > 0) hints.push(`↓ ${below} more below`);
-        hints.push("PgUp/PgDn scroll");
-        visibleBody = [...slice, boxLine(theme.fg("dim", hints.join(" • ")), innerWidth, border)];
       } else {
         scrollOffset = 0;
         manualScroll = false;
