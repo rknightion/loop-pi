@@ -3,7 +3,7 @@
 // A test run inside a live root or lane inherits that session's run/agent/session/child state
 // (LOOP_PI_RUN_DIR, LOOP_PI_SESSION_ID, LOOP_PI_REPO, LOOP_PI_GATE_LOCK_DIR,
 // LOOP_PI_POST_EDIT_ADVISORY, PI_CODING_AGENT_DIR, PI_SUBAGENT_*, PI_SUBAGENTS_*,
-// PI_INTERCOM_*, PI_SESSION_*, ...). Passed through, it makes test fixtures write synthetic runs
+// PI_INTERCOM_*, PI_SESSION_*, ORCA_STRUCTURED_SESSION, ...). Passed through, it makes test fixtures write synthetic runs
 // into the caller's live run directory, hide real lanes, or behave like a child lane.
 //
 // Scrub caller state by default unless a fixture explicitly passes its own scratch values in
@@ -18,7 +18,7 @@ export function isCallerStateEnv(key: string): boolean {
   if (key.startsWith("LOOP_PI_")) {
     return !PRESERVED_LOOP_PI_ENV.has(key) && !key.endsWith("_EVIDENCE");
   }
-  if (key.startsWith("PI_") || key === "AI_AGENT") return true;
+  if (key.startsWith("PI_") || key === "AI_AGENT" || key === "ORCA_STRUCTURED_SESSION") return true;
   return INHERITED_GIT_CONFIG.test(key);
 }
 

@@ -1885,6 +1885,52 @@ class InstallerTests(unittest.TestCase):
                     (0, "ADVISORY=unset\n", ""),
                 )
 
+    def test_launcher_loads_orcas_status_extension_only_in_an_orca_chat(self):
+        prefix = fake_prefix(self.tmp)
+        node = self.tmp / "fake-node"
+        node.write_text('#!/bin/sh\necho "STRICT=${PI_SUBAGENT_STRICT_THINKING-unset}" "$@"\n')
+        node.chmod(0o755)
+        launcher = self.tmp / "loop-pi"
+        launcher.write_text(
+            m.launcher_text(
+                prefix,
+                self.tmp / ".loop-pi-demo",
+                str(node),
+                {"label": "x", "missing_extensions": []},
+                "loop-pi",
+                "loop-pi-install",
+            )
+        )
+        launcher.chmod(0o755)
+        orca_home = self.tmp / "orca home"
+        extension = orca_home / "extensions/orca-agent-status.ts"
+        extension.parent.mkdir(parents=True)
+        chat = {"ORCA_STRUCTURED_SESSION": "1", "PI_CODING_AGENT_DIR": str(orca_home)}
+        rpc = ("--plain", "--mode", "rpc")
+
+        def loaded(args, env):
+            result = subprocess.run(
+                [str(launcher), *args],
+                cwd=self.tmp,
+                capture_output=True,
+                text=True,
+                env={"PATH": "/usr/bin:/bin", **env},
+                check=False,
+            )
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertIn("STRICT=1", result.stdout)
+            return f"--extension {extension}" in result.stdout
+
+        self.assertFalse(loaded(rpc, chat), "no file yet")
+        extension.write_text("export default () => {};\n")
+        self.assertFalse(loaded(rpc, chat), "a file Orca did not mark is not loaded")
+        extension.write_text("// @orca-managed-pi-extension\nexport default () => {};\n")
+        self.assertTrue(loaded(rpc, chat))
+        self.assertFalse(loaded(("--plain",), chat), "a terminal session is unchanged")
+        self.assertFalse(loaded(rpc, {"PI_CODING_AGENT_DIR": str(orca_home)}), "not an Orca chat")
+        fallback = (*rpc, "--extension", "/x/orca-subagents.ts")
+        self.assertFalse(loaded(fallback, chat), "Orca passed its own fallback")
+
     def test_lane_worktrees_is_a_root_extension_and_its_absence_is_reported_not_fatal(self):
         entry = "lane-worktrees/index.ts"
         self.assertIn(entry, m.ROOT_EXTENSIONS)

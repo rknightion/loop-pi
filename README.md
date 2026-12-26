@@ -181,6 +181,9 @@ Detailed behaviour of each piece:
   `x` or `/q dismiss [all]`. Answers arrive as a `<loop_pi_question_reply>` message at the next turn boundary, even while the root keeps calling tools.
   Pass `blocking: true` (the default in `--plain` sessions) to await the answer in-place. An
   `UNATTENDED` file in the active run folder refuses prompting and directs the root to `PARKED.md`.
+  In an Orca chat, blocking questions open Orca's own dialogs and non-blocking ones use the
+  `request_user_input_async` tool, which Orca draws as a question card. Your next message answers it.
+  The launcher also loads Orca's status extension there, so the chat can list lanes.
 - `extensions/lane-worktrees` retains lane worktrees when `LOOP_PI_RUN_DIR` is set, tracks
   `scratch_register(path, kind, keep?, disposable?)` entries for `/loop-closeout` teardown when
   `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.
