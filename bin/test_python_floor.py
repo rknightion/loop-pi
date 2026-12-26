@@ -308,7 +308,7 @@ class GitHooks(unittest.TestCase):
         return {
             "pre-commit": " --staged",
             "commit-msg": " --message " + (args[0] if args else ""),
-            "pre-push": " --history",
+            "pre-push": " --history --pre-push",
         }[hook]
 
     def test_prefers_python_3_15(self):
