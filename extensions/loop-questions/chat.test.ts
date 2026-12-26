@@ -85,7 +85,7 @@ test("only chat batches are answered by a chat message, and the mark survives a 
 });
 
 // The rest drives the real pi CLI over RPC, as Orca does.
-const PROBE = new URL("./chat-test-probe.ts", import.meta.url).pathname;
+const PROBE = new URL("../test-support/question-probe-extension.ts", import.meta.url).pathname;
 const QUESTIONS = new URL("./index.ts", import.meta.url).pathname;
 const ASK = { questions: [{ id: "drink", header: "Drink", question: "Tea or coffee?", options: [{ label: "Tea" }, { label: "Coffee" }] }] };
 const CARD = { questions: [{ title: "Tea or coffee?", options: ["Tea (Recommended)", "Coffee"] }] };

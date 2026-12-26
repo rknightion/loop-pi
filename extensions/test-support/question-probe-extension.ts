@@ -1,4 +1,4 @@
-// Test support for chat.test.ts: reports the pending question count and active tools as RPC status lines.
+// For loop-questions/chat.test.ts: reports the pending question count and active tools as RPC status lines.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export default function (pi: ExtensionAPI): void {

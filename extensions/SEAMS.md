@@ -1987,7 +1987,8 @@ run).
   `ask_user` returns an error holding the equivalent card call. The answer is an ordinary user
   message that quotes each question, without `<loop_pi_question_reply>`. Any `input` event whose source is not
   `extension` clears every `chat` batch, as Orca clears its card. Orca's Skip tells pi nothing,
-  so a skipped batch stays pending until the next message. A `chat` batch resumed in a terminal opens
+  so a skipped batch stays pending until the next message. Orca reads its agent list's waiting state
+  from message rows only, so an open card may not mark the chat as waiting there. A `chat` batch resumed in a terminal opens
   in the normal overlay.
 - **Orca subagent rows.** The launcher pins its own home, so pi would not find the extension Orca
   installs in the home it chose. In an Orca chat the launcher passes that `orca-agent-status.ts` with
