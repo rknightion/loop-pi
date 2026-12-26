@@ -81,7 +81,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     const label = (e: Effort) => (e === now ? `${EFFORT_LABELS[e]} [current]` : EFFORT_LABELS[e]);
     // The current effort comes first, so Enter keeps it.
     const efforts = effortsFor(ctx.model).sort((a, b) => Number(b === now) - Number(a === now));
-    const picked = await ctx.ui.select(`Reasoning effort for the root (now ${now})`, efforts.map(label), timeout ? { timeout } : undefined);
+    const picked = await ctx.ui.select(`Reasoning effort for the root (now ${now})`, [...(efforts.some((e) => e === now) ? [] : [`Keep ${now} [current]`]), ...efforts.map(label)], timeout ? { timeout } : undefined);
     const next = efforts.find((e) => label(e) === picked) ?? (persistent ? "persistent" : parseEffort(now));
     if (next) setEffort(next);
   }

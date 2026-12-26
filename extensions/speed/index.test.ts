@@ -30,6 +30,7 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
   const statuses: (string | undefined)[] = [];
   const notes: string[] = [];
   const asked: { title: string; timeout?: number }[] = [];
+  const offered: string[][] = [];
   const answers = [...(opts.answers ?? [])];
   const listeners = new Map<string, (data: any) => void>();
   // What loop-status would show after each change: the query's reply, as the old status text.
@@ -64,13 +65,14 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
       notify: (text: string) => notes.push(text),
       select: async (title: string, options: string[], o?: { timeout?: number }) => {
         asked.push({ title, timeout: o?.timeout });
+        offered.push(options);
         const want = answers.shift();
         return want === undefined ? undefined : options.find((x) => x.toLowerCase().startsWith(want));
       },
     },
   };
   const request = () => handlers.get("before_provider_request")?.({ payload: { model: model.id, input: [], ...(opts.model ? { reasoning: { effort: level, summary: "auto" } } : {}) } }, ctx);
-  return { model, shownEffort: () => { let shownNow: string | null | undefined; listeners.get(EFFORT_QUERY_CHANNEL)?.({ reply: (r: string | null) => { shownNow = r; } }); return shownNow; }, level: () => level, setLevel: (next: string) => { const previousLevel = level; level = next; handlers.get("thinking_level_select")?.({ level, previousLevel }, ctx); },
+  return { model, options: offered, shownEffort: () => { let shownNow: string | null | undefined; listeners.get(EFFORT_QUERY_CHANNEL)?.({ reply: (r: string | null) => { shownNow = r; } }); return shownNow; }, level: () => level, setLevel: (next: string) => { const previousLevel = level; level = next; handlers.get("thinking_level_select")?.({ level, previousLevel }, ctx); },
     prompt: () => handlers.get("before_agent_start")?.({ systemPrompt: "base" }, ctx),
     effort: async (args: string) => { await commands.get("effort")!.handler(args, ctx); },
     runDir, handlers, commands, entries, statuses, notes, asked, ctx, request,
@@ -214,6 +216,15 @@ test("persistent sends its wire effort and instructions on Astra only, and ignor
   await sol.effort("persistent");
   assert.match(sol.notes.at(-1)!, /no persistent effort/);
   assert.equal(readEffort(sol.runDir), undefined);
+});
+
+test("a current level the picker does not list comes first, so Enter keeps it", async () => {
+  const h = load({ answers: ["keep off", "standard", "standard"] });
+  h.setLevel("off");
+  await h.start();
+  assert.equal(h.level(), "off");
+  assert.equal(readEffort(h.runDir), undefined);
+  assert.deepEqual(h.options[0].slice(0, 2), ["Keep off [current]", "Low (quickest)"]);
 });
 
 test("a restarted root keeps the run's effort; a session with history keeps its own level", async () => {
