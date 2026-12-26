@@ -54,14 +54,19 @@ export function tierHook(who: "root" | "lane", selected: () => Tier) {
   };
 }
 
+/** Both tiers from a saved record, or undefined when either is missing or unknown. */
+export function asSpeed(raw: unknown): Speed | undefined {
+  const saved = raw as Record<string, unknown> | null | undefined;
+  const root = parseTier(String(saved?.root));
+  const lanes = parseTier(String(saved?.lanes));
+  return root && lanes ? { root, lanes } : undefined;
+}
+
 /** The run's speed, or undefined when there is no run dir, no file or it does not parse. */
 export function readSpeed(runDir: string | undefined): Speed | undefined {
   if (!runDir) return undefined;
   try {
-    const raw = JSON.parse(readFileSync(join(runDir, SPEED_FILE), "utf8")) as Record<string, unknown>;
-    const root = parseTier(String(raw.root));
-    const lanes = parseTier(String(raw.lanes));
-    return root && lanes ? { root, lanes } : undefined;
+    return asSpeed(JSON.parse(readFileSync(join(runDir, SPEED_FILE), "utf8")));
   } catch {
     return undefined;
   }
