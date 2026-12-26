@@ -5,7 +5,7 @@
 // The choice lives in `<run dir>/speed.json`, which the lanes read (loop-guard/lane.ts); without a run
 // dir only the root's own tier applies.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { EFFORT_LABELS, EFFORTS, effortsFor, parseEffort, PERSISTENT_PROMPT, readEffort, withPersistent, writeEffort, type Effort } from "./effort.ts";
+import { EFFORT_LABELS, EFFORTS, effortsFor, parseEffort, PERSISTENT_PROMPT, readEffort, takesPersistent, withPersistent, writeEffort, type Effort } from "./effort.ts";
 import { formatSpeed, parseTier, readSpeed, shortSpeed, STANDARD, TIERS, tierHook, writeSpeed, type Speed, type Tier } from "./tier.ts";
 
 /** loop-status asks for the tiers to show; the reply is `{root, lanes}` short names, or null without a run dir. */
@@ -54,15 +54,18 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     }
   });
 
+  // Persistent applies only while the active model takes it; on any other model pi's level is what is sent.
+  const persisting = (model: ExtensionContext["model"] | undefined): boolean => persistent && takesPersistent(model?.id);
+
   pi.events.on(EFFORT_QUERY_CHANNEL, (data) => {
     try {
-      (data as { reply?: (r: string | null) => void } | null)?.reply?.(persistent ? "persistent" : null);
+      (data as { reply?: (r: string | null) => void } | null)?.reply?.(persisting(ui?.model) ? "persistent" : null);
     } catch {
       // A bad query is ignored.
     }
   });
 
-  const currentEffort = (): string => (persistent ? "persistent" : pi.getThinkingLevel());
+  const currentEffort = (ctx: Ctx): string => (persisting(ctx.model) ? "persistent" : pi.getThinkingLevel());
 
   function setEffort(next: Effort): void {
     // Persistent leaves pi's level alone; it is what applies if the root moves to a model without it.
@@ -74,12 +77,12 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
   }
 
   async function chooseEffort(ctx: Ctx, timeout?: number): Promise<void> {
-    const now = currentEffort();
+    const now = currentEffort(ctx);
     const label = (e: Effort) => (e === now ? `${EFFORT_LABELS[e]} [current]` : EFFORT_LABELS[e]);
     // The current effort comes first, so Enter keeps it.
     const efforts = effortsFor(ctx.model).sort((a, b) => Number(b === now) - Number(a === now));
     const picked = await ctx.ui.select(`Reasoning effort for the root (now ${now})`, efforts.map(label), timeout ? { timeout } : undefined);
-    const next = efforts.find((e) => label(e) === picked) ?? parseEffort(currentEffort());
+    const next = efforts.find((e) => label(e) === picked) ?? (persistent ? "persistent" : parseEffort(now));
     if (next) setEffort(next);
   }
 
@@ -107,7 +110,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     const root = (await choose(ctx, "root", "standard", ASK_TIMEOUT_MS)) ?? "standard";
     const lanes = (await choose(ctx, "lanes", "standard", ASK_TIMEOUT_MS)) ?? "standard";
     set({ root, lanes });
-    ctx.ui.notify(`effort ${currentEffort()} · ${formatSpeed(speed)}`, "info");
+    ctx.ui.notify(`effort ${currentEffort(ctx)} · ${formatSpeed(speed)}`, "info");
   }
 
   pi.on("session_start", (event, ctx) => {
@@ -139,17 +142,24 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
   });
 
   pi.on("before_agent_start", (event, ctx) =>
-    persistent && effortsFor(ctx.model).includes("persistent") ? { systemPrompt: `${event.systemPrompt}\n\n${PERSISTENT_PROMPT}` } : undefined);
+    persisting(ctx.model) ? { systemPrompt: `${event.systemPrompt}\n\n${PERSISTENT_PROMPT}` } : undefined);
 
   // /thinking and Shift+Tab change pi's own level, which persistent reasoning does not use.
   pi.on("thinking_level_select", (event, ctx) => {
-    if (persistent) {
+    if (persisting(ctx.model)) {
       ctx.ui.notify("The root stays on persistent reasoning; /effort <level> leaves it.", "warning");
       return;
     }
     const level = parseEffort(event.level);
     const dir = runDir();
-    if (level && dir) writeEffort(dir, level);
+    // A saved persistent choice outlives a spell on another model.
+    if (level && dir && !persistent) writeEffort(dir, level);
+  });
+
+  // The shown effort can change with the model; keep the live context the query reads.
+  pi.on("model_select", (_event, ctx) => {
+    ui = ctx;
+    show();
   });
 
   pi.registerCommand("effort", {
@@ -167,12 +177,12 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
       } else {
         const next = parseEffort(typed);
         if (!next || !effortsFor(ctx.model).includes(next)) {
-          ctx.ui.notify(`${next ? `${ctx.model?.id ?? "This model"} has no ${next} effort` : EFFORT_USAGE}; now ${currentEffort()}`, "warning");
+          ctx.ui.notify(`${next ? `${ctx.model?.id ?? "This model"} has no ${next} effort` : EFFORT_USAGE}; now ${currentEffort(ctx)}`, "warning");
           return;
         }
         setEffort(next);
       }
-      ctx.ui.notify(`effort ${currentEffort()}, from the next request`, "info");
+      ctx.ui.notify(`effort ${currentEffort(ctx)}, from the next request`, "info");
     },
   });
 

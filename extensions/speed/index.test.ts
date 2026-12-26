@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
-import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
+import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, EFFORT_QUERY_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
 import { PERSISTENT_PROMPT, readEffort, writeEffort } from "./effort.ts";
 import { readSpeed, writeSpeed } from "./tier.ts";
 
@@ -70,7 +70,7 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
     },
   };
   const request = () => handlers.get("before_provider_request")?.({ payload: { model: model.id, input: [], ...(opts.model ? { reasoning: { effort: level, summary: "auto" } } : {}) } }, ctx);
-  return { level: () => level, setLevel: (next: string) => { const previousLevel = level; level = next; handlers.get("thinking_level_select")?.({ level, previousLevel }, ctx); },
+  return { model, shownEffort: () => { let shownNow: string | null | undefined; listeners.get(EFFORT_QUERY_CHANNEL)?.({ reply: (r: string | null) => { shownNow = r; } }); return shownNow; }, level: () => level, setLevel: (next: string) => { const previousLevel = level; level = next; handlers.get("thinking_level_select")?.({ level, previousLevel }, ctx); },
     prompt: () => handlers.get("before_agent_start")?.({ systemPrompt: "base" }, ctx),
     effort: async (args: string) => { await commands.get("effort")!.handler(args, ctx); },
     runDir, handlers, commands, entries, statuses, notes, asked, ctx, request,
@@ -198,6 +198,17 @@ test("persistent sends its wire effort and instructions on Astra only, and ignor
   assert.equal(h.level(), "xhigh", "Codex's ultra is xhigh plus delegation");
   assert.deepEqual(h.request(), { model: "gpt-6.3-astra", input: [], reasoning: { effort: "xhigh", summary: "auto" }, service_tier: "priority" });
   assert.equal(h.prompt(), undefined);
+
+  const switched = load({ model: "gpt-6.3-astra" });
+  await switched.start("resume");
+  await switched.effort("persistent");
+  assert.equal(switched.shownEffort(), "persistent");
+  switched.model.id = "gpt-6.2-sol";
+  switched.handlers.get("model_select")!({}, switched.ctx);
+  assert.equal(switched.shownEffort(), null, "another model shows pi's own level, which is what is sent");
+  assert.equal((switched.request() as { reasoning: { effort: string } } | undefined), undefined);
+  switched.model.id = "gpt-6.3-astra";
+  assert.equal(switched.shownEffort(), "persistent");
 
   const sol = load({ model: "gpt-6.2-sol" });
   await sol.effort("persistent");

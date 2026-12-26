@@ -1747,7 +1747,8 @@ model maps) or `persistent`, for which pi 1.12.0 has no level. It never reaches 
   `PERSISTENT_PROMPT` to the system prompt. Unlike Codex it states no 24-hour deadline and has no clock tool:
   the run's own protocol decides when to wait and stop. pi's level stays as it was, so `/thinking` has no
   effect until `/effort <level>`. The public API's `reasoning.experimental.persistent` form is not used.
-- **Status.** `effort:query` answers `persistent` or null; null means `pi.getThinkingLevel()` applies.
+- **Status.** `effort:query` answers `persistent` while the active model takes it, else null; null means
+  `pi.getThinkingLevel()` applies.
 
 ## Run lane ledger
 
