@@ -131,6 +131,8 @@ test("proto root: edit and write into the run dir are refused, through any spell
   const r = root();
   await symlink(runDir, join(scratch, "run-link"));
   const real = await realpath(runDir);
+  // pi keeps a leading "@" as part of the name, so this link is reached through "@run".
+  await symlink(runDir, join(cwd, "@run"));
   for (const [tool, path] of [
     ["write", join(runDir, "push-log.jsonl")],
     ["edit", join(runDir, "loop-pi-proto")],
@@ -139,7 +141,7 @@ test("proto root: edit and write into the run dir are refused, through any spell
     ["edit", join(real, "standing.md")],
     ["write", join(scratch, "run-link", "harness-facts.jsonl")],
     ["write", join(runDir, "returns", "run-1.md")],
-    ["write", `@${join(runDir, "worktrees", "notes.md")}`],
+    ["write", "@run/worktrees/notes.md"],
   ]) {
     const result = await r.call(tool, { path, content: "x", edits: [] });
     assert.equal(blocked(result), true, `${tool} ${path}`);

@@ -11,6 +11,7 @@
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, basename as pathBasename, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isLoopControlPath, rootControlReason } from "./rules.ts";
 
 export const RUN_DIR_ENV = "LOOP_PI_RUN_DIR";
@@ -103,14 +104,59 @@ export function authorityDir(): string {
   return join(homedir(), "repos", "agent-docs", "authority");
 }
 
-/** The absolute path pi's edit/write tools resolve `path` to (`@` prefix, `~`, `file://`). */
+/** The absolute path \`raw\` names as written, resolved as pi's write tool does (\`resolveToCwd\`): only
+ *  \`~\` and \`file://\` are expanded, so a leading \`@\` and Unicode spaces stay part of the name. */
 export function toolPath(raw: string, cwd: string): string {
-  let p = raw.replace(/[  -​  　]/g, " ");
-  if (p.startsWith("@")) p = p.slice(1);
+  let p = raw;
   if (p === "~") p = homedir();
   else if (p.startsWith("~/")) p = join(homedir(), p.slice(2));
-  if (p.startsWith("file://")) p = new URL(p).pathname;
+  else if (p.startsWith("file://")) {
+    try {
+      p = fileURLToPath(p);
+    } catch {
+      // pi's tools fail on such a URL; a bash word keeps it as text.
+    }
+  }
   return isAbsolute(p) ? resolve(p) : resolve(cwd, p);
+}
+
+export type FileTool = "edit" | "write";
+
+const UNICODE_SPACES = /[\u{A0}\u{2000}-\u{200A}\u{202F}\u{205F}\u{3000}]/gu;
+
+/** The spellings pi's edit tool tries for a name (pi's \`path-utils.ts\`): as written and its macOS
+ *  variants, then the same with Unicode spaces as plain ones. */
+function forms(name: string): string[] {
+  return [name, name.replace(UNICODE_SPACES, " ")].flatMap((p) => {
+    const decomposed = p.normalize("NFD");
+    const curly = (s: string) => s.replace(/'/g, "\u{2019}");
+    return [p, p.replace(/ (AM|PM)\./gi, "\u{202F}$1."), decomposed, curly(p), curly(decomposed)];
+  });
+}
+
+/** A \`file://\` URL and its changed spellings: the decoded path varied name by name, as pi does. */
+function urlForms(href: string): string[] {
+  try {
+    const url = new URL(href);
+    const names = url.pathname.split("/").map((name) => forms(decodeURIComponent(name)));
+    return [
+      href,
+      ...names[0].map((_, form) => {
+        const varied = new URL(url);
+        varied.pathname = names.map((name) => encodeURIComponent(name[form]).replace(/%3A/gi, ":")).join("/");
+        return varied.href;
+      }),
+    ];
+  } catch {
+    return [href];
+  }
+}
+
+/** Every absolute path the tool may touch for \`raw\`, the path as written first. write takes it as
+ *  written; edit takes the first of pi's spellings that exists, so all of them are checked. */
+export function toolPaths(tool: FileTool, raw: string, cwd: string): string[] {
+  const spellings = tool === "write" ? [raw] : raw.startsWith("file://") ? urlForms(raw) : forms(raw);
+  return [...new Set(spellings.map((spelling) => toolPath(spelling, cwd)))];
 }
 
 /** The path with symlinks resolved, following a dangling link to its target and otherwise
@@ -200,32 +246,33 @@ export function bashProtectedPath(role: GuardRole, cwd: string, runDir: string |
   };
 }
 
-/** True when an edit/write tool path is a loop control file, either spelling. */
-export function isLoopControlToolPath(raw: unknown, cwd: string): boolean {
+/** True when an edit/write tool path may name a loop control file, either spelling. */
+export function isLoopControlToolPath(raw: unknown, cwd: string, tool: FileTool): boolean {
   if (typeof raw !== "string") return false;
-  const absolute = toolPath(raw, cwd);
-  return isLoopControlPath(absolute) || isLoopControlPath(realPath(absolute));
+  return toolPaths(tool, raw, cwd).some((absolute) => isLoopControlPath(absolute) || isLoopControlPath(realPath(absolute)));
 }
 
-/** True when an edit/write tool path is one of the planner's files the root may not write while
+/** True when an edit/write tool path may name one of the planner's files the root may not write while
  *  the marker exists (`codex/charter-*`, `codex/launch-*`), either spelling. */
-export function isRootControlToolPath(raw: string, cwd: string): boolean {
-  const absolute = toolPath(raw, cwd);
-  return isLoopControlPath(absolute, undefined, { root: true }) || isLoopControlPath(realPath(absolute), undefined, { root: true });
+export function isRootControlToolPath(raw: string, cwd: string, tool: FileTool): boolean {
+  return toolPaths(tool, raw, cwd).some(
+    (absolute) => isLoopControlPath(absolute, undefined, { root: true }) || isLoopControlPath(realPath(absolute), undefined, { root: true }),
+  );
 }
 
 /** Marker-gated refusal for an edit/write tool path: the run dir and the authority registry for
  *  root and lanes, and the planner's files (`codex/charter-*`, `codex/launch-*`) for the root.
  *  Call only while the marker exists. */
-export function toolWriteRefusal(raw: unknown, cwd: string, role: GuardRole, runDir: string | undefined): string | undefined {
+export function toolWriteRefusal(raw: unknown, cwd: string, role: GuardRole, runDir: string | undefined, tool: FileTool): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const absolute = toolPath(raw, cwd);
-  if (runDir !== undefined) {
-    const reason = runDirWriteReason(absolute, runDir, raw);
-    if (reason) return reason;
+  for (const absolute of toolPaths(tool, raw, cwd)) {
+    if (runDir !== undefined) {
+      const reason = runDirWriteReason(absolute, runDir, raw);
+      if (reason) return reason;
+    }
+    const authority = authorityWriteReason(absolute, raw);
+    if (authority) return authority;
   }
-  const authority = authorityWriteReason(absolute, raw);
-  if (authority) return authority;
-  if (role === "root" && isRootControlToolPath(raw, cwd)) return rootControlReason(raw);
+  if (role === "root" && isRootControlToolPath(raw, cwd, tool)) return rootControlReason(raw);
   return undefined;
 }
