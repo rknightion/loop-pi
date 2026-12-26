@@ -3688,18 +3688,20 @@ function awsInvocation(words: string[], lane: LaneContext): string | undefined {
   const positional: string[] = [];
   for (let i = 1; i < words.length; ) {
     const word = words[i];
-    if (word === "--profile" || word.startsWith("--profile=")) {
-      if (word === "--profile" && i + 1 >= words.length) break;
-      const profile = word === "--profile" ? words[i + 1] : word.slice("--profile=".length);
-      if (!awsProfileIsSso(profile, lane)) return `--profile ${profile}`;
-      i += word === "--profile" ? 2 : 1;
-      continue;
+    if (word.startsWith("-")) {
+      const equals = word.indexOf("=");
+      const option = equals < 0 ? word : word.slice(0, equals);
+      if (classifyCliOption(option, AWS_GLOBAL_VALUE_OPTIONS, AWS_GLOBAL_BOOL_OPTIONS, true) === "value") {
+        if ("--profile".startsWith(option)) {
+          const profile = equals < 0 ? words[i + 1] : word.slice(equals + 1);
+          if (profile === undefined) break;
+          if (!awsProfileIsSso(profile, lane)) return `--profile ${profile}`;
+        }
+        if (equals < 0) i++;
+      }
+    } else {
+      positional.push(word);
     }
-    if (AWS_GLOBAL_VALUE_OPTIONS.has(word)) {
-      i += 2;
-      continue;
-    }
-    if (!word.startsWith("-")) positional.push(word);
     i++;
   }
   if (positional[0] !== "configure") return undefined;
