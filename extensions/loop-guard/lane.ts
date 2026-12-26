@@ -208,10 +208,10 @@ export default function (pi: ExtensionAPI) {
     if (event.toolName === "edit" || event.toolName === "write") {
       const path = (event.input as Record<string, unknown>).path;
       if (proto()) {
-        const refusal = toolWriteRefusal(path, ctx.cwd, "lane", runDir);
+        const refusal = toolWriteRefusal(path, ctx.cwd, "lane", runDir, event.toolName);
         if (refusal) return guardBlock("loop-lane", refusal);
       }
-      if (isLoopControlToolPath(path, ctx.cwd)) {
+      if (isLoopControlToolPath(path, ctx.cwd, event.toolName)) {
         return guardBlock(
           "loop-lane",
           `loop-guard: lanes may not ${event.toolName} '${String(path)}': codex/state-*, codex/charter-*, codex/launch-* and codex/closeout-* belong to the root.`,

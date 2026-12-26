@@ -318,7 +318,7 @@ export default function (pi: ExtensionAPI) {
 
     if (event.toolName === "edit" || event.toolName === "write") {
       if (proto()) {
-        const refusal = toolWriteRefusal((event.input as Record<string, unknown>).path, ctx.cwd, "root", runDir);
+        const refusal = toolWriteRefusal((event.input as Record<string, unknown>).path, ctx.cwd, "root", runDir, event.toolName);
         if (refusal) return guardBlock("loop-root", refusal);
       }
       const agentDir = getAgentDir();
