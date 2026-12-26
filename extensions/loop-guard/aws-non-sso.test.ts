@@ -197,6 +197,26 @@ test("profiles: SSO passes, anything else is refused, wherever the assignment si
   assertDenied("env -S 'AWS_PROFILE=other aws s3 ls'");
 });
 
+for (const [path, suffix, reason] of [
+  ["parsed command", [], MESSAGE],
+  ["loose scan", ["'unterminated"], FALLBACK_MESSAGE],
+] as const) {
+  const command = (...args: string[]) => ["aws", ...args, ...suffix].join(" ");
+
+  test(`AWS global options: profile selection (${path})`, () => {
+    assertAllowed(command("--prof", "sso-ok", "s3", "ls"));
+    assertAllowed(command("--prof=sso-ok", "s3", "ls"));
+    assertDenied(command("--prof", "other", "s3", "ls"), undefined, reason);
+    assertDenied(command("--prof=other", "s3", "ls"), undefined, reason);
+  });
+
+  test(`AWS global options: command words (${path})`, () => {
+    assertAllowed(command("--unknown-option", "s3", "ls"));
+    assertDenied(command("--reg", "eu-west-2", "configure", "export-credentials"), undefined, reason);
+    assertDenied(command("--reg=eu-west-2", "configure", "export-credentials"), undefined, reason);
+  });
+}
+
 test("literal text printed into a shell is judged like a heredoc into that shell", () => {
   for (const shell of ["sh", "bash", "zsh", "sudo bash", "bash -s"]) {
     assertDenied(`echo 'AWS_PROFILE=other aws sts get-caller-identity' | ${shell}`);
