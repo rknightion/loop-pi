@@ -556,6 +556,37 @@ class GitModes(LeakScanTestCase):
         self.repo.git("commit", "-q", "-m", "rm")
         self.assertHit(self.repo.scan("--history"), "zebracorp-holdings/readme:name: customer#1")
 
+    def test_pre_push_keeps_checkpoints_local(self):
+        remote = str(self.tmp / "remote.git")
+        git = self.repo.git
+        git("init", "--bare", remote)
+        shutil.copy2(BIN.parent / "hooks/pre-push", self.repo.root / ".git/hooks/pre-push")
+        ref = "refs/orca/checkpoints/QRX-1234"
+        self.repo.write("local", "Zebracorp Holdings")
+        git("add", "local")
+        oid = git("commit-tree", git("write-tree").strip(), "-m", "QRX-1234").strip()
+        git("update-ref", ref, oid)
+        try:
+            git("push", remote, "main")
+        except subprocess.CalledProcessError as error:
+            self.fail(error.stdout + error.stderr)
+        for source, dest in ((ref, "refs/heads/out"), ("main", ref), (oid, "refs/heads/out")):
+            with (
+                self.subTest(source=source),
+                self.assertRaises(subprocess.CalledProcessError) as error,
+            ):
+                git("push", remote, f"{source}:{dest}")
+            self.assertIn("leak-scan:", error.exception.stdout + error.exception.stderr)
+        git("branch", "publish", oid)
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            git("push", remote, "publish")
+        self.assertIn("commit metadata: task#1", error.exception.stdout + error.exception.stderr)
+        self.assertIn("customer#1", error.exception.stdout + error.exception.stderr)
+        self.assertEqual(
+            git("ls-remote", "--refs", remote).split(),
+            [git("rev-parse", "main").strip(), "refs/heads/main"],
+        )
+
     def test_history_clean_reports_counts(self):
         proc = self.repo.scan("--history")
         self.assertClean(proc)

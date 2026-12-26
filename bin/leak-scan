@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuse forbidden terms in a tree, the git index, a commit message or the whole git history.
+"""Refuse forbidden terms in a tree, the git index, a commit message or git history outside refs/orca/.
 
 Terms come from, in order: the LEAK_TERMS environment variable (the list itself), the file named by
 LEAK_TERMS_FILE, or ${XDG_CONFIG_HOME:-~/.config}/leak-scan/<repo>.txt, where <repo> is the first
@@ -613,11 +613,12 @@ def in_batches(sizes: dict[str, int]) -> Iterator[list[str]]:
         yield batch
 
 
-def scan_history(scanner: Scanner, cwd: Path, use_cache: bool) -> str:
+def scan_history(scanner: Scanner, cwd: Path, use_cache: bool, pre_push: bool = False) -> str:
     top = git_toplevel(cwd)
     if git(["rev-parse", "--is-shallow-repository"], top).decode().strip() != "false":
         raise ScanError("shallow repository: history cannot be scanned; fetch with full depth")
-    commits = git(["rev-list", "--all"], top).decode().split()
+    history = ["--exclude=refs/orca/*", "--all"]
+    commits = git(["rev-list", *history], top).decode().split()
     if not commits:
         raise ScanError("zero commits scanned")
     records = commit_records(top, commits)
@@ -627,9 +628,17 @@ def scan_history(scanner: Scanner, cwd: Path, use_cache: bool) -> str:
     for name in sorted(path_names(top, {tree for tree, _ in records})):
         scanner.scan_name(name)
     blobs: dict[str, str] = {}
-    for line in git(["rev-list", "--objects", "--all"], top).decode("utf-8", "surrogateescape").splitlines():
+    for line in git(["rev-list", "--objects", *history], top).decode("utf-8", "surrogateescape").splitlines():
         sha, _, path = line.partition(" ")
         blobs.setdefault(sha, path)
+    if pre_push:
+        # Git can also push a raw object ID or revision expression without naming a ref.
+        for update in sys.stdin:
+            source, oid, destination, _ = update.split()
+            if source.startswith("refs/orca/") or destination.startswith("refs/orca/"):
+                raise ScanError("refs/orca/ must stay local")
+            if oid.strip("0") and oid not in blobs:
+                raise ScanError("push includes an object outside scanned history")
     sizes: dict[str, int] = {}
     for line in git(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], top,
                     ("\n".join(blobs) + "\n").encode()).decode().splitlines():
@@ -656,6 +665,7 @@ def scan_history(scanner: Scanner, cwd: Path, use_cache: bool) -> str:
     clean.save()
     refs = [line.split(" ", 2) for line in
             git(["for-each-ref", "--format=%(objecttype) %(objectname) %(refname)"], top).decode().splitlines()]
+    refs = [ref for ref in refs if not ref[2].startswith("refs/orca/")]
     tags = [sha for kind, sha, _ in refs if kind == "tag"]
     bodies = dict(zip(tags, read_blobs(top, tags)))
     for kind, sha, name in refs:
@@ -677,7 +687,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--path", type=Path, help="scan a directory tree, file names included")
     mode.add_argument("--staged", action="store_true", help="scan the git index (pre-commit)")
     mode.add_argument("--message", type=Path, help="scan a commit message file (commit-msg)")
-    mode.add_argument("--history", action="store_true", help="scan every reachable commit, blob, name and tag")
+    mode.add_argument("--history", action="store_true", help="scan history outside refs/orca/")
+    parser.add_argument("--pre-push", action="store_true", help="check pushed refs from stdin with --history")
     parser.add_argument("--root", type=Path, default=ROOT, help="where the committed scanner config lives")
     parser.add_argument("--public-only", action="store_true",
                         help="skip the private list (fork pull requests only); says so loudly")
@@ -694,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.message is not None:
             summary = scan_message(scanner, args.message)
         else:
-            summary = scan_history(scanner, cwd, not args.no_cache)
+            summary = scan_history(scanner, cwd, not args.no_cache, args.pre_push)
     except ScanError as error:
         print(f"leak-scan: {error}", file=sys.stderr)
         return 2
