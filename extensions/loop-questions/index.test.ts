@@ -25,6 +25,9 @@ import {
 import loopQuestions, { type AskUserDetails } from "./index.ts";
 import type { OverlayOutcome } from "./ui.ts";
 
+// These tests cover the terminal interface, so a run started from an Orca chat must not look like one.
+delete process.env.ORCA_STRUCTURED_SESSION;
+
 type EventHandler = (event: unknown, ctx: ExtensionContext) => unknown;
 type BusHandler = (data: unknown) => void;
 type CustomFactory<T> = (

@@ -14,19 +14,9 @@ import { Text, type TUI } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { captureTui } from "../loop-status/program-status.ts";
 import { DeliveryQueue } from "../loop-wait/core.ts";
-import {
-  askThroughDialogs,
-  CHAT_QUESTION_TOOL,
-  type ChatQuestion,
-  ChatQuestionParams,
-  type DialogOutcome,
-  fromChatQuestions,
-  isOrcaChat,
-  toChatQuestions,
-} from "./chat.ts";
+import { askThroughDialogs, type DialogOutcome, isOrcaChat } from "./chat.ts";
 import {
   addUnconfirmedReply,
-  answerChatBatches,
   batchHeadline,
   branchHasReply,
   CHANGED_CHANNEL,
@@ -592,9 +582,8 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
   const queueBatch = (
     ctx: ExtensionContext,
     questions: QuestionBatch["questions"],
-    opts: { chat: boolean },
   ): AgentToolResult<AskUserDetails> => {
-    const enqueued = enqueueBatch(state, questions, opts);
+    const enqueued = enqueueBatch(state, questions);
     if (!enqueued.ok) {
       return {
         content: [{ type: "text", text: enqueued.error }],
@@ -608,16 +597,13 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     persist();
     syncBanner(ctx);
     emitChanged("queued");
-    const arrival = opts.chat
-      ? "the answer will arrive as the owner's next chat message, quoting each question it answers."
-      : "answers will arrive in a <loop_pi_question_reply> message at the next turn boundary.";
     return {
       content: [
         {
           type: "text",
           text:
             `Queued question batch ${batch.batchId} (${batch.questions.length} question(s); ${totalPending} total pending). ` +
-            `Continue unblocked work; ${arrival}`,
+            "Continue unblocked work; answers will arrive in a <loop_pi_question_reply> message at the next turn boundary.",
         },
       ],
       details: {
@@ -658,17 +644,6 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     cachedTui = null;
     ensureTui(ctx);
     restoreFromBranch(ctx);
-    if (isOrcaChat(ctx)) registerChatQuestionTool();
-  });
-
-  pi.on("input", (event, ctx) => {
-    if ((event as { source?: unknown }).source === "extension" || !isOrcaChat(ctx)) return;
-    const { state: next, answered } = answerChatBatches(state);
-    if (answered.length === 0) return;
-    liveCtx = ctx;
-    state = next;
-    persist();
-    emitChanged("answered");
   });
 
   pi.on("session_before_tree", (event, ctx) => {
@@ -777,35 +752,6 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
 
   // --- Tool registration ---
 
-  // Registered only inside an Orca chat, because only Orca draws this tool's call as a question card.
-  const registerChatQuestionTool = (): void => {
-    pi.registerTool({
-      name: CHAT_QUESTION_TOOL,
-      label: "Ask user",
-      exposure: "model-only",
-      description:
-        "Ask the owner 1 to 6 questions on a card in this chat without waiting. Returns immediately, so lanes and " +
-        "independent work continue; the answer arrives as the owner's next message. Use ask_user with blocking: true " +
-        "when no independent work can proceed until answered.",
-      promptSnippet: `${CHAT_QUESTION_TOOL}(questions) - in this chat, use this instead of ask_user for questions that need not block`,
-      parameters: ChatQuestionParams,
-      async execute(_toolCallId, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<AskUserDetails>> {
-        liveCtx = ctx;
-        const norm = normalizeQuestions(fromChatQuestions(params.questions as ChatQuestion[]));
-        if (!norm.ok) {
-          return {
-            content: [{ type: "text", text: `Invalid ${CHAT_QUESTION_TOOL} arguments: ${norm.error}` }],
-            details: { status: "rejected", reason: norm.error },
-            isError: true,
-          };
-        }
-        const unattended = unattendedResult(ctx);
-        if (unattended) return unattended;
-        return queueBatch(ctx, norm.questions, { chat: true });
-      },
-    });
-  };
-
   pi.registerTool({
     name: "ask_user",
     label: "Ask user",
@@ -814,7 +760,8 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       "Ask the owner 1 to 6 structured questions (single-select or multi-select; an Other free-text choice is always added). " +
       "Non-blocking by default in loop runs (queues the prompt and returns immediately so lanes and independent work continue; " +
       "answers arrive at the next turn boundary in a <loop_pi_question_reply> message). Pass blocking: true only when no independent work " +
-      "can proceed until answered. Refuses prompting and directs to PARKED.md when an UNATTENDED file is present.",
+      "can proceed until answered. In an Orca chat it always waits, so finish independent work first and ask everything in one call. " +
+      "Refuses prompting and directs to PARKED.md when an UNATTENDED file is present.",
     promptSnippet:
       "ask_user(questions, blocking?) - ask the owner structured questions (non-blocking by default in loops; blocking: true only for hard gates)",
     parameters: AskUserParams,
@@ -834,18 +781,9 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       const unattended = unattendedResult(ctx);
       if (unattended) return unattended;
 
-      const blocking = params.blocking ?? !activeRunDir;
       const orcaChat = isOrcaChat(ctx);
-      if (orcaChat && !blocking) {
-        const args = JSON.stringify({ questions: toChatQuestions(norm.questions) });
-        const reason = `ask_user cannot show a non-blocking question in this chat. Call ${CHAT_QUESTION_TOOL} with ${args}`;
-        return {
-          content: [{ type: "text", text: reason }],
-          details: { status: "rejected", reason },
-          isError: true,
-        };
-      }
-
+      // A chat has no banner or overlay to hold an open question, so there every question waits.
+      const blocking = orcaChat || (params.blocking ?? !activeRunDir);
       if (!orcaChat && !isTuiContext(ctx)) {
         const mode = typeof ctx.mode === "string" ? ctx.mode : "headless";
         return {
@@ -862,7 +800,7 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       }
 
       if (!blocking) {
-        const result = queueBatch(ctx, norm.questions, { chat: false });
+        const result = queueBatch(ctx, norm.questions);
         if (result.details?.status === "queued") scheduleAutoOpen(ctx);
         return result;
       }

@@ -1970,7 +1970,7 @@ compatibility seams; native reply-to-view parity and real root/child tests cover
 
 `extensions/loop-questions/` is a root-only extension (listed in `ROOT_EXTENSIONS` between
 `loop-status/index.ts` and `speed/index.ts`; omitted from `LANE_EXTENSIONS`, and returning early
-when `PI_SUBAGENT_CHILD=1`). Outside an Orca chat it registers one model-facing tool, `ask_user`, with
+when `PI_SUBAGENT_CHILD=1`). It registers one model-facing tool, `ask_user`, with
 `exposure: "model-only"` (so `codemode` scripts never nest-invoke it and transcript renderers always
 run).
 
@@ -1978,18 +1978,11 @@ run).
   otherwise (`--plain`). Non-TUI modes (`ctx.mode !== "tui"`) return a structured unavailable result,
   except in an Orca chat.
 - **Orca chat (`chat.ts`).** An Orca chat runs pi with `--mode rpc` and `ORCA_STRUCTURED_SESSION=1`,
-  where `ctx.ui.custom()` does nothing. There, a blocking `ask_user` walks `ctx.ui.select` and
+  where `ctx.ui.custom()` does nothing. Every `ask_user` there blocks, even with `blocking: false`,
+  because a chat has no banner or overlay to hold an open question. It walks `ctx.ui.select` and
   `ctx.ui.input` one question at a time (multi-select is typed as option numbers, then `;` and any own
-  text). A dismissed question ends the walk and the result keeps the answers already given.
-  `session_start` also registers `request_user_input_async`, taking `{questions: [{title, options:
-  string[]}]}`. Orca matches that exact name and shape (Codex's tool) and draws a native card, so a
-  rename there removes the card but not the call. It queues a batch marked `chat: true`. A non-blocking
-  `ask_user` returns an error holding the equivalent card call. The answer is an ordinary user
-  message that quotes each question, without `<loop_pi_question_reply>`. Any `input` event whose source is not
-  `extension` clears every `chat` batch, as Orca clears its card. Orca's Skip tells pi nothing,
-  so a skipped batch stays pending until the next message. Orca reads its agent list's waiting state
-  from message rows only, so an open card may not mark the chat as waiting there. A `chat` batch resumed in a terminal opens
-  in the normal overlay.
+  text), and Orca lists the chat as waiting. A dismissed question ends the walk and the result keeps
+  the answers already given.
 - **Orca subagent rows.** The launcher pins its own home, so pi would not find the extension Orca
   installs in the home it chose. In an Orca chat the launcher passes that `orca-agent-status.ts` with
   `--extension` when it carries Orca's managed marker, unless Orca already passed `orca-subagents.ts`.

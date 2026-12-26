@@ -41,8 +41,6 @@ export interface QuestionBatch {
   batchId: string;
   createdAt: string;
   questions: QuestionItem[];
-  /** Shown as an Orca chat card, which the owner's next message answers. */
-  chat?: true;
 }
 
 export interface QuestionAnswer {
@@ -216,7 +214,7 @@ function buildQuestionsState(
 export function enqueueBatch(
   state: QuestionsState,
   questions: QuestionItem[],
-  opts: { batchId?: string; createdAt?: string; chat?: boolean } = {},
+  opts: { batchId?: string; createdAt?: string } = {},
 ): { ok: true; state: QuestionsState; batch: QuestionBatch } | { ok: false; error: string } {
   const unconfirmedCount = state.unconfirmed?.length ?? 0;
   if (state.pending.length + unconfirmedCount >= MAX_PENDING_BATCHES) {
@@ -229,7 +227,6 @@ export function enqueueBatch(
     batchId: opts.batchId ?? generateBatchId(),
     createdAt: opts.createdAt ?? new Date().toISOString(),
     questions,
-    ...(opts.chat ? { chat: true as const } : {}),
   };
   return {
     ok: true,
@@ -265,14 +262,6 @@ export function dismissAllBatches(
     state: buildQuestionsState([], undefined, state.unconfirmed),
     removed: [...state.pending],
   };
-}
-
-/** The owner's next chat message answers every open card, as it does in Orca. */
-export function answerChatBatches(state: QuestionsState): { state: QuestionsState; answered: QuestionBatch[] } {
-  const answered = state.pending.filter((b) => b.chat);
-  if (answered.length === 0) return { state, answered };
-  const pending = state.pending.filter((b) => !b.chat);
-  return { state: buildQuestionsState(pending, state.drafts, state.unconfirmed), answered };
 }
 
 function sanitizeDraft(raw: unknown, batch: QuestionBatch): QuestionDraft | null {
@@ -407,17 +396,12 @@ export function restoreUnconfirmedReply(
 
 function parseValidBatch(raw: unknown): QuestionBatch | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const b = raw as { batchId?: unknown; createdAt?: unknown; questions?: unknown; chat?: unknown };
+  const b = raw as { batchId?: unknown; createdAt?: unknown; questions?: unknown };
   if (typeof b.batchId !== "string" || b.batchId.trim() === "") return null;
   if (typeof b.createdAt !== "string" || b.createdAt.trim() === "") return null;
   const norm = normalizeQuestions(b.questions);
   if (!norm.ok) return null;
-  return {
-    batchId: b.batchId,
-    createdAt: b.createdAt,
-    questions: norm.questions,
-    ...(b.chat === true ? { chat: true as const } : {}),
-  };
+  return { batchId: b.batchId, createdAt: b.createdAt, questions: norm.questions };
 }
 
 export function extractMessageText(content: unknown): string {

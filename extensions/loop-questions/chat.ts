@@ -1,40 +1,9 @@
 // Orca structured chat runs pi as `--mode rpc`, where ctx.ui.custom() is unavailable (SEAMS.md "Loop
-// questions", Orca chat). Blocking questions use pi's documented RPC dialogs, one per question.
-// Non-blocking ones use a tool Orca already draws as a native card, answered by the next user message.
+// questions", Orca chat). Questions there use pi's documented RPC dialogs, one per question.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-import {
-  MAX_OPTIONS_PER_QUESTION,
-  MAX_QUESTIONS_PER_BATCH,
-  type QuestionAnswer,
-  type QuestionBatch,
-  type QuestionItem,
-} from "./core.ts";
+import type { QuestionAnswer, QuestionBatch, QuestionItem } from "./core.ts";
 
-/** Orca matches this exact name and argument shape (Codex's async question tool). */
-export const CHAT_QUESTION_TOOL = "request_user_input_async";
 export const OTHER_CHOICE = "Other (type an answer)";
-
-export const ChatQuestionParams = Type.Object({
-  questions: Type.Array(
-    Type.Object({
-      title: Type.String({ description: "The full question, with the context needed to answer it (<= 500 chars)." }),
-      options: Type.Array(Type.String(), {
-        minItems: 1,
-        maxItems: MAX_OPTIONS_PER_QUESTION,
-        description:
-          "1 to 6 choices, recommended first and ending in (Recommended). Put any trade-off in the choice text. " +
-          "The card adds a typed answer itself.",
-      }),
-    }),
-    { minItems: 1, maxItems: MAX_QUESTIONS_PER_BATCH },
-  ),
-});
-
-export interface ChatQuestion {
-  title: string;
-  options: string[];
-}
 
 export function isOrcaChat(ctx: ExtensionContext | null | undefined): boolean {
   return Boolean(ctx?.hasUI && ctx.mode === "rpc" && process.env.ORCA_STRUCTURED_SESSION === "1");
@@ -42,23 +11,6 @@ export function isOrcaChat(ctx: ExtensionContext | null | undefined): boolean {
 
 function choiceText(option: QuestionItem["options"][number]): string {
   return option.recommended ? `${option.label} (Recommended)` : option.label;
-}
-
-/** ask_user questions in the card's shape, with descriptions folded into the choices. */
-export function toChatQuestions(questions: readonly QuestionItem[]): ChatQuestion[] {
-  return questions.map((q) => ({
-    title: q.multiSelect ? `${q.question} (more than one may apply)` : q.question,
-    options: q.options.map((o) => (o.description ? `${choiceText(o)}: ${o.description}` : choiceText(o))),
-  }));
-}
-
-/** The card's questions as raw ask_user questions, for the shared pending queue. */
-export function fromChatQuestions(questions: readonly ChatQuestion[]): unknown[] {
-  return questions.map((q, i) => ({
-    id: `q${i + 1}`,
-    question: q.title,
-    options: q.options.map((label) => ({ label })),
-  }));
 }
 
 export type MultiAnswer = { ok: true; selected: string[]; otherText?: string } | { ok: false; error: string };
