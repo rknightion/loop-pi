@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
 import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
+import { PERSISTENT_PROMPT, readEffort, writeEffort } from "./effort.ts";
 import { readSpeed, writeSpeed } from "./tier.ts";
 
 scrubCallerProcessEnv();
@@ -15,7 +16,7 @@ const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((reso
 const cleanups: (() => void)[] = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 
-function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; answers?: (string | undefined)[]; child?: boolean } = {}) {
+function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; answers?: (string | undefined)[]; child?: boolean; model?: string; history?: boolean } = {}) {
   const runDir = opts.runDir === null ? undefined : (opts.runDir ?? mkdtempSync(join(tmpdir(), "speed-run-")));
   const saved = process.env.PI_SUBAGENT_CHILD;
   if (opts.child) process.env.PI_SUBAGENT_CHILD = "1"; else delete process.env.PI_SUBAGENT_CHILD;
@@ -37,7 +38,15 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
     listeners.get(QUERY_CHANNEL)?.({ reply: (r: { root: string; lanes: string } | null) => { text = r ? `speed root ${r.root} · lanes ${r.lanes}` : undefined; } });
     return text;
   };
+  const model = { id: opts.model ?? "m", thinkingLevelMap: { xhigh: "xhigh", max: "max" } };
+  let level = "high";
   speedExtension({
+    getThinkingLevel: () => level,
+    setThinkingLevel: (next: string) => {
+      const previousLevel = level;
+      level = next;
+      if (next !== previousLevel) handlers.get("thinking_level_select")?.({ level, previousLevel }, ctx);
+    },
     on: (name: string, h: any) => handlers.set(name, h),
     events: {
       on: (name: string, l: (data: any) => void) => listeners.set(name, l),
@@ -49,6 +58,8 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
   const ctx = {
     mode: opts.mode ?? "tui",
     hasUI: opts.hasUI ?? true,
+    model,
+    sessionManager: { getBranch: () => (opts.history ? [{ type: "message" }] : []) },
     ui: {
       notify: (text: string) => notes.push(text),
       select: async (title: string, options: string[], o?: { timeout?: number }) => {
@@ -58,26 +69,32 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
       },
     },
   };
-  const request = () => handlers.get("before_provider_request")?.({ payload: { model: "m", input: [] } }, ctx);
-  return { runDir, handlers, commands, entries, statuses, notes, asked, ctx, request,
+  const request = () => handlers.get("before_provider_request")?.({ payload: { model: model.id, input: [], ...(opts.model ? { reasoning: { effort: level, summary: "auto" } } : {}) } }, ctx);
+  return { level: () => level, setLevel: (next: string) => { const previousLevel = level; level = next; handlers.get("thinking_level_select")?.({ level, previousLevel }, ctx); },
+    prompt: () => handlers.get("before_agent_start")?.({ systemPrompt: "base" }, ctx),
+    effort: async (args: string) => { await commands.get("effort")!.handler(args, ctx); },
+    runDir, handlers, commands, entries, statuses, notes, asked, ctx, request,
     start: async (reason = "startup") => { assert.equal(handlers.get("session_start")?.({ reason }, ctx), undefined, "never holds up startup"); await flush(); },
     run: async (args: string) => { await commands.get("speed")!.handler(args, ctx); } };
 }
 
-test("a terminal launch asks for the root, then the lanes, and the root's requests and the run file follow", async () => {
-  const h = load({ answers: ["fast", "ultrafast"] });
+test("a terminal launch asks for the root's effort, then its speed, then the lanes' speed, and the root's requests and the run file follow", async () => {
+  const h = load({ answers: ["max", "fast", "ultrafast"] });
   assert.equal(h.request(), undefined, "standard before anything is chosen");
   await h.start();
-  assert.deepEqual(h.asked.map((a) => [a.title.split(" (")[0], a.timeout]), [["Speed for the root", ASK_TIMEOUT_MS], ["Speed for the lanes", ASK_TIMEOUT_MS]]);
+  assert.deepEqual(h.asked.map((a) => [a.title.split(" (")[0], a.timeout]), [["Reasoning effort for the root", ASK_TIMEOUT_MS], ["Speed for the root", ASK_TIMEOUT_MS], ["Speed for the lanes", ASK_TIMEOUT_MS]]);
   assert.deepEqual(h.request(), { model: "m", input: [], service_tier: "priority" });
+  assert.equal(h.level(), "max");
+  assert.equal(readEffort(h.runDir), "max");
   assert.deepEqual(readSpeed(h.runDir), { root: "fast", lanes: "ultrafast" });
   assert.equal(h.statuses.at(-1), "speed root fast · lanes ultra");
   assert.deepEqual(h.entries.at(-1), { type: ENTRY_TYPE, data: { root: "fast", lanes: "ultrafast" } });
 });
 
 test("a question left unanswered, or dismissed, is Standard", async () => {
-  const h = load({ answers: [undefined, undefined] });
+  const h = load({ answers: [undefined, undefined, undefined] });
   await h.start();
+  assert.equal(h.level(), "high", "an unanswered effort question keeps the launcher's effort");
   assert.equal(h.request(), undefined);
   assert.deepEqual(readSpeed(h.runDir), { root: "standard", lanes: "standard" });
 });
@@ -157,10 +174,53 @@ test("a resumed root warns once for Astra without changing other models or saved
   await h.start("resume");
   const request = h.handlers.get("before_provider_request")!;
   const send = () => request({ payload: { input: [] } }, { ...h.ctx, model: { id: "gpt-6.3-astra" } });
-  assert.deepEqual(send(), { input: [] });
-  assert.deepEqual(send(), { input: [] });
-  assert.equal(h.notes.filter((n) => /Astra.*Standard/.test(n) && /root/.test(n)).length, 1);
-  assert.ok(h.notes.some((n) => /Astra.*Standard/.test(n) && /lanes/.test(n)));
+  assert.deepEqual(send(), { input: [], service_tier: "priority" });
+  assert.deepEqual(send(), { input: [], service_tier: "priority" });
+  assert.equal(h.notes.filter((n) => /astra has no Ultrafast, so this root uses Fast/.test(n)).length, 1);
+  assert.ok(h.notes.some((n) => /Astra.*lanes.*Fast/.test(n)));
   assert.deepEqual(h.request(), { model: "m", input: [], service_tier: "ultrafast" });
   assert.deepEqual(readSpeed(h.runDir), { root: "ultrafast", lanes: "ultrafast" });
+});
+
+test("persistent sends its wire effort and instructions on Astra only, and ignores pi's own level until /effort leaves it", async () => {
+  const h = load({ model: "gpt-6.3-astra", answers: ["persistent", "standard", "standard"] });
+  assert.equal(h.prompt(), undefined);
+  await h.start();
+  assert.deepEqual(h.request(), { model: "gpt-6.3-astra", input: [], reasoning: { effort: "disabled", summary: "auto" } });
+  assert.deepEqual(h.prompt(), { systemPrompt: `base\n\n${PERSISTENT_PROMPT}` });
+  assert.equal(readEffort(h.runDir), "persistent");
+  await h.run("root ultrafast");
+  assert.deepEqual(h.request(), { model: "gpt-6.3-astra", input: [], reasoning: { effort: "disabled", summary: "auto" }, service_tier: "priority" });
+  h.setLevel("low");
+  assert.equal(readEffort(h.runDir), "persistent");
+  assert.match(h.notes.at(-1)!, /\/effort <level> leaves it/);
+  await h.effort("ultra");
+  assert.equal(h.level(), "xhigh", "Codex's ultra is xhigh plus delegation");
+  assert.deepEqual(h.request(), { model: "gpt-6.3-astra", input: [], reasoning: { effort: "xhigh", summary: "auto" }, service_tier: "priority" });
+  assert.equal(h.prompt(), undefined);
+
+  const sol = load({ model: "gpt-6.2-sol" });
+  await sol.effort("persistent");
+  assert.match(sol.notes.at(-1)!, /no persistent effort/);
+  assert.equal(readEffort(sol.runDir), undefined);
+});
+
+test("a restarted root keeps the run's effort; a session with history keeps its own level", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "speed-run-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  writeSpeed(dir, { root: "standard", lanes: "standard" });
+  writeEffort(dir, "max");
+  const restarted = load({ runDir: dir });
+  await restarted.start();
+  assert.equal(restarted.asked.length, 0);
+  assert.equal(restarted.level(), "max");
+  const resumed = load({ runDir: dir, history: true });
+  await resumed.start();
+  assert.equal(resumed.level(), "high");
+  resumed.setLevel("medium");
+  assert.equal(readEffort(dir), "medium", "a /thinking change is what the next restart uses");
+  writeEffort(dir, "persistent");
+  const persistent = load({ runDir: dir, history: true, model: "gpt-6.3-astra" });
+  await persistent.start();
+  assert.equal((persistent.request() as { reasoning: { effort: string } }).reasoning.effort, "disabled");
 });

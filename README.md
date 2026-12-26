@@ -85,7 +85,7 @@ No charter or launch file is needed.
 | `extensions/loop-questions` | Non-blocking (in loops) or blocking (`--plain`) structured `ask_user` prompts docked above the editor |
 | `extensions/lane-worktrees` | Provisions and retains git worktrees for writer lanes, tracks disposable scratch paths and captures lane patches |
 | `extensions/loop-state` | Caps oversized lane returns at 16 KB and maintains the charter-era v3 state log and post-compaction digest |
-| `extensions/speed` & `extensions/plan-usage` | Runtime OpenAI speed tiers (`Standard`, `Fast`, `Ultrafast`) and optional ChatGPT plan-usage gauge |
+| `extensions/speed` & `extensions/plan-usage` | Root reasoning effort, runtime OpenAI speed tiers (`Standard`, `Fast`, `Ultrafast`) and optional ChatGPT plan-usage gauge |
 | `@grafana/agento11y-pi` | Pinned OpenTelemetry Agent Observability extension for root and lane telemetry (off when unconfigured) |
 | `home/` & `bin/` | Six role-specific agent definitions, dedicated home template, `loop-pi-install`, `loop-pi-preflight`, `loop-pi-audit`, `loop-gate-lock` and `loop-state` |
 
@@ -188,12 +188,13 @@ Detailed behaviour of each piece:
   `LOOP_PI_RUN_DIR` is set, and captures durable lane patches under `<run dir>/lane-patches/`.
 - `extensions/loop-state` caps oversized lane returns at 16 KB, and when armed also records
   `dispatch` and `return` events into the v3 state log and re-injects its digest after compaction.
-- `extensions/speed` sets the OpenAI speed (Standard, Fast or Ultrafast) for the root and for the lanes.
-  A terminal launch asks for both (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
+- `extensions/speed` sets the root's reasoning effort, and the OpenAI speed (Standard, Fast or Ultrafast)
+  for the root and for the lanes. A terminal launch asks for the effort first (the launcher's unless chosen).
+  `/effort low|medium|high|xhigh|max|persistent` changes it later; `persistent` is for `gpt-6.3-astra` only
+  and can use many more tokens. The launch then asks for both speeds (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
   `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
-  the run dir before every request. On `gpt-6.3-astra` an Ultrafast selection produces a warning
-  and uses Standard for that request. This also applies after resume. Other models keep the
-  selected speed. Fast still requests `priority`.
+  the run dir before every request. Models without Ultrafast (`gpt-6.3-astra`, `gpt-6.1-terra` and
+  `gpt-6-luna`) warn and use Fast when Ultrafast is selected. This also applies after resume. Fast still requests `priority`.
 - `extensions/plan-usage` (off by default) shows the ChatGPT plan usage on the loop panel's `plan` line,
   such as `82% wk · resets Tue 17:03 · 20.4k cr · 2 resets`, or `codex ?` when it cannot be read. pi's own
   ChatGPT sign-in exposes no usage, so it reads the Codex CLI's sign-in (`auth.json` in `$CODEX_HOME`,

@@ -28,9 +28,12 @@ test("normal and default mean standard; anything else is not a tier", () => {
   assert.equal(parseTier(undefined), undefined);
 });
 
-test("Astra drops Ultrafast including stale wire values but keeps Fast", () => {
+test("models without Ultrafast use Fast instead, including over stale wire values", () => {
+  for (const model of ["gpt-6.1-terra", "gpt-6-luna", "openai/gpt-6.3-astra"]) {
+    assert.deepEqual(withTier({ model }, "ultrafast"), { model, service_tier: "priority" });
+  }
   const payload = { model: "gpt-6.3-astra", input: [], service_tier: "ultrafast" };
-  assert.deepEqual(withTier(payload, "ultrafast"), { model: payload.model, input: [] });
+  assert.deepEqual(withTier(payload, "ultrafast"), { ...payload, service_tier: "priority" });
   assert.deepEqual(withTier(payload, "fast"), { ...payload, service_tier: "priority" });
   assert.equal(withTier(payload, "standard"), undefined);
   assert.equal(payload.service_tier, "ultrafast");

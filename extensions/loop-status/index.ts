@@ -210,6 +210,9 @@ export default function (pi: ExtensionAPI): void {
 
   function rootEffort(): string | null {
     try {
+      let chosen: string | null = null;
+      pi.events.emit("effort:query", { reply: (r: string | null) => { chosen = r; } });
+      if (chosen) return chosen;
       const level: unknown = pi.getThinkingLevel?.();
       return typeof level === "string" && level !== "" ? level : null;
     } catch {

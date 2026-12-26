@@ -24,19 +24,22 @@ export function parseTier(raw: string | undefined): Tier | undefined {
   return (TIERS as readonly string[]).includes(value ?? "") ? (value as Tier) : undefined;
 }
 
+/** Models OpenAI serves at Fast but not at Ultrafast. The backend accepts the request anyway and does not
+ *  say so, so the fallback has to happen here. Remove a model once it gains Ultrafast. */
+const NO_ULTRAFAST = new Set(["gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"]);
+const lacksUltrafast = (id: unknown): boolean => typeof id === "string" && NO_ULTRAFAST.has(id.replace(/^openai\//, ""));
+
 /** The payload with the tier's `service_tier`, or undefined (unchanged) for standard or a payload
  *  that is not a plain object. */
 export function withTier(payload: unknown, tier: Tier, model?: string, onFallback?: () => void): unknown {
   const wire = WIRE[tier];
   if (!wire || !payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
   const body = payload as Record<string, unknown>;
-  if (tier === "ultrafast" && [model, body.model].some((id) => id === "gpt-6.3-astra" || id === "openai/gpt-6.3-astra")) {
-    const standard = { ...body };
-    delete standard.service_tier;
+  if (tier === "ultrafast" && [model, body.model].some(lacksUltrafast)) {
     onFallback?.();
-    return standard;
+    return { ...body, service_tier: WIRE.fast };
   }
-  return { ...(payload as object), service_tier: wire };
+  return { ...body, service_tier: wire };
 }
 
 /** Resolve per request, including resumed sessions and model switches. Warn once per fallback. */
@@ -45,7 +48,7 @@ export function tierHook(who: "root" | "lane", selected: () => Tier) {
   return ({ payload }: { payload: unknown }, ctx: ExtensionContext) => {
     let fallback = false;
     const next = withTier(payload, selected(), ctx.model?.id, () => { fallback = true; });
-    if (fallback && !warned) ctx.ui.notify(`Astra uses Standard instead of Ultrafast for this ${who}.`, "warning");
+    if (fallback && !warned) ctx.ui.notify(`${ctx.model?.id ?? "This model"} has no Ultrafast, so this ${who} uses Fast.`, "warning");
     warned = fallback;
     return next;
   };

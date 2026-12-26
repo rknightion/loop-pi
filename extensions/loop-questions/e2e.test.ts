@@ -399,7 +399,8 @@ test(
         SPEED_EXTENSION,
       ],
       steps: [
-        // Accept Standard for root and lanes in speed's startup selector; neither may emit blocked.
+        // Keep the effort, then accept Standard for root and lanes, in the startup selectors; none may emit blocked.
+        { wait: "Reasoning effort for the root", quiet: 0.6, timeout: 60, send_raw: "\r" },
         { wait: "Speed for the root", quiet: 0.6, timeout: 60, send_raw: "\r" },
         { wait: "Speed for the lanes", quiet: 0.6, timeout: 20, send_raw: "\r" },
         { wait: "standard", quiet: 1.5, timeout: 20, send: "ASK_SYNC\r" },

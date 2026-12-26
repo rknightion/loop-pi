@@ -187,7 +187,7 @@ function rootLine(input: PanelInput): Span[][] {
     const route: Span[] = [];
     if (input.model) route.push(span(input.model));
     if (input.model && input.effort) route.push(SEP);
-    if (input.effort) route.push(span(input.effort), span(" (/thinking, Shift+Tab)", "dim"));
+    if (input.effort) route.push(span(input.effort), span(input.effort === "persistent" ? " (/effort)" : " (/effort, Shift+Tab)", "dim"));
     parts.push(route);
   }
   const time = input.modelTime;
