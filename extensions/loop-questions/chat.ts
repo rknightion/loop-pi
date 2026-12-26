@@ -5,7 +5,7 @@ import type { QuestionAnswer, QuestionBatch, QuestionItem } from "./core.ts";
 
 export const OTHER_CHOICE = "Other (type an answer)";
 
-export function isOrcaChat(ctx: ExtensionContext | null | undefined): boolean {
+export function isOrcaChat(ctx: Pick<ExtensionContext, "hasUI" | "mode"> | null | undefined): boolean {
   return Boolean(ctx?.hasUI && ctx.mode === "rpc" && process.env.ORCA_STRUCTURED_SESSION === "1");
 }
 

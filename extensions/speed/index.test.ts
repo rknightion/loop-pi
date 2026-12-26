@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { scrubCallerProcessEnv } from "../test-support/hermetic-env.ts";
-import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, EFFORT_QUERY_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
+import speedExtension, { ASK_TIMEOUT_MS, CHANGED_CHANNEL, EFFORT_ENTRY_TYPE, EFFORT_QUERY_CHANNEL, ENTRY_TYPE, QUERY_CHANNEL } from "./index.ts";
 import { PERSISTENT_PROMPT, readEffort, writeEffort } from "./effort.ts";
 import { readSpeed, writeSpeed } from "./tier.ts";
 
@@ -16,7 +16,7 @@ const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((reso
 const cleanups: (() => void)[] = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 
-function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; answers?: (string | undefined)[]; child?: boolean; model?: string; history?: boolean } = {}) {
+function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; answers?: (string | undefined)[]; child?: boolean; model?: string; history?: boolean; chat?: boolean; branch?: unknown[] } = {}) {
   const runDir = opts.runDir === null ? undefined : (opts.runDir ?? mkdtempSync(join(tmpdir(), "speed-run-")));
   const saved = process.env.PI_SUBAGENT_CHILD;
   if (opts.child) process.env.PI_SUBAGENT_CHILD = "1"; else delete process.env.PI_SUBAGENT_CHILD;
@@ -24,6 +24,11 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
     if (saved === undefined) delete process.env.PI_SUBAGENT_CHILD; else process.env.PI_SUBAGENT_CHILD = saved;
     if (runDir && opts.runDir === undefined) rmSync(runDir, { recursive: true, force: true });
   });
+  if (opts.chat) {
+    process.env.ORCA_STRUCTURED_SESSION = "1";
+    cleanups.push(() => { delete process.env.ORCA_STRUCTURED_SESSION; });
+  }
+  const messages: { text: string; options: unknown }[] = [];
   const handlers = new Map<string, (event: any, ctx: any) => unknown>();
   const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
   const entries: unknown[] = [];
@@ -53,13 +58,14 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
       emit: (name: string) => { if (name === CHANGED_CHANNEL) statuses.push(shown()); },
     },
     registerCommand: (name: string, c: any) => commands.set(name, c),
+    sendMessage: (m: { content: string }, options: unknown) => messages.push({ text: m.content, options }),
     appendEntry: (type: string, data: unknown) => entries.push({ type, data }),
   } as never, { runDir: () => runDir });
   const ctx = {
-    mode: opts.mode ?? "tui",
+    mode: opts.mode ?? (opts.chat ? "rpc" : "tui"),
     hasUI: opts.hasUI ?? true,
     model,
-    sessionManager: { getBranch: () => (opts.history ? [{ type: "message" }] : []) },
+    sessionManager: { getBranch: () => opts.branch ?? (opts.history ? [{ type: "message" }] : []) },
     ui: {
       notify: (text: string) => notes.push(text),
       select: async (title: string, options: string[], o?: { timeout?: number }) => {
@@ -73,7 +79,7 @@ function load(opts: { runDir?: string | null; mode?: string; hasUI?: boolean; an
   return { model, shownEffort: () => { let shownNow: string | null | undefined; listeners.get(EFFORT_QUERY_CHANNEL)?.({ reply: (r: string | null) => { shownNow = r; } }); return shownNow; }, level: () => level, setLevel: (next: string) => { const previousLevel = level; level = next; handlers.get("thinking_level_select")?.({ level, previousLevel }, ctx); },
     prompt: () => handlers.get("before_agent_start")?.({ systemPrompt: "base" }, ctx),
     effort: async (args: string) => { await commands.get("effort")!.handler(args, ctx); },
-    runDir, handlers, commands, entries, statuses, notes, asked, ctx, request,
+    messages, runDir, handlers, commands, entries, statuses, notes, asked, ctx, request,
     start: async (reason = "startup") => { assert.equal(handlers.get("session_start")?.({ reason }, ctx), undefined, "never holds up startup"); await flush(); },
     run: async (args: string) => { await commands.get("speed")!.handler(args, ctx); } };
 }
@@ -234,4 +240,55 @@ test("a restarted root keeps the run's effort; a session with history keeps its 
   const persistent = load({ runDir: dir, history: true, model: "gpt-6.3-astra" });
   await persistent.start();
   assert.equal((persistent.request() as { reasoning: { effort: string } }).reasoning.effort, "disabled");
+});
+
+test("a new Orca chat is asked without a timeout, and a dismissed question ends the rest", async () => {
+  const h = load({ chat: true, answers: ["max", "fast", "ultrafast"] });
+  await h.start();
+  assert.deepEqual(h.asked.map((a) => a.timeout), [undefined, undefined, undefined]);
+  assert.equal(h.level(), "max");
+  assert.deepEqual(readSpeed(h.runDir), { root: "fast", lanes: "ultrafast" });
+  assert.match(h.messages.at(-1)!.text, /effort max · speed root fast · lanes ultra \(Fast on Astra/);
+  assert.deepEqual(h.messages.at(-1)!.options, { triggerTurn: false }, "never starts or steers a turn");
+
+  const dismissed = load({ chat: true, answers: [undefined, "fast", "fast"] });
+  await dismissed.start();
+  assert.equal(dismissed.asked.length, 1);
+  assert.equal(dismissed.level(), "high");
+  assert.deepEqual(readSpeed(dismissed.runDir), { root: "standard", lanes: "standard" });
+  assert.equal(dismissed.messages.length, 0);
+});
+
+test("a command typed while an Orca chat's launch question is open wins over it", async () => {
+  const h = load({ chat: true });
+  let settle: (picked?: string) => void = () => {};
+  (h.ctx.ui as any).select = (title: string, options: string[], o?: { signal?: AbortSignal }) => new Promise((resolve) => {
+    h.asked.push({ title });
+    settle = () => resolve(options.at(-1));
+    o?.signal?.addEventListener("abort", () => resolve(undefined));
+  });
+  await h.start();
+  await h.run("both fast");
+  settle();
+  await flush();
+  assert.equal(h.asked.length, 1);
+  assert.equal(h.level(), "high");
+  assert.deepEqual(readSpeed(h.runDir), { root: "fast", lanes: "fast" });
+});
+
+test("a reopened Orca chat keeps the session's choices in its new run dir and is not asked again", async () => {
+  const said = { type: "message" };
+  const h = load({ chat: true, model: "gpt-6.3-astra", answers: ["low"], branch: [
+    { type: "custom", customType: ENTRY_TYPE, data: { root: "standard", lanes: "standard" } }, said,
+    { type: "custom", customType: ENTRY_TYPE, data: { root: "fast", lanes: "ultrafast" } },
+    { type: "custom", customType: EFFORT_ENTRY_TYPE, data: { effort: "persistent" } },
+  ] });
+  await h.start();
+  assert.equal(h.asked.length, 0);
+  assert.deepEqual(readSpeed(h.runDir), { root: "fast", lanes: "ultrafast" });
+  assert.equal(readEffort(h.runDir), "persistent");
+  assert.equal(h.shownEffort(), "persistent");
+  const older = load({ chat: true, answers: ["low"], branch: [said] });
+  await older.start();
+  assert.equal(older.asked.length, 0, "a chat with messages and no recorded choice is left alone");
 });

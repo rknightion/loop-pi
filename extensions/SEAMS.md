@@ -1711,8 +1711,16 @@ request in a run of affected calls. The saved choice and panel still describe th
 - **Launch question.** At `session_start` with reason `startup`, in the terminal UI only
   (`ctx.mode === "tui"`), with a run dir and no `speed.json` yet, the root asks for its effort ("Root effort"), then the root's tier,
   then the lanes', each with a 60 s timeout; a dismissed or timed-out question is Standard. It is not
-  awaited, so startup is never held up. RPC, print and `--plain` sessions are never asked. A restarted
-  root with a `speed.json` keeps it.
+  awaited, so startup is never held up. Print, `--plain` and RPC sessions other than an Orca chat are never
+  asked. A restarted root with a `speed.json` keeps it.
+- **Orca chat** (`isOrcaChat` in `loop-questions/chat.ts`). A new chat with a run dir is asked the same three
+  questions through `ctx.ui.select`, with no timeout, because Orca keeps showing a dialog that pi has timed
+  out. Orca cancels open dialogs when a turn ends, so a dismissed question ends the rest and leaves
+  them Standard. A typed `/speed` or `/effort` also ends them. Orca draws no `notify`, status or widget, so each confirmation, usage
+  error and change is also sent as a displayed `loop-pi-speed-notice` message with `triggerTurn: false`, which
+  the model can read. Every reopened chat gets a new run dir, so without a `speed.json` or `effort.json` the
+  session's last `loop-pi-speed` and `loop-pi-effort` entries are restored and written to it. A chat that already has messages is
+  not asked. Drop the message once Orca shows `notify` (stablyai/orca pull requests 45081 and 61717).
 - **`/speed [root|lanes|both] [standard|fast|ultrafast]`** (`normal` and `default` mean standard)
   changes either or both; with no arguments it asks for both, keeping a dismissed one. Without a run dir
   it sets the root only.
@@ -1736,7 +1744,8 @@ model maps) or `persistent`, for which pi 1.12.0 has no level. It never reaches 
 
 - **State.** `<run dir>/effort.json`, `{effort, at}`, replaced whole by rename. At a fresh `startup` a saved
   level replaces the launcher's `--thinking`; a session with history keeps its own level. `persistent` is
-  restored in both. A `/thinking` or Shift+Tab change updates the file.
+  restored in both. A `/thinking` or Shift+Tab change updates the file. Starting or ending persistent also
+  appends a `loop-pi-effort` entry `{effort}` to the session.
 - **Launch question.** Asked before the speed questions under the same conditions and timeout. The current
   effort is listed first; a dismissed or timed-out question keeps it.
 - **`/effort [low|medium|high|xhigh|max|persistent]`** changes it from the next request; with no arguments it
@@ -1746,7 +1755,8 @@ model maps) or `persistent`, for which pi 1.12.0 has no level. It never reaches 
   value Codex sends for its Persistent effort on a ChatGPT sign-in, and `before_agent_start` appends
   `PERSISTENT_PROMPT` to the system prompt. Unlike Codex it states no 24-hour deadline and has no clock tool:
   the run's own protocol decides when to wait and stop. pi's level stays as it was, so `/thinking` has no
-  effect until `/effort <level>`. The public API's `reasoning.experimental.persistent` form is not used.
+  effect until `/effort <level>`. In an Orca chat, Orca's effort setting arrives as the same level change and
+  Orca then shows it as current, so there a changed level ends persistent. The public API's `reasoning.experimental.persistent` form is not used.
 - **Status.** `effort:query` answers `persistent` while the active model takes it, else null; null means
   `pi.getThinkingLevel()` applies.
 
