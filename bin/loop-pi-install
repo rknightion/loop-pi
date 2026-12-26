@@ -164,6 +164,9 @@ DEFAULT_TELEMETRY_EXPORT_TIMEOUT_MS = 2000
 MAX_TELEMETRY_EXPORT_TIMEOUT_MS = 2000
 # Operator and root CLIs from bin/: launchers next to the home's launcher, payloads in cli_store().
 CLI_TOOLS = ("loop-pi-preflight", "loop-pi-audit", "loop-gate-lock")
+# Orca's own pi extension, in the home Orca chose, and the marker Orca puts in every file it manages.
+ORCA_STATUS_EXTENSION = "orca-agent-status.ts"
+ORCA_EXTENSION_MARKER = "@orca-managed-pi-extension"
 # Optional script a home's owner stages in <home>/scripts/: it resolves the post-edit advisory binding.
 ADVISORY_RESOLVER = "post-edit-lint-pi-binding.py"
 # Installed into <home>/bin/ (not next to the launcher) when the source carries it.
@@ -656,9 +659,13 @@ def launcher_preamble(prefix: Path, home: Path, node: str, generated_by: str) ->
         "unset LOOP_PI_SESSION_ID",
         f"export OTEL_EXPORTER_OTLP_TIMEOUT={telemetry_export_timeout_ms(prefix)}",
         f"export AGENTO11Y_EXPORT_TIMEOUT_MS={telemetry_export_timeout_ms(prefix)}",
+        # Orca installs its managed extensions in the pi home it chose, which the next line replaces.
+        'loop_pi_host_home="${PI_CODING_AGENT_DIR:-${HOME-}/.pi/agent}"',
         f"export PI_CODING_AGENT_DIR='{home}'",
         f"export PI_SUBAGENTS_TEMP_ROOT='{home}/tmp'",
         "export PI_SKIP_VERSION_CHECK=1",
+        # Fail a child whose model lacks the thinking level it asked for, rather than run it lower.
+        "export PI_SUBAGENT_STRICT_THINKING=1",
         'case "${1-}" in',
         f"  --version|-v) exec '{node}' '{pi}' --version ;;",
         "esac",
@@ -715,6 +722,22 @@ def post_edit_advisory_lines(home: Path) -> list[str]:
     ]
 
 
+def orca_chat_lines() -> list[str]:
+    """In an Orca chat, load Orca's own status extension so the chat lists this root's subagents.
+    Only the file Orca marks as its own is loaded, and not when Orca already passed its fallback."""
+    return [
+        f'loop_pi_orca="$loop_pi_host_home/extensions/{ORCA_STATUS_EXTENSION}"',
+        'if [ "${ORCA_STRUCTURED_SESSION-}" = 1 ] && [ "$loop_pi_rpc" = 1 ] &&',
+        f"  grep -q '{ORCA_EXTENSION_MARKER}' \"$loop_pi_orca\" 2>/dev/null; then",
+        '  case " $* " in',
+        "    */orca-subagents.ts*) ;;",
+        '    *) set -- --extension "$loop_pi_orca" "$@" ;;',
+        "  esac",
+        "fi",
+        "unset loop_pi_orca loop_pi_host_home loop_pi_rpc",
+    ]
+
+
 def launcher_text(
     prefix: Path, home: Path, node: str, manifest: dict, name: str, generated_by: str
 ) -> str:
@@ -750,7 +773,11 @@ def launcher_text(
         lines += [
             "loop_pi_resume=0",
             "loop_pi_skip=0",
+            "loop_pi_rpc=0",
+            "loop_pi_prev=",
             'for loop_pi_arg in "$@"; do',
+            '  if [ "$loop_pi_prev$loop_pi_arg" = "--moderpc" ]; then loop_pi_rpc=1; fi',
+            '  loop_pi_prev="$loop_pi_arg"',
             '  if [ "$loop_pi_skip" = 1 ]; then loop_pi_skip=0; continue; fi',
             '  case "$loop_pi_arg" in',
             "    --) break ;;",
@@ -759,7 +786,7 @@ def launcher_text(
             "    --mode|--provider|--model|--api-key|--system-prompt|--append-system-prompt|--name|-n|--session-id|--session-dir|--models|--tools|-t|--exclude-tools|-xt|--thinking|--export|--extension|-e|--skill|--prompt-template|--theme|--use-theme|--tui-mode) loop_pi_skip=1 ;;",
             "  esac",
             "done",
-            "unset loop_pi_arg loop_pi_skip",
+            "unset loop_pi_arg loop_pi_skip loop_pi_prev",
         ]
         # Exclude tools the root must not see: contact_supervisor is a top-level stub (children
         # register their own working tool and do not inherit --exclude-tools), subagent_wait is
@@ -771,6 +798,7 @@ def launcher_text(
             "else",
             f'  set -- --provider {provider} --model {model} --thinking {thinking} "$@"',
             "fi",
+            *orca_chat_lines(),
             f"exec '{node}' '{pi}' {flags} --exclude-tools contact_supervisor,subagent_wait,subagent_child_command,subagent_dismiss \"$@\"",
         ]
     return "\n".join(lines) + "\n"

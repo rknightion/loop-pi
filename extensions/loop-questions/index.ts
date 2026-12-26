@@ -15,7 +15,18 @@ import { type Static, Type } from "typebox";
 import { captureTui } from "../loop-status/program-status.ts";
 import { DeliveryQueue } from "../loop-wait/core.ts";
 import {
+  askThroughDialogs,
+  CHAT_QUESTION_TOOL,
+  type ChatQuestion,
+  ChatQuestionParams,
+  type DialogOutcome,
+  fromChatQuestions,
+  isOrcaChat,
+  toChatQuestions,
+} from "./chat.ts";
+import {
   addUnconfirmedReply,
+  answerChatBatches,
   batchHeadline,
   branchHasReply,
   CHANGED_CHANNEL,
@@ -558,6 +569,66 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     emitChanged("restored");
   };
 
+  const unattendedResult = (ctx: ExtensionContext): AgentToolResult<AskUserDetails> | null => {
+    const unattended = checkUnattendedRun({
+      reportPath: queryLaunchReportPath(ctx.cwd),
+      runDir: runDir(),
+      cwd: ctx.cwd,
+    });
+    if (!unattended.unattended) return null;
+    return {
+      content: [
+        {
+          type: "text",
+          text:
+            "This run is marked UNATTENDED — interactive prompting is disabled. " +
+            "Record the decision with your recommendation in PARKED.md and continue independent work.",
+        },
+      ],
+      details: { status: "unattended", ...(unattended.path ? { path: unattended.path } : {}) },
+    };
+  };
+
+  const queueBatch = (
+    ctx: ExtensionContext,
+    questions: QuestionBatch["questions"],
+    opts: { chat: boolean },
+  ): AgentToolResult<AskUserDetails> => {
+    const enqueued = enqueueBatch(state, questions, opts);
+    if (!enqueued.ok) {
+      return {
+        content: [{ type: "text", text: enqueued.error }],
+        details: { status: "rejected", reason: enqueued.error },
+        isError: true,
+      };
+    }
+    state = enqueued.state;
+    const { batch } = enqueued;
+    const totalPending = state.pending.reduce((sum, b) => sum + b.questions.length, 0);
+    persist();
+    syncBanner(ctx);
+    emitChanged("queued");
+    const arrival = opts.chat
+      ? "the answer will arrive as the owner's next chat message, quoting each question it answers."
+      : "answers will arrive in a <loop_pi_question_reply> message at the next turn boundary.";
+    return {
+      content: [
+        {
+          type: "text",
+          text:
+            `Queued question batch ${batch.batchId} (${batch.questions.length} question(s); ${totalPending} total pending). ` +
+            `Continue unblocked work; ${arrival}`,
+        },
+      ],
+      details: {
+        status: "queued",
+        batchId: batch.batchId,
+        questionIds: batch.questions.map((q) => q.id),
+        pendingCount: totalPending,
+      },
+    };
+  };
+
   const recordUserMessage = (message: unknown): void => {
     if (!message || typeof message !== "object") return;
     const msg = message as { role?: unknown; content?: unknown };
@@ -587,6 +658,17 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
     cachedTui = null;
     ensureTui(ctx);
     restoreFromBranch(ctx);
+    if (isOrcaChat(ctx)) registerChatQuestionTool();
+  });
+
+  pi.on("input", (event, ctx) => {
+    if ((event as { source?: unknown }).source === "extension" || !isOrcaChat(ctx)) return;
+    const { state: next, answered } = answerChatBatches(state);
+    if (answered.length === 0) return;
+    liveCtx = ctx;
+    state = next;
+    persist();
+    emitChanged("answered");
   });
 
   pi.on("session_before_tree", (event, ctx) => {
@@ -695,6 +777,35 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
 
   // --- Tool registration ---
 
+  // Registered only inside an Orca chat, because only Orca draws this tool's call as a question card.
+  const registerChatQuestionTool = (): void => {
+    pi.registerTool({
+      name: CHAT_QUESTION_TOOL,
+      label: "Ask user",
+      exposure: "model-only",
+      description:
+        "Ask the owner 1 to 6 questions on a card in this chat without waiting. Returns immediately, so lanes and " +
+        "independent work continue; the answer arrives as the owner's next message. Use ask_user with blocking: true " +
+        "when no independent work can proceed until answered.",
+      promptSnippet: `${CHAT_QUESTION_TOOL}(questions) - in this chat, use this instead of ask_user for questions that need not block`,
+      parameters: ChatQuestionParams,
+      async execute(_toolCallId, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<AskUserDetails>> {
+        liveCtx = ctx;
+        const norm = normalizeQuestions(fromChatQuestions(params.questions as ChatQuestion[]));
+        if (!norm.ok) {
+          return {
+            content: [{ type: "text", text: `Invalid ${CHAT_QUESTION_TOOL} arguments: ${norm.error}` }],
+            details: { status: "rejected", reason: norm.error },
+            isError: true,
+          };
+        }
+        const unattended = unattendedResult(ctx);
+        if (unattended) return unattended;
+        return queueBatch(ctx, norm.questions, { chat: true });
+      },
+    });
+  };
+
   pi.registerTool({
     name: "ask_user",
     label: "Ask user",
@@ -720,23 +831,22 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
       }
 
       const activeRunDir = runDir();
-      const reportPath = queryLaunchReportPath(ctx.cwd);
-      const unattended = checkUnattendedRun({ reportPath, runDir: activeRunDir, cwd: ctx.cwd });
-      if (unattended.unattended) {
+      const unattended = unattendedResult(ctx);
+      if (unattended) return unattended;
+
+      const blocking = params.blocking ?? !activeRunDir;
+      const orcaChat = isOrcaChat(ctx);
+      if (orcaChat && !blocking) {
+        const args = JSON.stringify({ questions: toChatQuestions(norm.questions) });
+        const reason = `ask_user cannot show a non-blocking question in this chat. Call ${CHAT_QUESTION_TOOL} with ${args}`;
         return {
-          content: [
-            {
-              type: "text",
-              text:
-                "This run is marked UNATTENDED — interactive prompting is disabled. " +
-                "Record the decision with your recommendation in PARKED.md and continue independent work.",
-            },
-          ],
-          details: { status: "unattended", ...(unattended.path ? { path: unattended.path } : {}) },
+          content: [{ type: "text", text: reason }],
+          details: { status: "rejected", reason },
+          isError: true,
         };
       }
 
-      if (!isTuiContext(ctx)) {
+      if (!orcaChat && !isTuiContext(ctx)) {
         const mode = typeof ctx.mode === "string" ? ctx.mode : "headless";
         return {
           content: [
@@ -751,40 +861,10 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
         };
       }
 
-      const blocking = params.blocking ?? !activeRunDir;
-
       if (!blocking) {
-        const enqueued = enqueueBatch(state, norm.questions);
-        if (!enqueued.ok) {
-          return {
-            content: [{ type: "text", text: enqueued.error }],
-            details: { status: "rejected", reason: enqueued.error },
-            isError: true,
-          };
-        }
-        state = enqueued.state;
-        const { batch } = enqueued;
-        const totalPending = state.pending.reduce((sum, b) => sum + b.questions.length, 0);
-        persist();
-        syncBanner(ctx);
-        emitChanged("queued");
-        scheduleAutoOpen(ctx);
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                `Queued question batch ${batch.batchId} (${batch.questions.length} question(s); ${totalPending} total pending). ` +
-                "Continue unblocked work; answers will arrive in a <loop_pi_question_reply> message at the next turn boundary.",
-            },
-          ],
-          details: {
-            status: "queued",
-            batchId: batch.batchId,
-            questionIds: batch.questions.map((q) => q.id),
-            pendingCount: totalPending,
-          },
-        };
+        const result = queueBatch(ctx, norm.questions, { chat: false });
+        if (result.details?.status === "queued") scheduleAutoOpen(ctx);
+        return result;
       }
 
       // Synchronous (blocking) mode: ephemeral in-memory slot, never persisted to QUESTIONS_ENTRY_TYPE.
@@ -816,11 +896,13 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
         await Promise.resolve();
       }
 
+      const dialogs = new AbortController();
       let finishSync: ((outcome: OverlayOutcome) => void) | null = null;
       let cancelReason: "aborted" | "shutdown" | null = null;
 
       const onAbort = () => {
         cancelReason = "aborted";
+        dialogs.abort();
         finishSync?.({ action: "dismiss" });
       };
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -829,30 +911,33 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
         headline: batchHeadline(syncBatch),
         cancel: () => {
           cancelReason ??= "shutdown";
+          dialogs.abort();
           finishSync?.({ action: "dismiss" });
         },
       };
       emitChanged("sync-start");
 
       try {
-        const outcome = await ctx.ui.custom<OverlayOutcome>(
-          (tui, theme, _kb, done) => {
-            cachedTui = tui;
-            finishSync = done;
-            const component = createQuestionOverlay(
-              syncBatch,
-              { mode: "sync", batchIndex: 0, batchCount: 1 },
-              tui,
-              theme,
-              done,
-            );
-            if (cancelReason !== null) {
-              done({ action: "dismiss" });
-            }
-            return component;
-          },
-          { overlay: true, overlayOptions: OVERLAY_OPTIONS },
-        );
+        const outcome: OverlayOutcome | DialogOutcome = orcaChat
+          ? await askThroughDialogs(ctx.ui, syncBatch, dialogs.signal)
+          : await ctx.ui.custom<OverlayOutcome>(
+            (tui, theme, _kb, done) => {
+              cachedTui = tui;
+              finishSync = done;
+              const component = createQuestionOverlay(
+                syncBatch,
+                { mode: "sync", batchIndex: 0, batchCount: 1 },
+                tui,
+                theme,
+                done,
+              );
+              if (cancelReason !== null) {
+                done({ action: "dismiss" });
+              }
+              return component;
+            },
+            { overlay: true, overlayOptions: OVERLAY_OPTIONS },
+          );
 
         if (outcome.action === "submit") {
           return {
@@ -861,14 +946,20 @@ export default function (pi: ExtensionAPI, deps: LoopQuestionsDeps = {}): void {
           };
         }
         const reason = cancelReason ?? "dismissed";
+        const partial = "answers" in outcome && outcome.answers.length > 0
+          ? ` Answers given before that:\n${formatSyncAnswerText(
+              { ...syncBatch, questions: syncBatch.questions.filter((q) => outcome.answers.some((a) => a.id === q.id)) },
+              outcome.answers,
+            )}`
+          : "";
         return {
           content: [
             {
               type: "text",
               text:
-                reason === "dismissed"
-                  ? "Owner dismissed the question without answering."
-                  : `Question cancelled (${reason}).`,
+                (reason === "dismissed"
+                  ? partial ? "Owner dismissed the remaining questions." : "Owner dismissed the question without answering."
+                  : `Question cancelled (${reason}).`) + partial,
             },
           ],
           details: { status: "dismissed", batchId: syncBatch.batchId, reason },

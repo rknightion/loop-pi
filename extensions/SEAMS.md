@@ -226,6 +226,9 @@ public statement of those contracts.
       `core.sshCommand`, `GIT_SSH_COMMAND` and a replaced `git` binary run identically for the check and
       the push, or run arbitrary code the guard cannot judge. The check assumes the bash tool inherits the
       guard's own environment (`GIT_DIR`, `GIT_CONFIG_*` and the rest), which is why an env prefix is refused.
+- **Strict thinking (pi-subagents 0.91.0):** the launcher exports `PI_SUBAGENT_STRICT_THINKING=1`, so
+  a child fails before its first request when its model lacks the thinking level it asked for,
+  instead of running at the nearest one. Every shipped agent's level is supported by its model.
 - **Non-push launcher (pi-subagents 0.91.0):** every shipped agent names `launcher: nopush`. The user subagent config maps `runnerLaunchers.nopush`
   to `<agentDir>/bin/loop-pi-nopush`, managed by the installer. On both launch and resume the
   wrapper removes `ORCA_*` from the runner and its tools so only the root inherits the terminal
@@ -1967,12 +1970,29 @@ compatibility seams; native reply-to-view parity and real root/child tests cover
 
 `extensions/loop-questions/` is a root-only extension (listed in `ROOT_EXTENSIONS` between
 `loop-status/index.ts` and `speed/index.ts`; omitted from `LANE_EXTENSIONS`, and returning early
-when `PI_SUBAGENT_CHILD=1`). It registers one model-facing tool, `ask_user`, with
+when `PI_SUBAGENT_CHILD=1`). Outside an Orca chat it registers one model-facing tool, `ask_user`, with
 `exposure: "model-only"` (so `codemode` scripts never nest-invoke it and transcript renderers always
 run).
 
 - **Modes.** `blocking` defaults to `false` (async) when `LOOP_PI_RUN_DIR` is set and `true` (sync)
-  otherwise (`--plain`). Non-TUI modes (`ctx.mode !== "tui"`) return a structured unavailable result.
+  otherwise (`--plain`). Non-TUI modes (`ctx.mode !== "tui"`) return a structured unavailable result,
+  except in an Orca chat.
+- **Orca chat (`chat.ts`).** An Orca chat runs pi with `--mode rpc` and `ORCA_STRUCTURED_SESSION=1`,
+  where `ctx.ui.custom()` does nothing. There, a blocking `ask_user` walks `ctx.ui.select` and
+  `ctx.ui.input` one question at a time (multi-select is typed as option numbers, then `;` and any own
+  text). A dismissed question ends the walk and the result keeps the answers already given.
+  `session_start` also registers `request_user_input_async`, taking `{questions: [{title, options:
+  string[]}]}`. Orca matches that exact name and shape (Codex's tool) and draws a native card, so a
+  rename there removes the card but not the call. It queues a batch marked `chat: true`. A non-blocking
+  `ask_user` returns an error holding the equivalent card call. The answer is an ordinary user
+  message that quotes each question, without `<loop_pi_question_reply>`. Any `input` event whose source is not
+  `extension` clears every `chat` batch, as Orca clears its card. Orca's Skip tells pi nothing,
+  so a skipped batch stays pending until the next message. Orca reads its agent list's waiting state
+  from message rows only, so an open card may not mark the chat as waiting there. A `chat` batch resumed in a terminal opens
+  in the normal overlay.
+- **Orca subagent rows.** The launcher pins its own home, so pi would not find the extension Orca
+  installs in the home it chose. In an Orca chat the launcher passes that `orca-agent-status.ts` with
+  `--extension` when it carries Orca's managed marker, unless Orca already passed `orca-subagents.ts`.
 - **UNATTENDED gate.** Before queuing or prompting, `ask_user` queries
   `loop-continuation:query-launch` with `{ cwd: ctx.cwd, reply }`. It checks
   `<dirname(reportPath)>/UNATTENDED` only when `basename(reportPath) === "CLOSEOUT.md"` (avoiding
