@@ -32,7 +32,7 @@ test("the status line changes when a lane starts and when it finishes", async ()
   const pi = start();
   try {
     const first = await pi.waitFor(isStatus);
-    assert.match(text(first), /^loop  ○ no loop · 0 timers · 0 watchers\nlanes 0 lanes\nroot  faux-1 · \w+ \(\/thinking, Shift\+Tab\) · nudge 0\/3 · hb -$/);
+    assert.match(text(first), /^loop  ○ no loop · 0 timers · 0 watchers\nlanes 0 lanes\nroot  faux-1 · \w+ \(\/effort, Shift\+Tab\) · nudge 0\/3 · hb -$/);
     assert.equal(first.widgetPlacement, "belowEditor");
 
     let seen = pi.events.length;
@@ -134,13 +134,13 @@ test("the root line shows model and effort, names /thinking and Shift+Tab, updat
   const pi = start([], { sessionArgs: ["--thinking", "high"] });
   try {
     const initial = await pi.waitFor(isStatus);
-    assert.match(text(initial), /^root  faux-1 · high \(\/thinking, Shift\+Tab\) · /m);
+    assert.match(text(initial), /^root  faux-1 · high \(\/effort, Shift\+Tab\) · /m);
 
     let seen = pi.events.length;
     pi.send({ id: "t1", type: "set_thinking_level", level: "low" });
     await pi.waitForResponse("t1");
-    const lowered = await pi.waitFor((e) => isStatus(e) && /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m.test(text(e)) && pi.events.indexOf(e) >= seen);
-    assert.match(text(lowered), /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m);
+    const lowered = await pi.waitFor((e) => isStatus(e) && /^root  faux-1 · low \(\/effort, Shift\+Tab\) · /m.test(text(e)) && pi.events.indexOf(e) >= seen);
+    assert.match(text(lowered), /^root  faux-1 · low \(\/effort, Shift\+Tab\) · /m);
 
     // Write a turn so the session has messages, then switch back to it (in-session /resume)
     // in the same process that launched with --thinking high.
@@ -156,8 +156,8 @@ test("the root line shows model and effort, names /thinking and Shift+Tab, updat
     pi.send({ id: "s2", type: "get_state" });
     const state2 = await pi.waitForResponse("s2");
     assert.equal((state2.data as { thinkingLevel: string }).thinkingLevel, "low");
-    const resumed = await pi.waitFor((e) => isStatus(e) && /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m.test(text(e)) && pi.events.indexOf(e) >= seen);
-    assert.match(text(resumed), /^root  faux-1 · low \(\/thinking, Shift\+Tab\) · /m);
+    const resumed = await pi.waitFor((e) => isStatus(e) && /^root  faux-1 · low \(\/effort, Shift\+Tab\) · /m.test(text(e)) && pi.events.indexOf(e) >= seen);
+    assert.match(text(resumed), /^root  faux-1 · low \(\/effort, Shift\+Tab\) · /m);
   } finally {
     await pi.close();
   }

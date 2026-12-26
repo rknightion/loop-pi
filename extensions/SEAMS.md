@@ -1698,7 +1698,9 @@ off no file outside settings is read and nothing is fetched.
 `PI_SUBAGENT_CHILD=1` process) that sets the OpenAI service tier the owner chose for the root and for
 the lanes. Tiers: `standard` (no `service_tier` is sent, so the provider's default applies), `fast`
 (`"priority"`) and `ultrafast` (`"ultrafast"`). When either the request or the active model identifies
-`gpt-6.3-astra`, Ultrafast falls back to Standard and omits `service_tier`, even on a resumed run.
+one without Ultrafast (`NO_ULTRAFAST` in `speed/tier.ts`: `gpt-6.3-astra`, `gpt-6.1-terra`, `gpt-6-luna`),
+Ultrafast falls back to Fast, even on a resumed run. The backend answers 200 to `ultrafast` on those models
+without saying it was not served, so the extension has to decide.
 The owner sees the exception on selecting Ultrafast for lanes. Affected sessions warn on the first
 request in a run of affected calls. The saved choice and panel still describe the requested tiers.
 
@@ -1707,7 +1709,7 @@ request in a run of affected calls. The saved choice and panel still describe th
   harness-only. A malformed or missing file reads as Standard for both. Each change is also appended to
   the session as a `loop-pi-speed` entry `{root, lanes}`.
 - **Launch question.** At `session_start` with reason `startup`, in the terminal UI only
-  (`ctx.mode === "tui"`), with a run dir and no `speed.json` yet, the root asks for the root's tier,
+  (`ctx.mode === "tui"`), with a run dir and no `speed.json` yet, the root asks for its effort ("Root effort"), then the root's tier,
   then the lanes', each with a 60 s timeout; a dismissed or timed-out question is Standard. It is not
   awaited, so startup is never held up. RPC, print and `--plain` sessions are never asked. A restarted
   root with a `speed.json` keeps it.
@@ -1726,6 +1728,27 @@ request in a run of affected calls. The saved choice and panel still describe th
   `session_shutdown`.
 - pi prices `priority` at its Fast multiplier but has none for `ultrafast`, so pi's own session cost
   understates Ultrafast requests. The provider's response tier is what was served.
+
+## Root effort
+
+`extensions/speed/effort.ts` holds the root's reasoning effort: a pi thinking level (`low` to `max`, those the
+model maps) or `persistent`, for which pi 1.12.0 has no level. It never reaches a lane.
+
+- **State.** `<run dir>/effort.json`, `{effort, at}`, replaced whole by rename. At a fresh `startup` a saved
+  level replaces the launcher's `--thinking`; a session with history keeps its own level. `persistent` is
+  restored in both. A `/thinking` or Shift+Tab change updates the file.
+- **Launch question.** Asked before the speed questions under the same conditions and timeout. The current
+  effort is listed first; a dismissed or timed-out question keeps it.
+- **`/effort [low|medium|high|xhigh|max|persistent]`** changes it from the next request; with no arguments it
+  asks. `ultra` means `xhigh`: that is what Codex sends for Ultra on `gpt-6.3-astra`, beside its delegation
+  instructions, which a loop has already.
+- **Persistent.** On `gpt-6.3-astra` only. `before_provider_request` sends `reasoning.effort: "disabled"`, the
+  value Codex sends for its Persistent effort on a ChatGPT sign-in, and `before_agent_start` appends
+  `PERSISTENT_PROMPT` to the system prompt. Unlike Codex it states no 24-hour deadline and has no clock tool:
+  the run's own protocol decides when to wait and stop. pi's level stays as it was, so `/thinking` has no
+  effect until `/effort <level>`. The public API's `reasoning.experimental.persistent` form is not used.
+- **Status.** `effort:query` answers `persistent` while the active model takes it, else null; null means
+  `pi.getThinkingLevel()` applies.
 
 ## Run lane ledger
 
@@ -1810,9 +1833,9 @@ pi joins every extension status on one footer line and cuts it at the terminal w
     loop-wait reply shows `timers ?` or `watchers ?`.
   - `lanes <N>/<cap> (or <N> lane(s) when no cap) · <agent> <age> ... · +<n> more · +<n> nested · $<cost> spent`:
     the oldest `MAX_NAMED_LANES` (3) lanes by name and age, then a count of the rest.
-  - `root  <model> · <effort> (/thinking, Shift+Tab) · model <P>% of <wall> (or model ?, or absent before the first root request) · nudge <n>/<max> ·
+  - `root  <model> · <effort> (/effort, Shift+Tab) · model <P>% of <wall> (or model ?, or absent before the first root request) · nudge <n>/<max> ·
     hb <age> ago (or hb -) · speed <tier> · lanes <tier>` (model and effort from `ctx.model.id` and
-    `pi.getThinkingLevel()`, omitted when absent; speed only when `speed:query` answers).
+    `effort:query`, else `pi.getThinkingLevel()`, omitted when absent; speed only when `speed:query` answers).
   - `plan  <P>% <window> / ... · resets <day HH:MM> · <credits> · <n> resets`, or `plan  codex ?`;
     the line is absent when `plan-usage:query` has nothing.
 - The terminal UI colours each part by tone from the theme: labels in the accent colour, the state by

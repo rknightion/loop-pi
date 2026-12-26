@@ -94,7 +94,7 @@ test("root persists the provider request tier across /speed changes", async () =
     env: { LOOP_PI_TIMING_SCRIPT: f.path },
   });
   try {
-    const changes = [["fast", "priority"], ["ultrafast", "ultrafast"], ["ultrafast", undefined, "gpt-6.3-astra"], ["standard", undefined]];
+    const changes = [["fast", "priority"], ["ultrafast", "ultrafast"], ["ultrafast", "priority", "gpt-6.3-astra"], ["standard", undefined]];
     for (const [index, [speed, tier, wireModel]] of changes.entries()) {
       writeFileSync(f.path, JSON.stringify({ trace: f.trace, wireModel, responses: [{ "service-tier": "default" }] }));
       const id = `speed-${index}`;
@@ -185,7 +185,7 @@ for (const wireModel of ["fixture", "gpt-6.3-astra"]) {
         return { terminal, status };
       }, 30_000);
       assert.equal(completed.status.state, "complete", `timing child must finish successfully before parent teardown: ${JSON.stringify({ error: completed.status.error, steps: completed.status.steps, stderr: session.stderr.join("") })}`);
-      assert.equal(trace.serviceTier, wireModel === "fixture" ? "ultrafast" : undefined, "fixture child provider sees the effective lane tier");
+      assert.equal(trace.serviceTier, wireModel === "fixture" ? "ultrafast" : "priority", "fixture child provider sees the effective lane tier");
       assert.equal(message.loopPiTiming.requestedServiceTier, trace.serviceTier);
       assert.equal(completed.status.runId, runId);
       assert.equal(completed.status.steps.length, 1);
