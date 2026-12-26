@@ -587,6 +587,15 @@ class GitModes(LeakScanTestCase):
             [git("rev-parse", "main").strip(), "refs/heads/main"],
         )
 
+    def test_history_checks_indirect_tag_even_when_its_only_ref_is_local(self):
+        git = self.repo.git
+        git("tag", "-a", "inner", "-m", "Zebracorp Holdings")
+        git("update-ref", "refs/orca/checkpoints/annotation", "refs/tags/inner")
+        git("tag", "-d", "inner")
+        self.assertClean(self.repo.scan("--history"))
+        git("tag", "-a", "outer", "-m", "release", "refs/orca/checkpoints/annotation")
+        self.assertHit(self.repo.scan("--history"), "customer#1")
+
     def test_history_clean_reports_counts(self):
         proc = self.repo.scan("--history")
         self.assertClean(proc)

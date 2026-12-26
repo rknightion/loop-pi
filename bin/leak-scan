@@ -640,11 +640,14 @@ def scan_history(scanner: Scanner, cwd: Path, use_cache: bool, pre_push: bool = 
             if oid.strip("0") and oid not in blobs:
                 raise ScanError("push includes an object outside scanned history")
     sizes: dict[str, int] = {}
+    tags: list[str] = []
     for line in git(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], top,
                     ("\n".join(blobs) + "\n").encode()).decode().splitlines():
         sha, kind, size = line.split()  # a missing object has two fields: fail closed
         if kind == "blob":
             sizes[sha] = int(size)
+        elif kind == "tag":
+            tags.append(sha)
     clean = clean_blobs(top, scanner.terms, use_cache)
     unread = {sha: size for sha, size in sizes.items() if sha not in clean.known}
     if len(unread) < len(sizes):
@@ -666,16 +669,19 @@ def scan_history(scanner: Scanner, cwd: Path, use_cache: bool, pre_push: bool = 
     refs = [line.split(" ", 2) for line in
             git(["for-each-ref", "--format=%(objecttype) %(objectname) %(refname)"], top).decode().splitlines()]
     refs = [ref for ref in refs if not ref[2].startswith("refs/orca/")]
-    tags = [sha for kind, sha, _ in refs if kind == "tag"]
-    bodies = dict(zip(tags, read_blobs(top, tags)))
+    tag_names: dict[str, str] = {}
     for kind, sha, name in refs:
         short = name.split("/", 2)[-1] if name.startswith("refs/") else name
         where = f"tag {short}" if name.startswith("refs/tags/") else f"ref {short}"
         for _, label in scanner.text_hits(name):
             scanner.report(where, label)
         if kind == "tag":
-            for _, label in scanner.text_hits(bodies[sha].decode("utf-8", "replace")):
-                scanner.report(where, label)
+            tag_names[sha] = where
+    # An annotated tag may point to another tag with no public ref of its own.
+    # Scan every reachable annotation, keeping useful names for direct targets.
+    for sha, body in zip(tags, read_blobs(top, tags)):
+        for _, label in scanner.text_hits(body.decode("utf-8", "replace")):
+            scanner.report(tag_names.get(sha, f"tag {sha[:12]}"), label)
     return f"{len(commits)} commits, {len(sizes)} blobs"
 
 
