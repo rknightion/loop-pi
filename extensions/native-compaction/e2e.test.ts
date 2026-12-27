@@ -98,13 +98,22 @@ async function harness(opts: Opts = {}) {
     };
   };
   const entries = () => readFileSync(file!, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((e) => e.type === "compaction");
-  return { open, seen, entries, settings, kinds: () => seen.map((r) => r.kind), close: () => server.close() };
+  return { open, seen, entries, settings, sessionFile: () => file!, kinds: () => seen.map((r) => r.kind), close: () => server.close() };
 }
 
 const has = (body: Body, text: string) => JSON.stringify(body.input).includes(text);
 
 test("a checkpoint replaces the summary, survives a restart and is compacted again", { timeout: 120_000 }, async () => {
-  const h = await harness();
+  const delayMs = 80;
+  const h = await harness({
+    answer: {
+      compact: (n) => {
+        const steps = reply(checkpoint(n));
+        if (n === 2) steps.splice(-1, 0, { sleepMs: delayMs });
+        return steps;
+      },
+    },
+  });
   let pi = h.open();
   try {
     await pi.prompt("FIRST-MESSAGE");
@@ -128,6 +137,16 @@ test("a checkpoint replaces the summary, survives a restart and is compacted aga
     assert.ok(!has(next, "REPLY-1") && !has(next, "loop-pi native checkpoint"), "neither the old replies nor the marker is sent");
     await pi.close();
 
+    // Simulate an older checkpoint in the closed fixture session.
+    const file = h.sessionFile();
+    const lines = readFileSync(file, "utf8").trimEnd().split("\n").map((line) => {
+      const entry = JSON.parse(line);
+      if (entry.type !== "compaction") return line;
+      delete entry.details.durationMs;
+      return JSON.stringify(entry);
+    });
+    writeFileSync(file, `${lines.join("\n")}\n`);
+
     pi = h.open();
     const resumed = await pi.prompt("FOURTH-MESSAGE");
     assert.deepEqual(resumed.input.find((i) => i.type === "compaction"), checkpoint(1));
@@ -141,7 +160,14 @@ test("a checkpoint replaces the summary, survives a restart and is compacted aga
       assert.equal(last.input.filter((i) => JSON.stringify(i).includes(`${text}-MESSAGE`)).length, 1, `${text} is sent once`);
     }
     assert.deepEqual(last.input.filter((i) => i.type === "compaction"), [checkpoint(2)]);
-    assert.deepEqual(h.entries().map((e) => e.details.item.id), ["cmp_1", "cmp_2"]);
+    const entries = h.entries();
+    assert.deepEqual(entries.map((e) => e.details.item.id), ["cmp_1", "cmp_2"]);
+    const { v, durationMs } = entries[1].details;
+    assert.equal(v, 1);
+    assert.ok(
+      Number.isSafeInteger(durationMs) && durationMs >= delayMs - 10,
+      `native checkpoint must record the streamed request time in integer milliseconds (got ${durationMs})`,
+    );
   } finally {
     await pi.close();
     await h.close();

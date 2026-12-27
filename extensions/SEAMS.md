@@ -1616,8 +1616,11 @@ text summary and stated more of them wrongly.
   word ahead of the checkpoint, newest first up to 64,000 tokens, text only. Extension notices, replies and
   tool results are not. A short notice after the checkpoint tells the model to check exact values against
   the run folder's files, then pi's recent tail follows as usual.
-- **Storage.** The compaction entry's `details` is `{kind: "loop-pi-native-compaction", v: 1, model, item, retained}`;
-  its `summary` is a marker, `[loop-pi native checkpoint <id>] ...`. Never edit either.
+- **Storage.** The compaction entry's `details` is `{kind: "loop-pi-native-compaction", v: 1, model, item, retained, durationMs?}`.
+  `durationMs` is the elapsed time of the request that produced the checkpoint, in whole milliseconds.
+  It excludes failed compaction attempts and waits between attempts. Older checkpoints and text summaries
+  have no duration. A checkpoint's `summary` is a marker, `[loop-pi native checkpoint <id>] ...`.
+  Never edit the checkpoint details or marker.
 - **Replay.** `before_provider_request` puts the retained messages and the item in the marker's place on every later request,
   including after a resume. It does not depend on the setting. Only OpenAI can read the checkpoint.
 - **Failure.** Three attempts. A session with no checkpoint then gets a text summary as below. One that
