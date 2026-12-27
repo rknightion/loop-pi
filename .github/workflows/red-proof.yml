@@ -92,10 +92,10 @@ jobs:
           python-version-file: .python-version
 
       - name: Set up just
-        uses: rknightion/.github/.github/actions/setup-just@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+        uses: rknightion/.github/.github/actions/setup-just@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
 
       - name: Set up uv
-        uses: rknightion/.github/.github/actions/setup-uv@97bf28985eafdc3d0eeddeff9c639e27c7a04ecf # v1.67.2
+        uses: rknightion/.github/.github/actions/setup-uv@3d77032df47706a708540206e0ed9b9fabe2661a # v1.68.1
 
       - name: Sync locked Python tools
         run: uv sync --locked --group test
