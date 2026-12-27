@@ -244,6 +244,40 @@ class PublicationLedgerTests(unittest.TestCase):
             result.stdout,
         )
 
+    def test_closeout_with_a_separate_publication_ledger(self):
+        # Advertise a GitHub identity while keeping every Git operation local.
+        shim = os.path.join(self.tmp, "git")
+        with open(shim, "w", encoding="utf-8") as fh:
+            fh.write(
+                '#!/bin/sh\nif [ "$3 $4" = "remote get-url" ]; then\n'
+                '  echo "https://github.com/Owner/Name.git"\nelse\n'
+                f'  exec "{GIT}" "$@"\nfi\n'
+            )
+        os.chmod(shim, 0o755)
+        session = os.path.join(self.tmp, "session")
+        os.mkdir(session)
+        env = {"PATH": os.pathsep.join((self.tmp, self.bin)), "LOOP_PI_RUN_DIR": session}
+        begin = run_audit("begin", self.repo, env_overrides=env)
+        self.assertEqual(begin.returncode, 0, begin.stderr)
+        ledger = os.path.join(self.run_dir, "published.jsonl")
+
+        def closeout():
+            return run_audit("closeout", "--published", ledger, env_overrides=env)
+
+        sha = self.push_commit()
+        self.pull(sha)
+        self.assert_verdict(run_audit("closeout", env_overrides=env), 1, "UNGRANTED")
+        self.assert_verdict(closeout(), 0, "GRANTED")
+        self.pull(sha, number=8)
+        self.assert_verdict(closeout(), 0, "FOREIGN")
+        self.pull(sha, head={"sha": sha})
+        self.assert_verdict(closeout(), 1, "UNGRANTED")
+        self.pull(sha)
+        open(os.path.join(self.pulls, "fail"), "w", encoding="utf-8").close()
+        failed = closeout()
+        self.assert_verdict(failed, 1, "UNGRANTED")
+        self.assertIn("cannot be checked on GitHub", failed.stdout)
+
     def test_the_merge_of_a_ledger_pull_request_is_granted(self):
         self.pull(self.push_commit())
         self.assert_verdict(self.compare(), 0, "GRANTED")
