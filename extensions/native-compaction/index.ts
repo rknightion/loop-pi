@@ -24,6 +24,7 @@ interface Checkpoint {
   item: Item;
   /** The user's own messages from before the checkpoint, oldest first, sent ahead of it. */
   retained: Item[];
+  durationMs?: number;
 }
 
 /** `loopPi.nativeCompaction: {enabled}` from a home's settings; on unless `enabled` is exactly false. */
@@ -261,6 +262,7 @@ export function installNativeCompaction(
     ]);
     const items: Item[] = [];
     let diag: Record<string, unknown> | undefined;
+    const startedAt = performance.now();
     const stream = ctx.modelRegistry.streamSimple(model, { systemPrompt: ctx.getSystemPrompt(), messages }, {
       signal: event.signal,
       sessionId: ctx.sessionManager.getSessionId(),
@@ -318,11 +320,12 @@ export function installNativeCompaction(
       },
     });
     const message = await stream.result();
+    const durationMs = Math.round(performance.now() - startedAt);
     recordDiag(opts.runDir?.(), diag, message);
     if (message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "length") {
       throw new Error(message.errorMessage ?? message.stopReason);
     }
-    return { message, items };
+    return { message, items, durationMs };
   }
 
   async function retried<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
@@ -356,10 +359,10 @@ export function installNativeCompaction(
       if (on && !event.customInstructions) {
         try {
           return await retried(signal, async () => {
-            const { message, items } = await request(event, ctx, checkpoint, [userItem(KEEP_PROMPT), { type: "compaction_trigger" }], "compact");
+            const { message, items, durationMs } = await request(event, ctx, checkpoint, [userItem(KEEP_PROMPT), { type: "compaction_trigger" }], "compact");
             const found = items.filter((item) => item.type === "compaction" && typeof item.encrypted_content === "string");
             if (found.length !== 1) throw new Error(`expected one checkpoint, got ${found.length}`);
-            const details: Checkpoint = { kind: DETAILS_KIND, v: 1, model: model.id, item: found[0], retained: retain(checkpoint?.retained ?? [], preparation) };
+            const details: Checkpoint = { kind: DETAILS_KIND, v: 1, model: model.id, item: found[0], retained: retain(checkpoint?.retained ?? [], preparation), durationMs };
             const id = typeof found[0].id === "string" ? found[0].id : firstKeptEntryId;
             return { compaction: { summary: markerFor(id), firstKeptEntryId, tokensBefore, usage: message.usage, details } };
           });
