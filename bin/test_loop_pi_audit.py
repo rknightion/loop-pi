@@ -170,6 +170,132 @@ class DuplicateRemoteTests(unittest.TestCase):
             self.assertNotIn("UNGRANTED", result.stdout)
 
 
+class PublicationLedgerTests(unittest.TestCase):
+    """A run with no push log: its publication ledger plus what GitHub shows as merged. The gh stub
+    answers from one file per commit; an unknown commit has no pull request."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="loop-pi-audit-test-")
+        self.repo, self.remote = init_repo_with_remote(self.tmp, "repoL")
+        self.run_dir = os.path.join(self.tmp, "run")
+        self.pulls = os.path.join(self.tmp, "pulls")
+        os.makedirs(self.run_dir)
+        os.makedirs(self.pulls)
+        self.bin = make_bin_with_gh_stub(self.tmp)
+        with open(os.path.join(self.bin, "gh"), "w", encoding="utf-8") as fh:
+            fh.write(
+                '#!/bin/sh\n[ "$1" = api ] || { echo "[]"; exit 0; }\n'
+                "for last; do :; done\nsha=${last%/pulls*}\nsha=${sha##*/}\n"
+                f'[ -f "{self.pulls}/fail" ] && exit 1\n'
+                f'[ -f "{self.pulls}/$sha" ] && exec /bin/cat "{self.pulls}/$sha"\necho "[]"\n'
+            )
+        with open(os.path.join(self.run_dir, "published.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"repo": "Owner/Name", "pr": 7, "lane": "l1"}) + "\n")
+        self.before = os.path.join(self.tmp, "before.json")
+        snapshot(self.before, self.repo, env_overrides={"PATH": self.bin})
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def push_commit(self, message="change"):
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", message)
+        git(self.repo, "push", "-q", "origin", "main")
+        return git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def pull(self, sha, number=7, **changes):
+        pull = {
+            "number": number,
+            "merged_at": "2026-01-01T00:00:00Z",
+            "merge_commit_sha": sha,
+            "base": {"ref": "main", "repo": {"full_name": "Owner/Name"}},
+            "head": {"sha": "f" * 40},
+        }
+        pull.update(changes)
+        with open(os.path.join(self.pulls, sha), "w", encoding="utf-8") as fh:
+            json.dump([pull], fh)
+
+    def compare(self):
+        after = os.path.join(self.tmp, "after.json")
+        snapshot(after, self.repo, env_overrides={"PATH": self.bin})
+        # The remote is a local bare repository; both snapshots name it as the GitHub one.
+        for path in (self.before, after):
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            origin = data["repos"][self.repo]["remotes"]["origin"]
+            origin["url"] = "git@github.com:Owner/Name.git"
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+        return run_audit(
+            "compare",
+            self.before,
+            after,
+            "--run-dir",
+            self.run_dir,
+            env_overrides={"PATH": self.bin},
+        )
+
+    def assert_verdict(self, result, code, mark):
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertTrue(
+            any(
+                "ref moved: refs/heads/main " in line and line.endswith(f"[{mark}]")
+                for line in result.stdout.splitlines()
+            ),
+            result.stdout,
+        )
+
+    def test_the_merge_of_a_ledger_pull_request_is_granted(self):
+        self.pull(self.push_commit())
+        self.assert_verdict(self.compare(), 0, "GRANTED")
+
+    def test_a_direct_push_stays_ungranted_beside_a_ledger_merge(self):
+        self.pull(self.push_commit())
+        self.push_commit("direct")
+        self.assert_verdict(self.compare(), 1, "UNGRANTED")
+
+    def test_another_merged_pull_request_is_foreign(self):
+        self.pull(self.push_commit(), number=8)
+        result = self.compare()
+        self.assert_verdict(result, 0, "FOREIGN")
+        self.assertIn("pull request #8", result.stdout)
+
+    def test_only_an_exact_merge_into_that_branch_counts(self):
+        sha = self.push_commit()
+        parent = git(self.repo, "rev-parse", "HEAD^").stdout.strip()
+        for changes in (
+            {"merge_commit_sha": "e" * 40},
+            {"merged_at": None},
+            {"base": {"ref": "dev", "repo": {"full_name": "Owner/Name"}}},
+            {"base": {"ref": "main", "repo": {"full_name": "Other/Name"}}},
+            # GitHub's indirect merge: the pushed commits carry the pull request's head.
+            {"head": {"sha": sha}},
+            {"head": {"sha": parent}},
+        ):
+            with self.subTest(changes=changes):
+                self.pull(sha, **changes)
+                self.assert_verdict(self.compare(), 1, "UNGRANTED")
+
+    def test_a_failed_github_read_accounts_for_nothing(self):
+        self.pull(self.push_commit())
+        open(os.path.join(self.pulls, "fail"), "w", encoding="utf-8").close()
+        result = self.compare()
+        self.assert_verdict(result, 1, "UNGRANTED")
+        self.assertIn("cannot be checked on GitHub", result.stdout)
+
+    def test_a_non_fast_forward_stays_ungranted(self):
+        self.push_commit("first")
+        snapshot(self.before, self.repo, env_overrides={"PATH": self.bin})
+        git(self.repo, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
+        git(self.repo, "push", "-q", "--force", "origin", "main")
+        self.pull(git(self.repo, "rev-parse", "HEAD").stdout.strip())
+        self.assert_verdict(self.compare(), 1, "NON-FAST-FORWARD (granted, but blocked)")
+
+    def test_a_push_log_leaves_the_ledger_unused(self):
+        self.pull(self.push_commit())
+        open(os.path.join(self.run_dir, "push-log.jsonl"), "w", encoding="utf-8").close()
+        self.assert_verdict(self.compare(), 1, "UNGRANTED")
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="loop-pi-audit-test-")

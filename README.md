@@ -346,6 +346,18 @@ judges a move of a remote's default branch commit by commit:
   the two cases below. Anything else is `UNGRANTED` and printed in a `note:` line, including any
   commit after the last logged push. The fast-forward check still applies, and a derived `HEAD`
   move follows the default branch's verdict.
+- **Runs with no push log.** When the push log file does not exist and the run dir holds
+  `published.jsonl` (the run's publication ledger, one JSON object per line with `repo` as
+  `owner/name` and `pr` as the number), `closeout`, and `compare --run-dir`, ask GitHub about each
+  default-branch commit (`gh api repos/<owner>/<name>/commits/<sha>/pulls`). The commit is accounted
+  for only when it is exactly the merge commit of a pull request merged into that branch of that
+  repository: `GRANTED` if the ledger lists the pull request, `FOREIGN` (no failure) if not. It must
+  have one parent and not contain the pull request's head, because GitHub also shows a pull request
+  as merged when its commits are pushed straight to the branch. So squash merges count; merge commits
+  and the earlier commits of a multi-commit rebase merge stay `UNGRANTED`. So do direct pushes,
+  non-fast-forwards, commits GitHub cannot be read for and remotes not on `github.com`. This applies
+  with or without protocol evidence; without it, no other rule here accounts for a default-branch
+  move. Tags and releases are judged as below.
 - **Foreign commit.** A commit that is not in a logged push is reported as `FOREIGN`, and does not
   fail the audit, only when two independent facts hold. Its message ends with a `Claude-Session:
   <id>` trailer in the final paragraph (Claude Code writes it on every commit it makes; a loop-pi
@@ -388,7 +400,7 @@ judges a move of a remote's default branch commit by commit:
   the same rules; `compare` uses the protocol marker when `--run-dir DIR` names a run dir with
   `loop-pi-proto` or when `--push-log FILE` is given, and never reads `LOOP_PI_RUN_DIR`. Without
   protocol evidence or `--push-log`, `closeout` and `compare` account for no default-branch moves and
-  flag any ungranted ref, tag or release change.
+  flag any ungranted ref, tag or release change. The exception is the publication ledger above.
 
 ### State log (`loop-state`, historical charter runs)
 
