@@ -359,6 +359,8 @@ judges a move of a remote's default branch commit by commit:
   non-fast-forwards, commits GitHub cannot be read for and remotes not on `github.com`. This applies
   with or without protocol evidence; without it, no other rule here accounts for a default-branch
   move. Tags and releases are judged as below.
+  When the ledger lives elsewhere, use `loop-pi-audit closeout --published FILE`. Snapshots stay in
+  the run directory. An existing push log takes precedence, even if empty.
 - **Foreign commit.** A commit that is not in a logged push is reported as `FOREIGN`, and does not
   fail the audit, only when two independent facts hold. Its message ends with a `Claude-Session:
   <id>` trailer in the final paragraph (Claude Code writes it on every commit it makes; a loop-pi

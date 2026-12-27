@@ -23,7 +23,7 @@ dir comes from `--run-dir` or `LOOP_PI_RUN_DIR`, and a lock in it serialises the
   repository's first snapshot;
 - `retain-protocol` records protocol evidence in an existing before-snapshot without taking a new
   one (exit 2 without the marker);
-- `closeout [--push-log FILE]` snapshots every repo in it to `<run-dir>/audit-after.json` and
+- `closeout [--push-log FILE] [--published FILE]` snapshots every repo in it to `<run-dir>/audit-after.json` and
   compares.
 
 Default-branch moves are judged commit by commit when the run dir holds the `loop-pi-proto`
@@ -45,6 +45,7 @@ A run with no push log file but a `<run-dir>/published.jsonl` (JSON lines with `
 that GitHub shows as the merge commit of a pull request merged into that branch is GRANTED when the
 ledger lists the pull request and FOREIGN otherwise. Only a one-parent commit without the pull
 request's head in its history (a squash merge) counts. A failed GitHub read accounts for nothing.
+On closeout, --published FILE selects a ledger outside the snapshot directory.
 Without protocol evidence, this is the only way a default-branch move is accounted for.
 
 `--charter FILE --charter-sha256 HEX` (on `closeout` and `compare`) names the charter frozen at arm. A
@@ -489,7 +490,12 @@ def cmd_closeout(args: argparse.Namespace) -> int:
     with open(os.path.join(run_dir, ".audit.lock"), "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return closeout_locked(
-            run_dir, args.push_log, args.charter, args.charter_sha256, args.state_log
+            run_dir,
+            args.push_log,
+            args.charter,
+            args.charter_sha256,
+            args.state_log,
+            published=args.published,
         )
 
 
@@ -513,6 +519,7 @@ def closeout_locked(
     charter: str | None = None,
     charter_sha256: str | None = None,
     state_log: str | None = None,
+    published: str | None = None,
 ) -> int:
     before_path = os.path.join(run_dir, "audit-before.json")
     with open(before_path, "r", encoding="utf-8") as fh:
@@ -530,6 +537,7 @@ def closeout_locked(
             before=before_path,
             after=after_path,
             push_log=push_log,
+            published=published,
             run_dir=run_dir,
             charter=charter,
             charter_sha256=charter_sha256,
@@ -1673,7 +1681,13 @@ def cmd_compare(args: argparse.Namespace) -> int:
         os.path.join(run_dir, "push-log.jsonl") if run_dir else None
     )
     if run_dir and log_path and not os.path.isfile(log_path):
-        ledger = load_published(os.path.join(run_dir, PUBLISHED_LEDGER))
+        published = getattr(args, "published", None)
+        ledger = load_published(
+            published if published is not None else os.path.join(run_dir, PUBLISHED_LEDGER)
+        )
+        if published is not None and ledger is None:
+            print(f"loop-pi-audit: cannot read publication ledger {published}", file=sys.stderr)
+            return 2
         if ledger is not None:
             if proto is None:
                 proto = {"push_log": [], "backlog": False}
@@ -1768,6 +1782,11 @@ def main() -> int:
     close = sub.add_parser("closeout", help="Snapshot the run's repos again and compare.")
     close.add_argument("--run-dir", help="Run directory (default: $LOOP_PI_RUN_DIR).")
     close.add_argument("--push-log", help=PUSH_LOG_HELP)
+    close.add_argument(
+        "--published",
+        metavar="FILE",
+        help="Publication ledger when no push log exists (default: <run-dir>/published.jsonl).",
+    )
     close.add_argument("--charter", help=CHARTER_HELP)
     close.add_argument("--charter-sha256", help=CHARTER_SHA_HELP)
     close.add_argument("--state-log", help=STATE_LOG_HELP)
