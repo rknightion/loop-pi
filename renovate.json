@@ -5,7 +5,8 @@
     {
       "description": "pi and pi-subagents change their extension API between minor versions. A bump needs the extension tests and a live loop, so it waits for approval on the dependency dashboard instead of opening on its own.",
       "matchPackageNames": ["@earendil-works/pi-coding-agent", "pi-subagents"],
-      "dependencyDashboardApproval": true
+      "dependencyDashboardApproval": true,
+      "automerge": false
     }
   ],
   "customManagers": [
