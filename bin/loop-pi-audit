@@ -40,6 +40,13 @@ top of it; reported, not a violation) and, when the charter grants releases for 
 release-please merge (see below). Anything else is UNGRANTED and named in a `note:` line. The fast-forward check still
 applies. A derived `HEAD` move follows the default branch's verdict.
 
+A run with no push log file but a `<run-dir>/published.jsonl` (JSON lines with `repo` as
+`owner/name` and `pr`) is judged by that ledger too, on github.com remotes: a default-branch commit
+that GitHub shows as the merge commit of a pull request merged into that branch is GRANTED when the
+ledger lists the pull request and FOREIGN otherwise. Only a one-parent commit without the pull
+request's head in its history (a squash merge) counts. A failed GitHub read accounts for nothing.
+Without protocol evidence, this is the only way a default-branch move is accounted for.
+
 `--charter FILE --charter-sha256 HEX` (on `closeout` and `compare`) names the charter frozen at arm. A
 charter that no longer hashes to the digest grants nothing. An `authority:` entry grants releases
 when one of its clauses names release-please without a negation; it covers the repositories it
@@ -1169,6 +1176,90 @@ def endpoint_receipts(
     return receipts
 
 
+# --- Publication ledger (runs without a push log) --------------------------------------------------
+
+PUBLISHED_LEDGER = "published.jsonl"
+# The last GitHub REST version whose pull request responses carry merge_commit_sha.
+GITHUB_API_VERSION = "2022-11-28"
+GITHUB_URL = re.compile(
+    r"(?:(?:https|ssh)://(?:[^@/]+@)?github\.com(?::\d+)?/|(?:[^@/:]+@)?github\.com:)"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?"
+)
+
+
+def load_published(path: str) -> set[tuple[str, int]] | None:
+    """(owner/name lowercased, PR number) for each well-formed line of the run's publication ledger,
+    or None when there is no readable ledger."""
+    try:
+        with open(path, "rb") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    published: set[tuple[str, int]] = set()
+    for line in lines:
+        try:
+            event = json.loads(line.decode("utf-8"))
+        except UnicodeDecodeError, ValueError, RecursionError:
+            continue
+        match event:
+            case {"repo": str(slug), "pr": int(number)}:
+                published.add((slug.lower(), number))
+    return published
+
+
+def github_slug(url: str | None) -> str | None:
+    """`owner/name` of a github.com remote URL, lowercased, else None."""
+    match = GITHUB_URL.fullmatch(url or "")
+    return match.group(1).lower() if match else None
+
+
+def is_squashed(repo: str, head: str, sha: str) -> bool:
+    """One parent, and the pull request's head is not in its history. A direct push that carries a
+    pull request's head also makes GitHub show that pull request as merged, so such a commit is never
+    taken as a merge GitHub made."""
+    parents = run(["git", "-C", repo, "rev-list", "--parents", "-n", "1", sha])
+    if parents.returncode != 0 or len(parents.stdout.split()) != 2:
+        return False
+    history = rev_list(repo, sha)
+    shallow = run(["git", "-C", repo, "rev-parse", "--is-shallow-repository"])
+    return history is not None and shallow.stdout.strip() == "false" and head not in history
+
+
+def merged_pull(repo: str, slug: str, branch: str, sha: str) -> tuple[int | None, str | None]:
+    """(number, None) when GitHub shows `sha` as the merge commit of a pull request merged into
+    `branch`, (None, None) when it shows no such pull request, (None, why) when it cannot be read."""
+    cmd = [
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "-H",
+        f"X-GitHub-Api-Version: {GITHUB_API_VERSION}",
+        f"repos/{slug}/commits/{sha}/pulls?per_page=100",
+    ]
+    try:
+        result = run(cmd)
+        if result.returncode != 0:
+            return None, f"gh api exited {result.returncode}: {result.stderr.strip()}"
+        pulls = json.loads(result.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError) as exc:
+        return None, f"gh api failed: {type(exc).__name__}"
+    if not isinstance(pulls, list):
+        return None, "gh api did not return a list"
+    for pull in pulls:
+        match pull:
+            case {
+                "number": int(number),
+                "merged_at": str(),
+                "merge_commit_sha": str(merged),
+                "base": {"ref": str(base), "repo": {"full_name": str(full_name)}},
+                "head": {"sha": str(head)},
+            } if merged == sha and base == branch and full_name.lower() == slug:
+                if is_squashed(repo, head, sha):
+                    return number, None
+    return None, None
+
+
 def default_move_verdict(
     repo: str,
     remote: str,
@@ -1179,6 +1270,9 @@ def default_move_verdict(
     alias_receipts: list[dict] | None = None,
     release: bool = False,
     release_shas: set[str] | None = None,
+    ledger: set[tuple[str, int]] | None = None,
+    slug: str | None = None,
+    backlog: bool = True,
 ) -> tuple[bool, list[str], set[str]]:
     """Is every commit in before..after accounted for? Returns (covered, notes, kinds).
 
@@ -1187,6 +1281,10 @@ def default_move_verdict(
     repository; `release_shas` collects those commits), or FOREIGN: it names another harness session
     in its final `Claude-Session:` trailer AND a logged root push was made on top of it (see
     foreign_session). `kinds` holds "foreign" when any commit was accounted for that way.
+
+    With a publication `ledger` (a run with no push log), the squash merge of a pull request GitHub
+    shows as merged into this branch is accounted for: the run's own when the ledger lists it,
+    otherwise FOREIGN.
 
     Only a journaled successful push counts as a push. A push made by a watcher, subprocess or any
     other path the push log never saw is UNGRANTED here: it is never inferred from Git author or
@@ -1215,7 +1313,7 @@ def default_move_verdict(
     kinds: set[str] = set()
     via_alias: dict[str, int] = {}
     for sha in commits:
-        if sha in logged or touches_only_backlog(repo, sha):
+        if sha in logged or (backlog and touches_only_backlog(repo, sha)):
             continue
         if sha in aliased:
             via_alias[aliased[sha]] = via_alias.get(aliased[sha], 0) + 1
@@ -1237,6 +1335,23 @@ def default_move_verdict(
                 f"was made on top of it"
             )
             continue
+        if ledger is not None and slug is not None:
+            number, why = merged_pull(repo, slug, ref.removeprefix("refs/heads/"), sha)
+            if number is not None:
+                if (slug, number) in ledger:
+                    accounted.append(
+                        f"commit {sha[:12]} is the merge of pull request #{number}, listed in {PUBLISHED_LEDGER}"
+                    )
+                else:
+                    kinds.add("foreign")
+                    accounted.append(
+                        f"commit {sha[:12]} is FOREIGN: the merge of pull request #{number}, "
+                        f"not listed in {PUBLISHED_LEDGER}"
+                    )
+                continue
+            if why:
+                uncovered.append(f"commit {sha[:12]} cannot be checked on GitHub: {why}")
+                continue
         uncovered.append(f"commit {sha[:12]} is not in a logged push and is not backlog-only")
     notes = [
         f"{count} commit(s) covered by endpoint-equivalent root push receipts journaled for {source}"
@@ -1247,6 +1362,8 @@ def default_move_verdict(
 
 class _ProtocolEvidence(TypedDict):
     push_log: list[dict]
+    ledger: NotRequired[set[tuple[str, int]] | None]
+    backlog: NotRequired[bool]
     authority: NotRequired[dict | None]
     endpoints: NotRequired[dict[str, list[dict]]]
 
@@ -1315,6 +1432,9 @@ def compare_repo(
                         proto.get("endpoints", {}).get(endpoint, []) if endpoint else [],
                         release_ok,
                         release_shas,
+                        proto.get("ledger"),
+                        github_slug(endpoint),
+                        proto.get("backlog", True),
                     )
                 else:
                     verdicts[ref] = (False, [], set())
@@ -1547,6 +1667,17 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         proto["authority"] = authority
+
+    # A run with no push log is judged by what it published and what GitHub shows as merged.
+    log_path = getattr(args, "push_log", None) or (
+        os.path.join(run_dir, "push-log.jsonl") if run_dir else None
+    )
+    if run_dir and log_path and not os.path.isfile(log_path):
+        ledger = load_published(os.path.join(run_dir, PUBLISHED_LEDGER))
+        if ledger is not None:
+            if proto is None:
+                proto = {"push_log": [], "backlog": False}
+            proto["ledger"] = ledger
 
     before_repos = before.get("repos", {})
     after_repos = after.get("repos", {})

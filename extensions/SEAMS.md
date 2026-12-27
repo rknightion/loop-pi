@@ -1536,7 +1536,7 @@ source sends a `loop-*` custom message type the set does not name.
   was made on top of (FOREIGN: reported, not a violation, never a grant; both facts are required) and, where the charter's `authority:` names release-please for the repository, a
   release-please merge, its version tag, its release and the deletion of its `release-please--*`
   branch (GRANTED; a charter that no longer hashes to its arm-time digest grants nothing). Every other added, moved or deleted ref, tag or
-  release fails the audit, except `refs/pull/*` and bot-owned refs (foreign: any change to a
+  release fails the audit (but see the publication ledger below), except `refs/pull/*` and bot-owned refs (foreign: any change to a
   `renovate/*` branch, a `release-please--*` branch added or moved, and a new release-candidate tag
   such as `v1.2.3-rc.4`, its local tag and its release). Another snapshotted remote whose
   unchanged URL is byte-identical to the canonical repository's (no scheme, user, host-case or
@@ -1545,6 +1545,10 @@ source sends a `loop-*` custom message type the set does not name.
   `../up.git` never transfers. A push the log
   never saw (watcher, subprocess, script) is UNGRANTED; author, committer and current SHA are never
   backfilled. Refusing such pushes before mutation in loop-guard was deliberately not chosen.
+  When the push log file does not exist and the run dir holds the publication ledger
+  `published.jsonl`, with or without marker evidence, the one-parent merge commit of a pull request
+  GitHub shows as merged into that branch is also accounted for (GRANTED if listed, FOREIGN if not);
+  the README's "Closeout audit" section has the matching rule.
 
 ## Declared heavy gates
 
