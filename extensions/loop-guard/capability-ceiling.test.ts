@@ -13,7 +13,7 @@ for (const agent of ["outside-fixture", "worker", "composer", "senior", "senior-
   writeFileSync(join(home,"settings.json"),JSON.stringify({packages:[PI_SUBAGENTS_PACKAGE_DIR],subagents:{agentExcludeDirs:["~/.agents"]}}));
   writeFileSync(join(home,`agents/${agent}.md`),["---",`name: ${agent}`,"description: ceiling probe","tools: read","extensions: []",`subagentOnlyExtensions: ${FAUX_EXTENSION}`,"model: faux/faux-1","---","probe"].join("\n"));
   const facts=join(home,"facts.json");const probe=join(home,"probe.ts");
-  writeFileSync(probe,`import {writeFileSync} from 'node:fs';
+  writeFileSync(probe,`import {renameSync,writeFileSync} from 'node:fs';
 import {SUBAGENT_DELEGATION_REQUEST_EVENT as REQUEST,SUBAGENT_DELEGATION_RESPONSE_EVENT as RESPONSE} from ${JSON.stringify(join(PI_SUBAGENTS_PACKAGE_DIR,"bundle/delegation.js"))};
 export default function(pi) {
 let calls=0; pi.on('tool_call',()=>{calls++;});
@@ -23,7 +23,11 @@ pi.on('input',async(event,ctx)=>{
  const off=pi.events.on(RESPONSE,r=>{if(r.requestId==='ceiling-attempt'){off();resolve(r);}});
  pi.events.emit(REQUEST,{requestId:'ceiling-attempt',ownerRunId:'ceiling-owner',nodeId:'outside',agent:${JSON.stringify(agent)},task:'CEILING_CHILD_MARKER',context:'fresh',cwd:ctx.cwd,model:'faux/faux-1',timeoutMs:10000,artifacts:false,intercomBridge:{mode:'off'},result:{kind:'text'}});
  });
- writeFileSync(${JSON.stringify(facts)},JSON.stringify({result,calls}));return {action:'handled'};
+ const factsPath=${JSON.stringify(facts)};
+ const temporaryFactsPath=factsPath+'.tmp';
+ writeFileSync(temporaryFactsPath,JSON.stringify({result,calls}));
+ renameSync(temporaryFactsPath,factsPath);
+ return {action:'handled'};
 });}
 `);
   const session=startPiRpc({extensions:[FAUX_EXTENSION,ROOT_EXTENSION,probe],agentDir:home,cwd,subagentTempRoot:freshDir("ceiling-runs-"),sessionArgs:[],fauxScriptPath:writeFauxScript([{match:"CEILING_CHILD_MARKER",text:"CEILING_CHILD_MARKER"}]),extraArgs:["--exclude-tools","subagents_enable"]});
