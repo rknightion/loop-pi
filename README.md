@@ -35,9 +35,10 @@ flowchart LR
 
 ## Quick start
 
-Requires Node 22.19+, npm, Python 3.15+ (via [uv](https://docs.astral.sh/uv/) or Homebrew) and git
-on macOS or Linux. See [Install and configuration](#install-and-configuration) for cross-repository
-isolated installs, provider credentials and private overlays.
+The commands below use Node 22.19+, npm, [uv](https://docs.astral.sh/uv/) with Python 3.15, and
+git on macOS or Linux. The default home uses OpenAI models. See
+[Install and configuration](#install-and-configuration) to set up provider credentials, install
+with a standalone Python 3.15, or customise the generated home.
 
 ```sh
 git clone https://github.com/rknightion/loop-pi && cd loop-pi
