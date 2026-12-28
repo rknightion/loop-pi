@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installed by `just setup` from hooks/pre-push; `just check` fails if it is missing or edited.
 # Never bypass it with --no-verify and never point core.hooksPath elsewhere in this repository.
-# Scan history outside refs/orca/ and refuse to publish local checkpoints.
+# Scan history outside refs/archive/ and refs/orca/ and refuse to publish local-only refs.
 set -eu
 top=$(git rev-parse --show-toplevel)
 # Absolute PATH entries only: "." or an empty entry would run a file from the repository being committed.
