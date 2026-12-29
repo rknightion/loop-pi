@@ -2762,11 +2762,19 @@ export interface ForbiddenCommand {
   category: ForbiddenCategory;
 }
 
+/** Skip boolean short flags. The first value-taking flag owns the rest of the word. */
+function ghApiOption(word: string): string {
+  if (!word.startsWith("-") || word.startsWith("--")) return word;
+  let i = 1;
+  while (word[i] === "i" || word[i] === "h") i++;
+  return i > 1 && i < word.length && "XfF".includes(word[i]) ? `-${word.slice(i)}` : word;
+}
+
 /** `gh api` with a mutating method or a request body (`-X/--method POST|PUT|PATCH|DELETE` in any
  *  spelling, `-f/-F/--field/--raw-field`, `--input`). */
 function isMutatingGhApi(rest: string[]): boolean {
   for (let i = 0; i < rest.length; i++) {
-    const t = rest[i];
+    const t = ghApiOption(rest[i]);
     let method: string | undefined;
     if (t === "-X" || t === "--method") method = rest[i + 1];
     else if (t.startsWith("--method=")) method = t.slice("--method=".length);
@@ -3347,7 +3355,7 @@ function revokedSecretWrite(stripped: string[]): string | undefined {
   let hasFields = false;
   let endpoint: string | undefined;
   for (i = i + 1; i < stripped.length; i++) {
-    const word = stripped[i];
+    const word = ghApiOption(stripped[i]);
     if ((word === "-X" || word === "--method") && i + 1 < stripped.length) {
       method = stripped[++i];
       continue;
