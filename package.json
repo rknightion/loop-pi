@@ -20,11 +20,11 @@
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
-      "minimatch": "11.0.30",
+      "minimatch": "11.0.31",
       "semver": "7.8.6"
     },
     "@stryker-mutator/core": {
-      "minimatch": "11.0.30",
+      "minimatch": "11.0.31",
       "qs": "6.17.2"
     }
   },
