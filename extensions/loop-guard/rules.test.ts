@@ -424,6 +424,29 @@ for (const c of INLINE_LANE_ONLY_DENY) {
   });
 }
 
+for (const [role, endpoint] of [
+  ["lane", "/repos/x/y/issues"],
+  ["root", "/repos/x/y/actions/secrets/DOCS_SYNC_PAT"],
+] as const) {
+  for (const fallback of [false, true]) {
+    for (const [flags, block] of [
+      ["-iX POST", true],
+      ["-iXPUT", true],
+      ["-if title=hi", true],
+      ["-iF count=1", true],
+      ["-i", false],
+      ["-iq .field", false],
+      ["-iq.field", false],
+    ] as const) {
+      test(`gh api short options: ${flags} [${role}, ${fallback ? "fallback" : "direct"}]`, () => {
+        const command = `gh api ${endpoint} ${flags}${fallback ? " 'unfinished" : ""}`;
+        assert.equal(parseCommand(command, role) === null, fallback);
+        assert.equal(evaluateBashCommand(command, role).block, block, command);
+      });
+    }
+  }
+}
+
 test("gh api without a mutating flag is allowed for lanes (read-only GET)", () => {
   const decision = evaluateBashCommand("gh api /repos/x/y/issues", "lane");
   assert.equal(decision.block, false);
