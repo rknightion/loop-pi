@@ -108,6 +108,7 @@ LEGACY = "legacy"  # a retired field older logs and roots still carry: any value
 ARTIFACT = "artifact"
 
 STATUS = ("complete", "candidate", "partial", "blocked", "failed")
+VERDICT = ("PASS", "FAIL")
 TIER = ("routine", "guarded")
 
 # ev -> (required {field: type}, optional {field: type}); a tuple type is an enum of strings.
@@ -141,6 +142,7 @@ SCHEMA = {
     "return": (
         {"lane": STR, "run": STR, "status": STATUS},
         {
+            "verdict": VERDICT,
             "sha": STR_OR_NULL,
             "landed": BOOL,
             "check": STR,

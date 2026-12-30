@@ -24,6 +24,8 @@ header line, Why, Done when, Scope, Others live in, Root-owned and a `Rules:` li
   it. It holds the working rules, the run facts and the return block.
 - For changes in your isolated worktree, return the local commit as `sha` or a patch if the brief
   requests it. For a decision alone, return the reasoning and omit `sha`. Never push.
+- Run the narrowest test for the change, never a full suite, unless `LOOP.md` says hosted only.
+  Leave full gates and hosted checks to the root.
 - Do not launch or resume lanes. Only the root dispatches. If another lane is needed, tell the root
   what it should do and why. Use `subagent_agents`, `subagent_status`, `subagent_steer`,
   `subagent_stop` and `subagent_reply` only for permitted management and control actions.

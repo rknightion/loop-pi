@@ -68,10 +68,10 @@ never. A status change or acceptance tick you want goes in your lane return. The
 - Never weaken, skip, delete, loosen or special-case a test, fixture or baseline to get green, and
   never hard-code for a test's inputs. A test changes only when intended behaviour changed; name it
   in the return.
-- Use the narrowest reliable check the repository and brief allow. Leave full gates to the root
-  or CI. Report the command, exact revision, observed result and gaps. Skipped, cancelled, pending,
-  unreadable and wrong-revision results cannot clear required CI. Where CI is absent, identify the
-  repository's local gate for the root.
+- Run the narrowest test for the change, never a full suite, unless `LOOP.md` says hosted only.
+  Leave full gates to the root or CI. Report the command, exact revision, observed result and gaps.
+  Skipped, cancelled, pending, unreadable and wrong-revision results cannot clear required CI. Where
+  CI is absent, identify the repository's local gate for the root.
 
 ## Handing back
 
@@ -83,6 +83,8 @@ with the absolute `patch` path and `patch_sha256`. Name each new file you create
 
 Use `complete` for proved work and `candidate` when the change is ready but hosted proof is owed.
 Use `partial` for unfinished work, `blocked` for a named blocker and `failed` for a failed attempt.
+For a reviewer, `status` says whether the review finished (`complete` for both PASS and FAIL); the
+`verdict` (`PASS` or `FAIL`) is separate.
 Give the observed exit code or null for a check that did not run. Never claim a result you did not see.
 
 Writers keep concise evidence, findings and questions in `<run dir>/<lane>/return.md`. As a reviewer or scout writes

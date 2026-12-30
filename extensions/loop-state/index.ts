@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { type Brief, deriveLogPath, failedRunBlock, parseBrief, parseLaneReturn, returnEvent, runFailed, runIdFromText } from "./core.ts";
+import { type Brief, deriveLogPath, failedRunBlock, normalizeReviewerBlock, parseBrief, parseLaneReturn, returnEvent, runFailed, runIdFromText } from "./core.ts";
 import { laneReturnError } from "./return-validation.ts";
 import { allocateRepair, type ArtifactIdentity, artifactIdentity, identityOf, readRepair, type RepairBinding, validBinding, validIdentity } from "./repair.ts";
 import { markNotices } from "./notice-marker.ts";
@@ -107,7 +107,7 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
   // `repair` is the separate output a block-only repair writes (repair.ts); absent only for a
   // recovery an older build launched, which wrote no separate output.
   type Repair = { binding: RepairBinding; original?: ArtifactIdentity };
-  const resumedFrom = new Map<string, { run: string; failed: boolean; log: string; info: { lane: string }; repair?: Repair }>();
+  const resumedFrom = new Map<string, { run: string; failed: boolean; log: string; info: { lane: string; agent?: string }; repair?: Repair }>();
   const resumeAttempted = new Set<string>();
   // Facts the original run's `done` recovery entry records once its return is appended.
   const doneFacts = new Map<string, Record<string, unknown>>();
@@ -336,7 +336,7 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     });
   }
 
-  async function restoreRecovery(runId: string, revived: string, asyncDir: string | undefined, data: Record<string, unknown>, log: string, info: { lane: string }, repair?: Repair) {
+  async function restoreRecovery(runId: string, revived: string, asyncDir: string | undefined, data: Record<string, unknown>, log: string, info: { lane: string; agent?: string }, repair?: Repair) {
     resumedFrom.set(revived, { run: runId, failed: runFailed(data), log, info, ...(repair ? { repair } : {}) });
     restoreIdentities(log);
     const brief = dispatched.get(runId);
@@ -377,15 +377,15 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     poll(15);
   }
 
-  async function recordReturn(runId: string, data: Record<string, unknown>, log: string, info: { lane: string }, final = false,
+  async function recordReturn(runId: string, data: Record<string, unknown>, log: string, info: { lane: string; agent?: string }, final = false,
     artifact: string | null | undefined = completionInfo({ ...data, runId })?.savedOutputPath) {
     if (returned.has(runId)) return;
     const results = Array.isArray(data.results) ? (data.results as Record<string, unknown>[]) : [];
     const first = results[0];
     const candidates = [first?.summary, first?.output, data.summary];
     const text = candidates.find((c): c is string => typeof c === "string" && c.includes("lane-return")) ?? candidates.find((c): c is string => typeof c === "string") ?? "";
-    const block = parseLaneReturn(text);
-    if (!block && !final && !resumeAttempted.has(runId)) {
+    const rawBlock = parseLaneReturn(text);
+    if (!rawBlock && !final && !resumeAttempted.has(runId)) {
       resumeAttempted.add(runId);
       let binding: RepairBinding | null = null;
       try {
@@ -409,6 +409,8 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
         }
       }
     }
+    const isReviewer = (info.agent ?? dispatched.get(runId)?.agent) === "reviewer";
+    const block = isReviewer && !runFailed(data) ? normalizeReviewerBlock(rawBlock, text) : rawBlock;
     const invalid = laneReturnError(block, cwd);
     if (invalid) warn(`return for run ${runId} rejected: ${invalid}`);
     // Reject the outcome, not conservative landed/sha evidence: dropping it could re-admit work
@@ -608,7 +610,7 @@ export default function (pi: ExtensionAPI, scheduleRecovery: (job: () => void) =
     resumedFrom.clear();
     resumeAttempted.clear();
     doneFacts.clear();
-    type Recovery = { runId: string; phase: string; revived?: string; asyncDir?: string; sessionId?: string; data?: Record<string, unknown>; log?: string; info?: { lane: string }; repair?: { binding?: unknown; original?: unknown } };
+    type Recovery = { runId: string; phase: string; revived?: string; asyncDir?: string; sessionId?: string; data?: Record<string, unknown>; log?: string; info?: { lane: string; agent?: string }; repair?: { binding?: unknown; original?: unknown } };
     const recovery = new Map<string, Recovery>();
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== "custom" || entry.customType !== RECOVERY_STATE) continue;

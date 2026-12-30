@@ -29,7 +29,10 @@ once for the run facts and the return block.
   external state; the root checks the tree before and after, and any change fails the review.
 - A local verdict never replaces a required hosted verdict.
 - Return PASS or FAIL. List findings by severity (critical, major, minor), each with file:line and
-  why it fails. Separate proven defects from suspicions.
+  why it fails. Separate proven defects from suspicions. For a reviewer, `status` says whether the
+  review finished (`complete` for both PASS and FAIL; use `failed`, `blocked` or `partial` only if
+  the review itself could not finish). Put the review verdict (`PASS` or `FAIL`) in `verdict` and on
+  the last line of your findings.
 - Your findings go in your final message; you write no files. The LANE.md steps that write
   `candidate.patch` or `return.md` do not apply to you: your final message is the return. It starts
   with this block (`patch` and `patch_sha256` null, `worktree` the tree you read), then your
@@ -38,7 +41,7 @@ once for the run facts and the return block.
   (including fences, newlines and JSON escapes) as compact JSON; never abbreviate the exact check.
 
 ```lane-return
-{"v":3,"lane":"<id>","task":"<ID>","status":"complete|candidate|partial|blocked|failed",
+{"v":3,"lane":"<id>","task":"<ID>","status":"complete|partial|blocked|failed","verdict":"PASS|FAIL",
  "base":"<full SHA>","worktree":"<abs path>","patch":null,"patch_sha256":null,
  "check":"<exact command>","exit":<int>|null,"tail":"<last lines, at most 40>",
  "questions":["<short; details in return.md>"]}
