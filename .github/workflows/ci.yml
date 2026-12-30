@@ -342,23 +342,31 @@ jobs:
       contents: read
     uses: rknightion/.github/.github/workflows/secret-scan.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
 
-  # Pull requests only: a push to main re-lints the workflow files the merged pull request already linted.
-  actionlint:
-    name: actionlint
-    if: ${{ github.event_name == 'pull_request' }}
-    permissions:
-      contents: read
-    uses: rknightion/.github/.github/workflows/actionlint.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
-
-  dependency-review:
+  # Privacy sweep, actionlint, enforcing Zizmor with annotations, and dependency review in one job
+  # on pull requests.
+  pr-metadata:
+    name: pr-metadata
     if: github.event_name == 'pull_request'
     permissions:
-      contents: read # compares dependency changes in the pull request
-      pull-requests: write # posts the dependency review summary
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: rknightion/.github/.github/workflows/pr-metadata.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
+    with:
+      runs-on: ubuntu-latest
+      skip-docs-only-lint: true
+      skip-actionlint-without-workflow-changes: true
+      check-privacy: true
+      check-actionlint: true
+      check-zizmor: true
+      check-dependency-review: true
+      check-acceptance: false
 
+  # Pull requests run enforcing Zizmor with annotations inside pr-metadata; keep this
+  # push caller on main so Code Scanning continues receiving Zizmor SARIF uploads.
   zizmor:
     name: zizmor
+    if: github.event_name == 'push'
     permissions:
       contents: read
       security-events: write
@@ -370,11 +378,11 @@ jobs:
   # the Python job and macOS may be skipped only on a pull request when the changes job succeeded and
   # decided that only docs/** or root *.md changed. The Node and Python jobs may also be skipped on a
   # push when the tested job succeeded and said the merged pull request already tested this tree.
-  # tested runs on pushes only. actionlint and dependency-review run on pull requests only.
+  # tested and zizmor run on pushes only; pr-metadata runs on pull requests only.
   ci-success:
     name: ci-success
     if: always()
-    needs: [changes, tested, static, test-node, test-python, macos-test, history-scans, secret-scan, actionlint, dependency-review, zizmor]
+    needs: [changes, tested, static, test-node, test-python, macos-test, history-scans, secret-scan, pr-metadata, zizmor]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -392,10 +400,9 @@ jobs:
             | ($n.changes.result == "success")
               and ($verdict
                    or ($n.tested.result == "skipped" and $event != "push"))
-              and ([$n.static, $n["history-scans"], $n["secret-scan"], $n.zizmor] | all(.result == "success"))
-              and ($n.actionlint.result == "success"
-                   or ($n.actionlint.result == "skipped" and $event != "pull_request"))
-              and ($n["dependency-review"].result == (if $event == "pull_request" then "success" else "skipped" end))
+              and ([$n.static, $n["history-scans"], $n["secret-scan"]] | all(.result == "success"))
+              and ($n.zizmor.result == (if $event == "push" then "success" else "skipped" end))
+              and ($n["pr-metadata"].result == (if $event == "pull_request" then "success" else "skipped" end))
               and ($n["test-node"].result == "success"
                    or ($n["test-node"].result == "skipped" and $event == "pull_request" and $n.changes.outputs.heavy == "false")
                    or ($n["test-node"].result == "skipped" and $tested))
