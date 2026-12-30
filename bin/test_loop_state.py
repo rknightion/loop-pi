@@ -113,6 +113,20 @@ class CandidateReturnTests(Base):
         )
         self.assertNotIn("T1", json.loads(run("digest", self.log, "--json").stdout)["admissible"])
 
+    def test_reviewer_return_records_verdict_separately_from_complete_status(self):
+        self.seed()
+        self.append(
+            "dispatch", "lane=R1", "task=T1", "agent=reviewer", "kind=review", "run=r1", "base=b"
+        )
+        self.append("return", "lane=R1", "run=r1", "status=complete", "verdict=FAIL", "exit=1")
+        row = self.events()[-1]
+        self.assertEqual((row["status"], row["verdict"]), ("complete", "FAIL"))
+        self.assertEqual(run("check", self.log).returncode, 0)
+        bad = self.append(
+            "return", "lane=R1", "run=r2", "status=complete", "verdict=MAYBE", ok=False
+        )
+        self.assertEqual(bad.returncode, 2)
+
 
 class TierSurfaceTests(Base):
     def test_malformed_constituent_does_not_break_tolerant_digest(self):
