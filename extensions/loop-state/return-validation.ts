@@ -8,11 +8,14 @@ export function laneReturnError(block: Record<string, unknown> | null, cwd: stri
   if (!block || block.v !== 3) return null;
   // Validate scalar claims before touching artifacts: projection must not silently drop an
   // invalid exit and turn malformed evidence into an apparently clean complete outcome.
+  if (block.verdict !== undefined && block.verdict !== null && block.verdict !== "PASS" && block.verdict !== "FAIL") {
+    return "verdict must be PASS or FAIL when present";
+  }
   if (block.exit !== null && block.exit !== undefined &&
       (typeof block.exit !== "number" || !Number.isFinite(block.exit) || !Number.isInteger(block.exit))) {
     return "exit must be a finite integer, null or omitted";
   }
-  if (block.status === "complete" && typeof block.exit === "number" && block.exit !== 0) {
+  if (block.status === "complete" && typeof block.exit === "number" && block.exit !== 0 && block.verdict !== "FAIL") {
     return `exit ${block.exit} is inconsistent with status complete`;
   }
   // The optional `tracker` field (the lane's tracker status and ticks, for the root to apply) keeps the

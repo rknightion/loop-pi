@@ -21,7 +21,7 @@ export function registerReturnStatusAdvisory(pi: ExtensionAPI): void {
       entries: [...event.entries, {
         type: "custom_message" as const,
         customType: ADVISORY,
-        content: "Restate your lane return once, with the full lane-return block and a valid status: complete (proved), candidate (change done, proof owed in CI), partial (list unfinished work), blocked (needs the root), or failed. Keep the evidence and follow-ups. Do not resume work or run tools just to restate the report.",
+        content: "Restate your lane return once, with the full lane-return block and a valid status: complete (proved; or for a reviewer, review finished), candidate (change done, proof owed in CI), partial (list unfinished work), blocked (needs the root), or failed. For a reviewer, put PASS or FAIL in verdict. Keep the evidence and follow-ups. Do not resume work or run tools just to restate the report.",
         display: false,
       }],
       continue: true,

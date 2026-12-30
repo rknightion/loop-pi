@@ -194,3 +194,126 @@ test("compose and board returns carry sha, not a patch, and skip the patch hash 
   assert.equal(laneReturnError({ v: 3, status: "complete", exit: 0, sha }, "/missing"), null);
   assert.equal(laneReturnError({ v: 3, status: "complete", exit: 0, sha, patch: null, patch_sha256: null }, "/missing"), null);
 });
+
+test("reviewer returning FAIL counts as a completed lane with separate verdict", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "reviewer-verdict-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const bin = fileURLToPath(new URL("../../bin/loop-state", import.meta.url));
+  const log = join(dir, "state-fixture.jsonl");
+  mkdirSync(join(dir, "bin"));
+  symlinkSync(bin, join(dir, "bin", "loop-state"));
+  process.env.PI_CODING_AGENT_DIR = dir;
+  const handlers = new Map<string, any>();
+  const bus = new Map<string, any[]>();
+  const notes: string[] = [];
+  const entries: any[] = [];
+  const ctx = { cwd: dir, ui: { notify: (s: string) => notes.push(s) }, sessionManager: {
+    getBranch: () => entries, getSessionId: () => "fixture-session", getSessionFile: () => "/fixture/session.jsonl",
+  } };
+  loopState({
+    on: (name: string, fn: any) => handlers.set(name, fn),
+    appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
+    sendMessage: () => undefined,
+    events: {
+      on: (name: string, fn: any) => { bus.set(name, [...(bus.get(name) ?? []), fn]); return () => undefined; },
+      emit: (name: string, data: unknown) => { for (const fn of bus.get(name) ?? []) fn(data); },
+    },
+  } as any);
+  bus.set("loop-continuation:query-launch", [(d: any) => d.reply({ reportPath: join(dir, "closeout-fixture.md") })]);
+  const rows = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map(s => JSON.parse(s)) : [];
+  try {
+    handlers.get("session_start")({}, ctx);
+    const cases = [
+      {
+        name: "complete-with-fail-verdict-and-nonzero-exit",
+        block: { v: 3, lane: "R1", status: "complete", verdict: "FAIL", patch: null, patch_sha256: null, check: "repro", exit: 1 },
+        prose: "\nFAIL\n",
+        success: true,
+        expectedStatus: "complete",
+        expectedVerdict: "FAIL",
+      },
+      {
+        name: "legacy-failed-status-with-fail-verdict",
+        block: { v: 3, lane: "R2", status: "failed", verdict: "FAIL", patch: null, patch_sha256: null, check: "repro", exit: 1 },
+        prose: "\nFAIL\n",
+        success: true,
+        expectedStatus: "complete",
+        expectedVerdict: "FAIL",
+      },
+      {
+        name: "fail-in-status-field",
+        block: { v: 3, lane: "R3", status: "FAIL", patch: null, patch_sha256: null, exit: null },
+        prose: "\nFAIL\n",
+        success: true,
+        expectedStatus: "complete",
+        expectedVerdict: "FAIL",
+      },
+      {
+        name: "prose-fail-verdict-with-nonzero-exit",
+        block: { v: 3, lane: "R4", status: "complete", patch: null, patch_sha256: null, check: "repro", exit: 1 },
+        prose: "\nDefect found.\nFAIL\n",
+        success: true,
+        expectedStatus: "complete",
+        expectedVerdict: "FAIL",
+      },
+      {
+        name: "failed-without-verdict-stays-failed",
+        block: { v: 3, lane: "R5", status: "failed", patch: null, patch_sha256: null, exit: null },
+        prose: "\nCould not read repository.\n",
+        success: true,
+        expectedStatus: "failed",
+        expectedVerdict: undefined,
+      },
+      {
+        name: "crashed-native-run-stays-failed",
+        block: { v: 3, lane: "R6", status: "complete", verdict: "FAIL", patch: null, patch_sha256: null, exit: 1 },
+        prose: "\nFAIL\n",
+        success: false,
+        expectedStatus: "failed",
+        expectedVerdict: "FAIL",
+      },
+      {
+        name: "pass-verdict-with-nonzero-exit-rejected",
+        block: { v: 3, lane: "R7", status: "complete", verdict: "PASS", patch: null, patch_sha256: null, check: "check", exit: 1 },
+        prose: "\nPASS\n",
+        success: true,
+        expectedStatus: "failed",
+        expectedVerdict: "PASS",
+        diagnostic: /exit 1.*complete/i,
+      },
+      {
+        name: "invalid-verdict-rejected",
+        block: { v: 3, lane: "R8", status: "complete", verdict: "MAYBE", patch: null, patch_sha256: null, exit: 0 },
+        prose: "",
+        success: true,
+        expectedStatus: "failed",
+        expectedVerdict: undefined,
+        diagnostic: /verdict must be PASS or FAIL/i,
+      },
+    ];
+    for (const [i, c] of cases.entries()) {
+      await t.test(c.name, async () => {
+        const run = `rev-${i}`;
+        handlers.get("tool_call")({ toolCallId: run, toolName: "subagent", input: { agent: "reviewer", task: `Lane: ${c.block.lane} · Task: T1 · Tier: guarded` } }, ctx);
+        handlers.get("tool_result")({ toolCallId: run, toolName: "subagent", input: {}, content: [{ type: "text", text: `Async: reviewer [${run}]` }], details: { mode: "single", runId: run } }, ctx);
+        const text = "```lane-return\n" + JSON.stringify(c.block) + "\n```" + c.prose;
+        const before = notes.length;
+        for (const fn of bus.get("subagent:async-complete") ?? []) fn({ runId: run, sessionId: "/fixture/session.jsonl", success: c.success, results: [{ summary: text }] });
+        const deadline = Date.now() + 5000;
+        while (!rows().some(r => r.ev === "return" && r.run === run)) {
+          assert.ok(Date.now() < deadline, `return recorded: ${c.name}`);
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        const row = rows().find(r => r.ev === "return" && r.run === run);
+        assert.equal(row.status, c.expectedStatus, c.name);
+        assert.equal(row.verdict, c.expectedVerdict, c.name);
+        if (c.diagnostic) assert.match(notes.slice(before).join("\n"), c.diagnostic, c.name);
+      });
+    }
+  } finally {
+    handlers.get("session_shutdown")?.({}, ctx);
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

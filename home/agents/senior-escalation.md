@@ -26,6 +26,8 @@ Root-owned and a `Rules:` line, and it carries the evidence from the earlier rou
 - If your approach causes a blockage, change approach within scope and continue. Never bypass a
   policy, guard or hard boundary. Return a local commit as `sha` from your isolated worktree, or
   a patch if the brief requests it. Never push.
+- Run the narrowest test for the change, never a full suite, unless `LOOP.md` says hosted only.
+  Leave full gates and hosted checks to the root.
 - You spawn no children.
 - You never write GitHub issues or the Project, and the Backlog only when your brief makes you a
   board lane. A status change or acceptance tick you want goes in your lane return (the optional

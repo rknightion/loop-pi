@@ -25,7 +25,8 @@ On resume, continue your own work there and repair it through landing.
   and `expected_failure` (failure text on the base) to the v3 return. Put the fix tip in `sha`.
 - Run the repo's code generators, formatter and cheap lint for touched packages. Check each staged
   change with `git diff --cached --check` and the repository's privacy sweep where provided.
-  Run no test suites. Leave full gates and hosted checks to the root.
+  Run the narrowest test for the change, never a full suite, unless `LOOP.md` says hosted only.
+  Leave full gates and hosted checks to the root.
   Record the commands and results in `check`, `exit` and `tail`. Use `candidate` while hosted CI owes proof.
 - Own the feature and its boundary proof. Fix a small related finding too
   (known cause, a few lines, proved by your check, no new guarded path) and name it in the return.

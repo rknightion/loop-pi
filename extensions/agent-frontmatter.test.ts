@@ -29,3 +29,28 @@ for (const [agent, expected] of Object.entries(expectations)) {
     assert.deepEqual(parseFrontmatterList(f.extensions), ["{{HOME}}/vendor/agento11y-pi/dist/index.js"]);
   });
 }
+
+const TEST_RULE = "Run the narrowest test for the change, never a full suite, unless `LOOP.md` says hosted only.";
+const fold = (text: string) => text.replace(/\s+/g, " ");
+
+test("writer briefs and lane policy hold the shared narrowest-test rule", () => {
+  for (const rel of [
+    "../home/agents/worker.md",
+    "../home/agents/composer.md",
+    "../home/agents/senior.md",
+    "../home/agents/senior-escalation.md",
+    "../home/lane-policy.md",
+  ]) {
+    const text = fold(readFileSync(new URL(rel, import.meta.url), "utf8"));
+    assert.ok(text.includes(TEST_RULE), `${rel} missing shared test rule`);
+    assert.ok(!text.includes("Run no test suites"), `${rel} still forbids running tests`);
+  }
+});
+
+test("reviewer brief separates completion status from PASS/FAIL verdict", () => {
+  const text = readFileSync(new URL("../home/agents/reviewer.md", import.meta.url), "utf8");
+  const flat = fold(text);
+  assert.ok(flat.includes("`status` says whether the review finished"), "reviewer.md missing status meaning");
+  assert.ok(flat.includes("`verdict`"), "reviewer.md missing verdict field guidance");
+  assert.match(text, /"verdict":\s*"PASS\|FAIL"/);
+});

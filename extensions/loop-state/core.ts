@@ -56,9 +56,48 @@ export function runIdFromText(text: string): string | null {
 }
 
 const STATUSES = new Set(["complete", "candidate", "partial", "blocked", "failed"]);
+const VERDICTS = new Set(["PASS", "FAIL"]);
 
 export function isLaneReturnStatus(value: unknown): value is string {
   return typeof value === "string" && STATUSES.has(value);
+}
+
+export function isReviewVerdict(value: unknown): value is "PASS" | "FAIL" {
+  return typeof value === "string" && VERDICTS.has(value);
+}
+
+function proseReviewVerdict(text: string): "PASS" | "FAIL" | null {
+  const re = /```lane-return[^\n]*\n[\s\S]*?```/g;
+  let after = text;
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    after = text.slice(m.index + m[0].length);
+  }
+  const lines = after.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const candidate of [lines[0], lines.at(-1)]) {
+    if (candidate === "PASS" || candidate === "FAIL") return candidate;
+  }
+  return null;
+}
+
+/** For a reviewer, `status` says whether the review finished; `verdict` (PASS or FAIL) is separate. */
+export function normalizeReviewerBlock(block: Record<string, unknown> | null, text: string): Record<string, unknown> | null {
+  if (!block) return block;
+  if (block.verdict !== undefined && block.verdict !== null) {
+    if (isReviewVerdict(block.verdict) && block.status === "failed") {
+      return { ...block, status: "complete" };
+    }
+    return block;
+  }
+  if (typeof block.status === "string") {
+    const upper = block.status.toUpperCase();
+    if (isReviewVerdict(upper)) return { ...block, status: "complete", verdict: upper };
+  }
+  const verdict = proseReviewVerdict(text);
+  if (!verdict) return block;
+  if (block.status === "failed" || block.status === "complete") {
+    return { ...block, status: "complete", verdict };
+  }
+  return { ...block, verdict };
 }
 
 /** The last ```lane-return block that holds a JSON object: v3 (lane.md), v2, or legacy without `v`. */
@@ -104,6 +143,7 @@ export function returnEvent(lane: string, run: string, block: Record<string, unk
   ev.status = fromBlock ?? "failed";
   if (typeof artifact === "string" && isAbsolute(artifact) && !artifact.includes("\0")) ev.artifact = artifact;
   if (!block) return ev;
+  if (isReviewVerdict(block.verdict)) ev.verdict = block.verdict;
   if (block.sha === null || isStr(block.sha)) ev.sha = block.sha;
   if (typeof block.landed === "boolean") ev.landed = block.landed;
   if (isStr(block.check)) ev.check = block.check;

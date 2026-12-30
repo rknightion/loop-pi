@@ -966,27 +966,38 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   `senior-escalation`, `reviewer`, `scout`. Only the root launches or resumes lanes. Writers commit
   locally in isolated worktrees and return a full `sha`. An explicit patch brief uses `patch` and
   `patch_sha256` instead. Readers return neither. A `candidate` needs hosted proof before acceptance.
-  `complete`, `partial`, `blocked` and `failed` retain their meanings. The installer moves any other agent file in an installed home to
+  `complete`, `partial`, `blocked` and `failed` retain their meanings; for `reviewer`, `status` says
+  whether the review finished (`complete` for both `PASS` and `FAIL`) while `verdict` (`PASS` or
+  `FAIL`) is separate. The installer moves any other agent file in an installed home to
   `<home>/backups/agents-<UTC>/`.
 - Every agent file sets `inheritGlobalContext: false`; the installer appends the home's
   `lane-policy.md` after a `<!-- lane-policy -->` marker instead. An overlay may replace
   `lane-policy.md`, so the return contract is not in it: every agent carries the
   `lane-return` v3 block in its own body.
 - `loop-state` (`core.ts` `parseLaneReturn`) accepts a `lane-return` block with `"v": 3` (lane.md),
-  `"v": 2`, or no `v`; the `return` event takes the fields it knows (`status`, `base`, `check`,
-  `exit`, `questions`, ...) and drops the rest (`patch`, `patch_sha256`, `tail`, and the retired
-  `coderabbit` an older block may still carry).
+  `"v": 2`, or no `v`; the `return` event takes the fields it knows (`status`, `verdict`, `base`,
+  `check`, `exit`, `questions`, ...) and drops the rest (`patch`, `patch_sha256`, `tail`, and the
+  retired `coderabbit` an older block may still carry). `bin/loop-state`'s `return` event schema
+  accepts the optional `verdict` field (`PASS` or `FAIL`).
   The parser stays pure and accepts legacy blocks unchanged. At live completion ingestion only,
-  `loop-state/return-validation.ts` validates v3 evidence before projecting that event: a present,
-  non-null `exit` must be a finite integer, and a `complete` return's numeric exit must be zero.
+  for a `reviewer` run whose native run succeeded (`!runFailed(data)`), `loop-state/core.ts`
+  (`normalizeReviewerBlock`) separates completion status from review verdict before validation: a
+  valid `verdict` (`PASS` or `FAIL`) paired with `status: "failed"`, a `PASS` or `FAIL` value placed
+  in `status`, or a standalone `PASS` or `FAIL` line immediately after the block or on the last
+  non-empty line normalizes a finished review to `status: "complete"` with that `verdict`, while
+  crashed native runs, `blocked`/`partial` outcomes, invalid verdicts, and `failed` with no verdict
+  stay untouched. `loop-state/return-validation.ts` then validates v3 evidence before projecting the
+  event: a present, non-null `verdict` must be `PASS` or `FAIL`; a present, non-null `exit` must be
+  a finite integer; and a `complete` return's numeric exit must be zero unless `verdict` is `FAIL`
+  (so a reviewer reproducing a defect with a failing check still finishes as `complete`).
   Null or omitted exits remain supported. A present, non-null `patch` must name a readable regular
   file (relative paths resolve against the root completion context's cwd), with a 64-hex
   `patch_sha256` matching its bytes. Stat and hash use the same nonblocking opened descriptor;
   read or close failures reject the evidence. Null or omitted patches remain supported for
   read-only roles and commit-SHA returns. A rejection emits a diagnostic and records `failed`,
   even for an otherwise partial/blocked return, while preserving conservative `landed`/`sha`
-  facts and other projected fields. This adds no return fields or event schema and does not
-  validate v2/versionless blocks, revalidate historical rows or establish immutable patch bytes.
+  facts and other projected fields. Aside from optional `verdict`, this does not validate
+  v2/versionless blocks, revalidate historical rows or establish immutable patch bytes.
 - A return with no usable `lane-return` block is ultimately `failed`. Model-root `loop-state`
   first attempts exactly one package-owned resume asking for the block, correlating the revived
   run to the original lane and run; a refused resume or another missing block falls back to failed
