@@ -358,6 +358,63 @@ def snapshot_repo(repo: str) -> dict:
     }
 
 
+class SnapshotError(ValueError):
+    """Snapshot content cannot be used for an audit."""
+
+
+def valid_ref_map(value: object) -> bool:
+    return isinstance(value, dict) and all(isinstance(sha, str) for sha in value.values())
+
+
+def valid_snapshot_repo(entry: object) -> bool:
+    match entry:
+        case {"remotes": dict() as remotes, "tags": dict() as tags, "releases": dict() as releases}:
+            pass
+        case _:
+            return False
+    for remote in remotes.values():
+        if not isinstance(remote, dict) or not isinstance(remote.get("available"), bool):
+            return False
+        if not isinstance(remote.get("url", ""), str) or not valid_ref_map(
+            remote.get("symrefs", {})
+        ):
+            return False
+        if remote["available"] and not valid_ref_map(remote.get("refs")):
+            return False
+    if not isinstance(tags.get("available"), bool) or not isinstance(
+        releases.get("available"), bool
+    ):
+        return False
+    if tags["available"] and not valid_ref_map(tags.get("tags")):
+        return False
+    items = releases.get("releases")
+    return not releases["available"] or (
+        isinstance(items, list)
+        and all(isinstance(item, dict) and isinstance(item.get("tagName"), str) for item in items)
+    )
+
+
+def read_snapshot_map(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (ValueError, RecursionError) as exc:
+        raise SnapshotError(f"cannot parse snapshot {path}: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("repos"), dict):
+        raise SnapshotError(f"snapshot {path} has no repository map")
+    return data
+
+
+def load_snapshot(path: str) -> dict:
+    data = read_snapshot_map(path)
+    if "protocol" in data and type(data["protocol"]) is not int:
+        raise SnapshotError(f"snapshot {path} has an invalid protocol")
+    for repo, entry in data["repos"].items():
+        if not repo or "\0" in repo or not valid_snapshot_repo(entry):
+            raise SnapshotError(f"snapshot {path} has an invalid repository entry")
+    return data
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
     snapshot = {
         "taken_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -416,8 +473,7 @@ def add_to_before(args: argparse.Namespace, fresh: bool) -> int:
 def add_locked(before_path: str, repo: str, fresh: bool, proto: bool = False) -> int:
     before: dict[str, Any]
     if not fresh:
-        with open(before_path, "r", encoding="utf-8") as fh:
-            before = json.load(fh)
+        before = load_snapshot(before_path)
         if proto and before.get("protocol") != 2:
             before["protocol"] = 2
             write_json(before_path, before)
@@ -471,14 +527,9 @@ def cmd_retain_protocol(args: argparse.Namespace) -> int:
             # also retains its armed state and always supplies the explicit push-log path.
             return 0
         try:
-            with open(before_path, encoding="utf-8") as fh:
-                before = json.load(fh)
-            match before:
-                case {"repos": dict()}:
-                    before["protocol"] = 2
-                    write_json(before_path, before)
-                case _:
-                    raise ValueError("before-snapshot has no repository map")
+            before = read_snapshot_map(before_path)
+            before["protocol"] = 2
+            write_json(before_path, before)
         except (OSError, ValueError) as exc:
             print(f"loop-pi-audit: could not retain protocol: {exc}", file=sys.stderr)
             return 2
@@ -522,8 +573,7 @@ def closeout_locked(
     published: str | None = None,
 ) -> int:
     before_path = os.path.join(run_dir, "audit-before.json")
-    with open(before_path, "r", encoding="utf-8") as fh:
-        repos = sorted(json.load(fh)["repos"])
+    repos = sorted(load_snapshot(before_path)["repos"])
     after_path = os.path.join(run_dir, "audit-after.json")
     write_json(
         after_path,
@@ -1638,10 +1688,8 @@ def compare_repo(
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    with open(args.before, "r", encoding="utf-8") as fh:
-        before = json.load(fh)
-    with open(args.after, "r", encoding="utf-8") as fh:
-        after = json.load(fh)
+    before = load_snapshot(args.before)
+    after = load_snapshot(args.after)
 
     run_dir = getattr(args, "run_dir", None)
     proto_run = (
@@ -1693,8 +1741,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 proto = {"push_log": [], "backlog": False}
             proto["ledger"] = ledger
 
-    before_repos = before.get("repos", {})
-    after_repos = after.get("repos", {})
+    before_repos = before["repos"]
+    after_repos = after["repos"]
     all_names = sorted(set(before_repos) | set(after_repos))
     if proto is not None:
         proto["endpoints"] = endpoint_receipts(before_repos, after_repos, proto["push_log"])
@@ -1793,7 +1841,11 @@ def main() -> int:
     close.set_defaults(func=cmd_closeout)
 
     args = parser.parse_args()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (OSError, SnapshotError) as exc:
+        print(f"loop-pi-audit: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
