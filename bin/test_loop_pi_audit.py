@@ -337,6 +337,55 @@ class SnapshotTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def assert_snapshot_error(self, *args):
+        result = run_audit(*args, env_overrides=self.env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertRegex(result.stderr, r"^loop-pi-audit: .+\n?$")
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_snapshot_input_errors_exit_two(self):
+        before = os.path.join(self.tmp, "audit-before.json")
+        after = os.path.join(self.tmp, "audit-after.json")
+        valid = os.path.join(self.tmp, "valid.json")
+        git(self.tmp, "init", "-q")
+        self.env = {"PATH": make_bin_without_gh(self.tmp)}
+        snapshot(valid, self.tmp, env_overrides=self.env)
+        with open(valid) as fh:
+            malformed = json.load(fh)
+        malformed["repos"][self.tmp]["tags"]["tags"] = []
+        for content in (
+            None,
+            b"{",
+            b"\xff",
+            b"[]",
+            b"{}",
+            b'{"repos":null}',
+            json.dumps(malformed).encode(),
+        ):
+            if content is not None:
+                with open(before, "wb") as fh:
+                    fh.write(content)
+            for args in (
+                ("compare", before, before),
+                ("compare", valid, before),
+                ("add", "--run-dir", self.tmp, self.tmp),
+                ("closeout", "--run-dir", self.tmp),
+            ):
+                with self.subTest(content=content, args=args):
+                    self.assert_snapshot_error(*args)
+                    self.assertFalse(os.path.exists(after))
+
+    def test_snapshot_output_errors_exit_two(self):
+        git(self.tmp, "init", "-q")
+        self.env = {"PATH": make_bin_without_gh(self.tmp)}
+        self.assert_snapshot_error(
+            "snapshot", "--out", os.path.join(self.tmp, "missing", "out"), self.tmp
+        )
+        snapshot(os.path.join(self.tmp, "audit-before.json"), self.tmp, env_overrides=self.env)
+        os.mkdir(os.path.join(self.tmp, "audit-after.json"))
+        self.assert_snapshot_error("closeout", "--run-dir", self.tmp)
+
     def test_snapshot_records_remote_refs_and_local_tags(self):
         repo, _remote = init_repo_with_remote(self.tmp, "repoA")
         git(repo, "tag", "v1")
