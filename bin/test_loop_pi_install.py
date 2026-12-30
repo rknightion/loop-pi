@@ -2888,6 +2888,11 @@ LANE_RETURN_V3 = """```lane-return
 LANE_RETURN_V3_SHA = LANE_RETURN_V3.replace(
     '"patch":null,"patch_sha256":null,', '"sha":"<full SHA>",'
 )
+# Reviewers separate completion status from review verdict (PASS or FAIL).
+LANE_RETURN_V3_REVIEWER = LANE_RETURN_V3.replace(
+    '"status":"complete|candidate|partial|blocked|failed",',
+    '"status":"complete|partial|blocked|failed","verdict":"PASS|FAIL",',
+)
 
 
 class AgentReturnContractTests(unittest.TestCase):
@@ -2901,7 +2906,13 @@ class AgentReturnContractTests(unittest.TestCase):
         for path in agents:
             text = path.read_text()
             self.assertNotIn("Return exactly:", text, path.name)
-            block = LANE_RETURN_V3 if path.stem in ("scout", "reviewer") else LANE_RETURN_V3_SHA
+            block = (
+                LANE_RETURN_V3_REVIEWER
+                if path.stem == "reviewer"
+                else LANE_RETURN_V3
+                if path.stem == "scout"
+                else LANE_RETURN_V3_SHA
+            )
             self.assertEqual(
                 text.count(block), 1, f"{path.name} lacks the exact lane-return v3 block"
             )
