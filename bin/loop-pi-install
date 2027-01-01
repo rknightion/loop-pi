@@ -829,6 +829,16 @@ def family_routes(family: dict) -> list[tuple[str, re.Pattern[str]]]:
             routes.append((provider, re.compile(pattern)))
         except re.error, TypeError:
             raise InstallError(f"loopPi.modelFamily.{label}pattern does not compile") from None
+        names = route.get("ultrafast") if label else None
+        if names is not None and not (
+            isinstance(names, dict)
+            and names
+            and all(routes[-1][1].search(base) for base in names)
+            and all(isinstance(name, str) and name for name in names.values())
+        ):
+            raise InstallError(
+                f"loopPi.modelFamily.{label}ultrafast must map its models to model names"
+            )
     return routes
 
 

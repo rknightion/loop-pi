@@ -3,12 +3,16 @@
 // for the effort (unchanged unless chosen), then both tiers (Standard unless chosen, and Standard when the
 // question times out); `/effort` and `/speed` change them at any time, from the next request on.
 // A new Orca chat is asked the same (SEAMS.md "Speed", Orca chat).
+// On a provider that serves Ultrafast under another model name the choices are Standard and Ultrafast, and a
+// live offer (offer.ts) turns Ultrafast on by itself until it ends.
 // The choice lives in `<run dir>/speed.json`, which the lanes read (loop-guard/lane.ts); without a run
 // dir only the root's own tier applies.
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { loadModelFamilyConfig, takesServiceTier } from "../loop-guard/model-family.ts";
 import { isOrcaChat } from "../loop-questions/chat.ts";
 import { EFFORT_LABELS, EFFORTS, effortsFor, parseEffort, PERSISTENT_PROMPT, readEffort, takesPersistent, withPersistent, writeEffort, type Effort } from "./effort.ts";
-import { asSpeed, formatSpeed, parseTier, readSpeed, shortSpeed, STANDARD, TIERS, tierHook, writeSpeed, type Speed, type Tier } from "./tier.ts";
+import { loadOfferCheck, readOffer } from "./offer.ts";
+import { asSpeed, formatSpeed, offerLive, parseTier, readSpeed, shortSpeed, STANDARD, TIERS, tierHook, writeSpeed, type Speed, type Tier, type Who } from "./tier.ts";
 
 /** loop-status asks for the tiers to show; the reply is `{root, lanes}` short names, or null without a run dir. */
 export const QUERY_CHANNEL = "speed:query";
@@ -30,7 +34,10 @@ const LABELS: Record<Tier, string> = {
   ultrafast: "Ultrafast (up to 4.5x speed, 6x usage; Fast on models without it, such as Astra)",
 };
 const EFFORT_USAGE = `usage: /effort [${EFFORTS.join("|")}]`;
-const USAGE = "usage: /speed [root|lanes|both] [standard|fast|ultrafast]";
+/** The longest a first request waits for the first offer check. */
+const FIRST_CHECK_WAIT_MS = 5_000;
+/** setTimeout's limit; a longer delay would fire at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 type Ctx = Pick<ExtensionContext, "ui" | "hasUI" | "model" | "mode">;
 type Wait = { timeout?: number; signal?: AbortSignal };
@@ -38,7 +45,19 @@ type Wait = { timeout?: number; signal?: AbortSignal };
 export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undefined } = {}): void {
   if (process.env.PI_SUBAGENT_CHILD === "1") return;
   const runDir = deps.runDir ?? (() => process.env.LOOP_PI_RUN_DIR || undefined);
+  const family = loadModelFamilyConfig(getAgentDir());
+  // A home on a provider with Ultrafast model names and no service tier has no Fast to offer.
+  const renames = !takesServiceTier(family.provider, family) && family.also.some((route) => Object.keys(route.ultrafast).length > 0);
+  const tiers: readonly Tier[] = renames ? ["standard", "ultrafast"] : TIERS;
+  const labels = renames ? { ...LABELS, ultrafast: "Ultrafast (faster at a higher price; models without it stay Standard)" } : LABELS;
+  const offer = loadOfferCheck(getAgentDir());
+  const choices = offer ? [...tiers, "auto"] : tiers;
+  const usage = `usage: /speed [root|lanes|both] [${choices.join("|")}]`;
   let speed: Speed = { ...STANDARD };
+  let checking: Promise<void> | null = null;
+  /** Counts session starts and ends, so an answer that outlives its session is dropped. */
+  let session = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let persistent = false;
   let ui: Ctx | null = null;
   /** The open launch questions of an Orca chat; a typed command ends them, so a late answer cannot undo it. */
@@ -53,7 +72,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     if (isOrcaChat(ctx)) pi.sendMessage({ customType: NOTICE_TYPE, content: `loop-pi: ${text}`, display: true }, { triggerTurn: false });
   };
   const describe = (ctx: Ctx): string => {
-    const falls = isOrcaChat(ctx) && (speed.root === "ultrafast" || speed.lanes === "ultrafast");
+    const falls = !renames && isOrcaChat(ctx) && (speed.root === "ultrafast" || speed.lanes === "ultrafast");
     return `${formatSpeed(speed)}${falls ? " (Fast on Astra, Terra and Luna, which have no Ultrafast)" : ""}`;
   };
   const record = (type: string, data: unknown) => {
@@ -64,7 +83,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     }
   };
   const noteLanes = () => {
-    if (runDir() && speed.lanes === "ultrafast") ui?.ui.notify("Astra, Terra and Luna lanes have no Ultrafast and will use Fast.", "warning");
+    if (!renames && runDir() && speed.lanes === "ultrafast") ui?.ui.notify("Astra, Terra and Luna lanes have no Ultrafast and will use Fast.", "warning");
   };
 
   const show = () => {
@@ -122,19 +141,82 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     return chosen !== undefined;
   }
 
-  function set(next: Speed): void {
-    speed = next;
+  function set(next: Partial<Speed>): void {
+    speed = { ...speed, ...next };
+    if (!speed.noOffer?.length) delete speed.noOffer;
     const dir = runDir();
     if (dir) writeSpeed(dir, speed);
     noteLanes();
-    record(ENTRY_TYPE, { root: speed.root, lanes: speed.lanes });
+    record(ENTRY_TYPE, { root: speed.root, lanes: speed.lanes, ...(speed.noOffer?.length ? { noOffer: speed.noOffer } : {}) });
     show();
   }
 
+  const offered = (): boolean => offerLive(speed, "root") || offerLive(speed, "lanes");
+  const offerText = (): string => {
+    const end = new Date(speed.offerUntil ?? 0).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", weekday: "short" });
+    return `Ultrafast offer until ${end}: on for every model that has it, then back to the chosen speed (/speed both standard turns it off)`;
+  };
+
+  function setOffer(until: string | undefined): void {
+    speed = { ...speed, offerUntil: until };
+    if (!until) delete speed.offerUntil;
+    const dir = runDir();
+    if (dir) writeSpeed(dir, speed);
+    show();
+  }
+
+  /** Ask the home's command now, then again every interval; a live offer needs no check before it ends. */
+  function checkOffer(): Promise<void> {
+    if (!offer) return Promise.resolve();
+    if (checking) return checking;
+    clearTimeout(timer);
+    const asked = session;
+    checking = readOffer(offer.command).then((until) => {
+      if (!ui || session !== asked) return;
+      const was = offered();
+      if (until !== undefined && (until ?? undefined) !== speed.offerUntil) setOffer(until ?? undefined);
+      if (!was && offered()) tell(ui, offerText());
+    }).catch(() => {
+      // The offer is a convenience; a failed check leaves the chosen speed.
+    }).finally(() => {
+      if (session !== asked) return;
+      checking = null;
+      schedule();
+    });
+    return checking;
+  }
+
+  function schedule(): void {
+    if (!offer) return;
+    clearTimeout(timer);
+    const left = Date.parse(speed.offerUntil ?? "") - Date.now();
+    const live = left > 0;
+    timer = setTimeout(() => {
+      if (live && ui && !offerLive({ ...speed, noOffer: [] }, "root")) {
+        const used = (["root", "lanes"] as const).some((who) => !speed.noOffer?.includes(who));
+        setOffer(undefined);
+        if (used) tell(ui, `The Ultrafast offer ended: ${formatSpeed(speed)}`);
+      }
+      void checkOffer();
+    }, live ? Math.min(left + 1_000, MAX_TIMER_MS) : offer.intervalMs);
+    timer.unref();
+  }
+
+  /** Who stays off the offer after an explicit choice: a slower tier picked while one is live refuses it, for
+   *  the rest of the run; `auto` or Ultrafast takes it again. */
+  function optedOut(changed: Partial<Record<Who, Tier>>, auto = false): Who[] {
+    const live = offerLive({ ...speed, noOffer: [] }, "root");
+    return (["root", "lanes"] as const).filter((who) => {
+      const tier = changed[who];
+      const was = speed.noOffer?.includes(who) ?? false;
+      return tier === undefined ? was : !auto && tier !== "ultrafast" && (live || was);
+    });
+  }
+
   async function choose(ctx: Ctx, who: "root" | "lanes", current: Tier, wait?: Wait): Promise<Tier | undefined> {
-    const options = TIERS.map((t) => LABELS[t]);
+    const options = tiers.map((t) => labels[t]);
     const picked = await ctx.ui.select(`Speed for the ${who} (now ${current})`, options, wait);
-    return TIERS.find((t) => LABELS[t] === picked);
+    return tiers.find((t) => labels[t] === picked);
   }
 
   /** Orca keeps showing a dialog that pi has timed out, so these wait. Orca cancels an open one when a turn
@@ -144,6 +226,13 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     asking = launch;
     const wait = { signal: launch.signal };
     const effort = await chooseEffort(ctx, wait);
+    await checking;
+    if (!launch.signal.aborted && offered()) {
+      asking = null;
+      set({ root: "standard", lanes: "standard" });
+      if (effort) tell(ctx, `effort ${currentEffort(ctx)} · ${describe(ctx)}`);
+      return;
+    }
     const root = effort ? await choose(ctx, "root", "standard", wait) : undefined;
     const lanes = root ? await choose(ctx, "lanes", "standard", wait) : undefined;
     if (launch.signal.aborted) return;
@@ -155,6 +244,12 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
   async function askAtLaunch(ctx: Ctx): Promise<void> {
     const wait = { timeout: ASK_TIMEOUT_MS };
     await chooseEffort(ctx, wait);
+    await checking;
+    if (offered()) {
+      set({ root: "standard", lanes: "standard" });
+      ctx.ui.notify(`effort ${currentEffort(ctx)} · ${formatSpeed(speed)}`, "info");
+      return;
+    }
     const root = (await choose(ctx, "root", "standard", wait)) ?? "standard";
     const lanes = (await choose(ctx, "lanes", "standard", wait)) ?? "standard";
     set({ root, lanes });
@@ -163,6 +258,9 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
 
   pi.on("session_start", (event, ctx) => {
     ui = ctx;
+    session++;
+    checking = null;
+    clearTimeout(timer);
     stopAsking();
     const chat = isOrcaChat(ctx);
     const branch = ctx.sessionManager.getBranch();
@@ -187,24 +285,35 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
       if (!saved && dir) writeSpeed(dir, kept);
       noteLanes();
       show();
+      void checkOffer();
       return;
     }
     speed = { ...STANDARD };
     show();
+    void checkOffer();
     // Ask only a person, once per run at a terminal and once per new Orca chat, and never hold up startup.
     if (!dir) return;
     if (chat && fresh) void askInChat(ctx).catch(() => {});
     else if (startup && ctx.hasUI && ctx.mode === "tui") void askAtLaunch(ctx).catch(() => {});
   });
 
-  const rootTier = tierHook("root", () => speed.root);
+  const rootTier = tierHook("root", () => speed);
   pi.on("before_provider_request", ({ payload }, ctx) => {
     const reasoned = persistent ? withPersistent(payload) : undefined;
     return rootTier({ payload: reasoned ?? payload }, ctx) ?? reasoned;
   });
 
-  pi.on("before_agent_start", (event, ctx) =>
-    persisting(ctx.model) ? { systemPrompt: `${event.systemPrompt}\n\n${PERSISTENT_PROMPT}` } : undefined);
+  pi.on("before_agent_start", (event, ctx) => {
+    const result = persisting(ctx.model) ? { systemPrompt: `${event.systemPrompt}\n\n${PERSISTENT_PROMPT}` } : undefined;
+    if (!checking || offered()) return result;
+    // A prompt given at launch would otherwise start before the first answer.
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<void>((resolve) => { limit = setTimeout(resolve, FIRST_CHECK_WAIT_MS); });
+    return Promise.race([checking, waited]).then(() => {
+      clearTimeout(limit);
+      return result;
+    });
+  });
 
   // /thinking and Shift+Tab change pi's own level, which persistent reasoning does not use. Orca's effort
   // picker changes it too and then shows that level as current, so in a chat the pick ends persistent.
@@ -258,10 +367,10 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
   });
 
   pi.registerCommand("speed", {
-    description: "Set the OpenAI speed tier for the root or the lanes: /speed [root|lanes|both] [standard|fast|ultrafast]",
+    description: `Set the speed for the root or the lanes: ${usage.slice("usage: ".length)}`,
     getArgumentCompletions: (prefix: string) => {
       const words = prefix.split(/\s+/);
-      const pool = words.length <= 1 ? ["root", "lanes", "both"] : [...TIERS];
+      const pool = words.length <= 1 ? ["root", "lanes", "both"] : [...choices];
       const last = words.at(-1) ?? "";
       const head = words.slice(0, -1).join(" ");
       const items = pool.filter((w) => w.startsWith(last)).map((w) => ({ value: head ? `${head} ${w}` : w, label: w }));
@@ -275,21 +384,24 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
         stopAsking();
         const root = (await choose(ctx, "root", speed.root)) ?? speed.root;
         const lanes = (await choose(ctx, "lanes", speed.lanes)) ?? speed.lanes;
-        set({ root, lanes });
+        set({ root, lanes, noOffer: optedOut({ root, lanes }) });
         tell(ctx, describe(ctx));
         return;
       }
       const target = words[0].toLowerCase();
-      const tier = parseTier(words[1]);
-      if (!["root", "lanes", "lane", "both"].includes(target) || !tier || words.length > 2) {
-        tell(ctx, `${USAGE}; now ${formatSpeed(speed)}`, "warning");
+      const auto = offer !== null && words[1]?.toLowerCase() === "auto";
+      const tier = auto ? "standard" : parseTier(words[1]);
+      if (!["root", "lanes", "lane", "both"].includes(target) || !tier || !tiers.includes(tier) || words.length > 2) {
+        tell(ctx, `${usage}; now ${formatSpeed(speed)}`, "warning");
         return;
       }
       stopAsking();
-      set({
-        root: target === "root" || target === "both" ? tier : speed.root,
-        lanes: target === "lanes" || target === "lane" || target === "both" ? tier : speed.lanes,
-      });
+      const changed: Partial<Record<Who, Tier>> = {
+        ...(target === "root" || target === "both" ? { root: tier } : {}),
+        ...(target === "lanes" || target === "lane" || target === "both" ? { lanes: tier } : {}),
+      };
+      set({ ...changed, noOffer: optedOut(changed, auto) });
+      if (auto && !offered()) await checkOffer();
       const lanesNote = runDir() ? "" : " (no loop run dir, so the lanes stay standard)";
       tell(ctx, `${describe(ctx)}, from the next request${lanesNote}`);
     },
@@ -297,6 +409,9 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
 
   pi.on("session_shutdown", () => {
     stopAsking();
+    clearTimeout(timer);
+    session++;
+    checking = null;
     ui = null;
     show();
   });

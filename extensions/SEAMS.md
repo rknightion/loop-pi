@@ -484,9 +484,11 @@ The default family also admits `gpt-6-luna` for scouts, `gpt-6.3-astra` for seni
 
 `loopPi.modelFamily.also` adds models on other providers, so one home can mix them, for example an
 open-weight root and workers with OpenAI seniors. It is a list of
-`{provider, pattern, members?, serviceTier?}`. A pattern admits models only on its own provider.
+`{provider, pattern, members?, serviceTier?, ultrafast?}`. A pattern admits models only on its own provider.
 `members` only names them in a refusal. `serviceTier: false` keeps OpenAI's `service_tier` off that
-provider ("Speed"). The installer refuses a malformed entry, and an agent or root route outside every
+provider ("Speed"). `ultrafast` maps the entry's models to the model name that serves them at Ultrafast, for a
+provider that sells speed as another model (`{"open-large": "open-large-quick"}`). That name is only ever put on
+a request: it is not a model the guard lets anyone select. The installer refuses a malformed entry, and an agent or root route outside every
 entry. If the installed settings hold a malformed one, the guard falls back to the default family.
 
 ## Recorded timing seam
@@ -512,7 +514,8 @@ child extension (including children declaring `extensions: []`).
   nonnegative 32-bit integer supplied by `openai-processing-ms`, or null if absent/invalid; no
   rounding, truncation or inference from elapsed time. `headers["service-tier"]` records the
   provider’s response header when present.
-- `requestedServiceTier` records `service_tier` from the request payload after speed is applied.
+- `requestedServiceTier` records `service_tier` from the request payload after speed is applied, or
+  `ultrafast` when the payload names one of the provider's Ultrafast models.
   It is absent when the payload has no supported paid tier. It records what the request asked for
   even when the provider supplies no response header or reports a different tier.
 - `droppedReasoning` is an additive field: `{count: int, reasons: {<reason>: int}}`, summed over every
@@ -1729,10 +1732,10 @@ without saying it was not served, so the extension has to decide.
 The owner sees the exception on selecting Ultrafast for lanes. Affected sessions warn on the first
 request in a run of affected calls. The saved choice and panel still describe the requested tiers.
 
-- **State.** `<run dir>/speed.json`, `{root, lanes, at}`, replaced whole by rename (`speed/tier.ts`).
+- **State.** `<run dir>/speed.json`, `{root, lanes, offerUntil?, noOffer?, at}`, replaced whole by rename (`speed/tier.ts`).
   The root writes it; the model cannot, as everything under the run dir outside a lane worktree is
   harness-only. A malformed or missing file reads as Standard for both. Each change is also appended to
-  the session as a `loop-pi-speed` entry `{root, lanes}`.
+  the session as a `loop-pi-speed` entry `{root, lanes, noOffer?}`.
 - **Launch question.** At `session_start` with reason `startup`, in the terminal UI only
   (`ctx.mode === "tui"`), with a run dir and no `speed.json` yet, the root asks for its effort ("Root effort"), then the root's tier,
   then the lanes', each with a 60 s timeout; a dismissed or timed-out question is Standard. It is not
@@ -1749,6 +1752,20 @@ request in a run of affected calls. The saved choice and panel still describe th
 - **`/speed [root|lanes|both] [standard|fast|ultrafast]`** (`normal` and `default` mean standard)
   changes either or both; with no arguments it asks for both, keeping a dismissed one. Without a run dir
   it sets the root only.
+- **Ultrafast by model name.** On a provider the home marks `serviceTier: false`, Ultrafast replaces the
+  request's `model` with the name in that entry's `ultrafast` map, and a model without one stays Standard with
+  no warning. The session still records the model that was selected, so pi's own cost uses its Standard price.
+  When the family's own provider is such a one, the questions and `/speed` offer Standard and Ultrafast only.
+- **Ultrafast offer** (`speed/offer.ts`). Some providers serve Ultrafast at the Standard price for a while.
+  `loopPi.ultrafastOffer` is `{command, intervalMs?}`: an argv, with `{agentDir}` replaced, that prints
+  `{"until": <ISO time>}` while one is live and `{"until": null}` when none is. The root runs it at
+  `session_start` and then every `intervalMs` (default 600000, floor 60000), but not again until a live
+  offer ends. A failure, a timeout (30 s) or any other output changes nothing. Until `offerUntil` the
+  root and the lanes use Ultrafast on every model with an `ultrafast` name, whatever tier was chosen, and go back
+  to it by the clock. An offer never changes what an OpenAI model is sent. The launch skips the speed questions
+  while one is live, and the first prompt waits up to 5 s for the first answer. `/speed` with a slower tier during
+  an offer refuses it for that target (`noOffer`) for the rest of the run; `/speed <target> auto` takes it again and
+  checks at once.
 - **Requests.** A provider the home marks `serviceTier: false` ("Root launcher route") is sent no tier,
   whatever was chosen, native compaction requests included. The root adds its tier in `before_provider_request`. `loop-guard/lane.ts` reads
   `speed.json` from the lane's run dir (its environment's, else the one the root bound) before every
@@ -1756,7 +1773,7 @@ request in a run of affected calls. The saved choice and panel still describe th
   tier never reaches a lane. A nested child with no run dir stays Standard. Pi passes each hook the
   preceding hook’s payload, so the root launcher loads speed before call-timing, and the required
   child extensions load the lane guard before call-timing. See [Recorded timing seam](#recorded-timing-seam).
-- **Status.** It sets no status of its own: loop-status shows `speed <std|fast|ultra> · lanes <std|fast|ultra>`
+- **Status.** It sets no status of its own: loop-status shows `speed <std|fast|ultra|ultra (offer)> · lanes <…>`
   on the `root` line of the loop panel. `speed:query` answers `{root, lanes}` in those short names while a
   run dir exists and there is a UI, else null; `speed:changed` is emitted on every change and at
   `session_shutdown`.

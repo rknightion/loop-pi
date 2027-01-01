@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isAllowedModel, modelFamilyConfig, refusedPayload, subagentModelOverrides, subagentOverrideBlock, takesServiceTier } from "./model-family.ts";
+import { isAllowedModel, modelFamilyConfig, refusedPayload, subagentModelOverrides, subagentOverrideBlock, takesServiceTier, ultrafastModel } from "./model-family.ts";
 
 test("only the four exact family members on openai are allowed", () => {
   for (const id of ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6-luna"]) assert.ok(isAllowedModel("openai", id), id);
@@ -96,6 +96,20 @@ test("the family and the fallback route come from settings loopPi, defaulting to
   assert.match(subagentOverrideBlock({ agent: "a", model: "x" }, custom)?.reason ?? "", /model-7 family route \(model-7-large\)/);
   // A pattern that does not compile is not a way to open the guard: the defaults apply.
   assert.deepEqual(modelFamilyConfig({ loopPi: { modelFamily: { provider: "example", pattern: "(" } } }), defaults);
+});
+
+test("an also entry names the Ultrafast model for its own models only, and a malformed map closes the guard to the defaults", () => {
+  const route = { provider: "gateway", pattern: "^open-(large|small)$", serviceTier: false };
+  const family = (ultrafast: unknown) => modelFamilyConfig({ loopPi: { modelFamily: { also: [{ ...route, ultrafast }] } } });
+  const config = family({ "open-large": "open-large-quick" });
+  assert.equal(ultrafastModel("gateway", "open-large", config), "open-large-quick");
+  for (const [provider, model] of [["gateway", "open-small"], ["openai", "open-large"], ["gateway", "loop-pi-refused:open-large"], ["gateway", "constructor"], ["gateway", undefined]] as const) {
+    assert.equal(ultrafastModel(provider, model, config), undefined, `${provider}/${model}`);
+  }
+  assert.ok(!isAllowedModel("gateway", "open-large-quick", config), "the Ultrafast name is not a model to select");
+  for (const bad of [{}, [], "x", { "open-other": "x" }, { "open-large": "" }, { "open-large": 1 }]) {
+    assert.deepEqual(family(bad), modelFamilyConfig({}), JSON.stringify(bad));
+  }
 });
 
 test("also admits named models on other providers, each pattern only on its own provider", () => {

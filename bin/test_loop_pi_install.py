@@ -2590,6 +2590,14 @@ class InstallerTests(unittest.TestCase):
         path.write_text(settings(also, ("openai", "open-large")))
         with self.assertRaisesRegex(m.InstallError, "rootRoute"):
             m.check_model_family(prefix)
+        also[0]["ultrafast"] = {"open-small": "open-small-quick"}
+        path.write_text(settings(also))
+        m.check_model_family(prefix)
+        quick = {"provider": "gateway", "pattern": "^open-(large|small)$"}
+        for names in ([], {}, {"open-other": "x"}, {"open-small": ""}, {"open-small": 1}):
+            path.write_text(settings([{**quick, "ultrafast": names}]))
+            with self.assertRaisesRegex(m.InstallError, "ultrafast", msg=str(names)):
+                m.check_model_family(prefix)
         for bad in ({}, [None], [{"provider": "gateway"}], [{"provider": "g", "pattern": "("}]):
             path.write_text(settings(bad))
             with self.assertRaisesRegex(m.InstallError, "also", msg=str(bad)):

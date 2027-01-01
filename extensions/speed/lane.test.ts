@@ -65,6 +65,38 @@ test("fresh and resumed Astra lanes warn and use Fast from the first request, th
   assert.deepEqual(send(resumed), { model });
 });
 
+test("lanes use a model's Ultrafast name when chosen or on offer, stop when the offer ends, and leave other models alone", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "speed-home-"));
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = home;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T12:00:00Z") });
+  try {
+    const also = [{ provider: "gateway", pattern: "^open-(large|small)$", serviceTier: false, ultrafast: { "open-large": "open-large-quick" } }];
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ loopPi: { modelFamily: { also } } }));
+    const hooks = loadLane();
+    const send = (id: string, provider = "gateway") =>
+      hooks.reduce<unknown>((payload, h) => h({ payload }, { model: { provider, id } }) ?? payload, { model: id, max_tokens: 1 });
+    const offerUntil = "2026-01-01T13:00:00.000Z";
+    writeSpeed(runDir, { root: "ultrafast", lanes: "standard" });
+    assert.deepEqual(send("open-large"), { model: "open-large", max_tokens: 1 }, "the root's choice never reaches a lane");
+    writeSpeed(runDir, { root: "standard", lanes: "ultrafast" });
+    assert.deepEqual(send("open-large"), { model: "open-large-quick", max_tokens: 1 });
+    assert.deepEqual(send("open-small"), { model: "open-small", max_tokens: 1 }, "no Ultrafast name");
+    writeSpeed(runDir, { root: "standard", lanes: "standard", offerUntil });
+    assert.deepEqual(send("open-large"), { model: "open-large-quick", max_tokens: 1 });
+    assert.deepEqual(send("gpt-6.2-sol", "openai"), { model: "gpt-6.2-sol", max_tokens: 1 }, "an offer sends OpenAI no tier");
+    assert.deepEqual(send("open-other"), { model: "loop-pi-refused:open-other", max_tokens: 1 }, "a refused model stays refused");
+    writeSpeed(runDir, { root: "standard", lanes: "standard", offerUntil, noOffer: ["lanes"] });
+    assert.deepEqual(send("open-large"), { model: "open-large", max_tokens: 1 });
+    writeSpeed(runDir, { root: "standard", lanes: "standard", offerUntil });
+    t.mock.timers.setTime(Date.parse(offerUntil));
+    assert.deepEqual(send("open-large"), { model: "open-large", max_tokens: 1 }, "the same file means Standard once the offer is over");
+  } finally {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a provider the home marks serviceTier false is never sent a tier, while OpenAI lanes still are", () => {
   const home = mkdtempSync(join(tmpdir(), "speed-home-"));
   const saved = process.env.PI_CODING_AGENT_DIR;
