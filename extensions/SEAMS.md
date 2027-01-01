@@ -482,6 +482,13 @@ effort; an explicit `--thinking` from the caller still wins.
 The default family also admits `gpt-6-luna` for scouts, `gpt-6.3-astra` for senior work and
 `gpt-6.1-terra` for existing homes. Agent files pin the route. Model overrides on a dispatch stay blocked.
 
+`loopPi.modelFamily.also` adds models on other providers, so one home can mix them, for example an
+open-weight root and workers with OpenAI seniors. It is a list of
+`{provider, pattern, members?, serviceTier?}`. A pattern admits models only on its own provider.
+`members` only names them in a refusal. `serviceTier: false` keeps OpenAI's `service_tier` off that
+provider ("Speed"). The installer refuses a malformed entry, and an agent or root route outside every
+entry. If the installed settings hold a malformed one, the guard falls back to the default family.
+
 ## Recorded timing seam
 
 `extensions/call-timing/index.ts` retains assistant metadata `loopPiTiming` with
@@ -1742,7 +1749,8 @@ request in a run of affected calls. The saved choice and panel still describe th
 - **`/speed [root|lanes|both] [standard|fast|ultrafast]`** (`normal` and `default` mean standard)
   changes either or both; with no arguments it asks for both, keeping a dismissed one. Without a run dir
   it sets the root only.
-- **Requests.** The root adds its tier in `before_provider_request`. `loop-guard/lane.ts` reads
+- **Requests.** A provider the home marks `serviceTier: false` ("Root launcher route") is sent no tier,
+  whatever was chosen. The root adds its tier in `before_provider_request`. `loop-guard/lane.ts` reads
   `speed.json` from the lane's run dir (its environment's, else the one the root bound) before every
   request and adds the lanes' tier, so a change reaches running lanes at their next request. The root's
   tier never reaches a lane. A nested child with no run dir stays Standard. Pi passes each hook the

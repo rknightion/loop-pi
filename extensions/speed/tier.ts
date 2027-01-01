@@ -3,7 +3,8 @@
 // each lane reads the file before every request, so a change applies to running lanes from their next one.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { loadModelFamilyConfig, takesServiceTier } from "../loop-guard/model-family.ts";
 
 export const TIERS = ["standard", "fast", "ultrafast"] as const;
 export type Tier = (typeof TIERS)[number];
@@ -42,10 +43,13 @@ export function withTier(payload: unknown, tier: Tier, model?: string, onFallbac
   return { ...body, service_tier: wire };
 }
 
-/** Resolve per request, including resumed sessions and model switches. Warn once per fallback. */
+/** Resolve per request, including resumed sessions and model switches. Warn once per fallback. A provider the
+ *  home marks `serviceTier: false` is sent none, whatever the chosen tier. */
 export function tierHook(who: "root" | "lane", selected: () => Tier) {
   let warned = false;
+  const family = loadModelFamilyConfig(getAgentDir());
   return ({ payload }: { payload: unknown }, ctx: ExtensionContext) => {
+    if (!takesServiceTier(ctx.model?.provider, family)) return undefined;
     let fallback = false;
     const next = withTier(payload, selected(), ctx.model?.id, () => { fallback = true; });
     if (fallback && !warned) ctx.ui.notify(`${ctx.model?.id ?? "This model"} has no Ultrafast, so this ${who} uses Fast.`, "warning");

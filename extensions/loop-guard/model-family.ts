@@ -1,5 +1,6 @@
 // loop-pi runs one model family only: by default gpt-6.2-sol, gpt-6.1-terra, gpt-6.3-astra and gpt-6-luna on the
-// `openai` provider, or whatever settings.json `loopPi.modelFamily` names. Loaded by both loop-guard entries, so the
+// `openai` provider, or whatever settings.json `loopPi.modelFamily` names, which can add models on other
+// providers (`also`). Loaded by both loop-guard entries, so the
 // root and every lane refuse a model outside the family three ways: a `subagent` call carrying a
 // model (or run-deadline) override is blocked by subagentOverrideBlock in each entry's tool_call
 // handler, selecting another model switches straight back, and a request for one is sent under a
@@ -16,14 +17,24 @@ const TEST_PROVIDER = "faux";
 
 type ModelRef = { provider: string; id: string };
 
+/** Further allowed models on another provider. `serviceTier: false` marks a provider that must not be sent
+ *  OpenAI's `service_tier` (SEAMS.md "Speed"). */
+export interface ModelRoute {
+  provider: string;
+  pattern: RegExp;
+  members: string[];
+  serviceTier: boolean;
+}
+
 /** The allowed family and the route to fall back to, from the home's settings.json `loopPi` block:
- *  `modelFamily: {provider, pattern, name, members}` and `rootRoute: {provider, model, thinking}`.
+ *  `modelFamily: {provider, pattern, name, members, also}` and `rootRoute: {provider, model, thinking}`.
  *  Defaults include the legacy Terra route for existing homes. */
 export interface ModelFamilyConfig {
   provider: string;
   pattern: RegExp;
   name: string;
   members: string[];
+  also: ModelRoute[];
   fallback: ModelRef;
 }
 
@@ -37,18 +48,35 @@ const DEFAULT_ROOT_ROUTE = { provider: "openai", model: "gpt-6.2-sol" };
 
 const text = (value: unknown, fallback: string): string => (typeof value === "string" && value ? value : fallback);
 
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((m: unknown) => typeof m === "string");
+
+/** The `also` routes. Throws on a malformed one, so that the caller falls back to the defaults. */
+function alsoRoutes(raw: unknown): ModelRoute[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error("modelFamily.also must be a list");
+  return raw.map((entry: unknown) => {
+    const route = (entry ?? {}) as Record<string, unknown>;
+    const provider = text(route.provider, "");
+    const pattern = text(route.pattern, "");
+    if (!provider || !pattern) throw new Error("a modelFamily.also entry needs provider and pattern");
+    return { provider, pattern: new RegExp(pattern), members: strings(route.members) ? route.members : [], serviceTier: route.serviceTier !== false };
+  });
+}
+
 export function modelFamilyConfig(settings: unknown): ModelFamilyConfig {
   const loopPi = (settings as { loopPi?: Record<string, unknown> } | undefined)?.loopPi ?? {};
   const family = (loopPi.modelFamily ?? {}) as Record<string, unknown>;
   const route = (loopPi.rootRoute ?? {}) as Record<string, unknown>;
   let pattern: RegExp;
+  let also: ModelRoute[];
   try {
     pattern = new RegExp(text(family.pattern, DEFAULT_FAMILY.pattern));
+    also = alsoRoutes(family.also);
   } catch {
     return modelFamilyConfig({});
   }
   // A pattern-only overlay reports the default members it actually admits.
-  const members = Array.isArray(family.members) && family.members.every((m: unknown): m is string => typeof m === "string")
+  const members = strings(family.members)
     ? family.members
     : DEFAULT_FAMILY.members.filter((m) => pattern.test(m));
   return {
@@ -56,6 +84,7 @@ export function modelFamilyConfig(settings: unknown): ModelFamilyConfig {
     pattern,
     name: text(family.name, DEFAULT_FAMILY.name),
     members,
+    also,
     fallback: { provider: text(route.provider, DEFAULT_ROOT_ROUTE.provider), id: text(route.model, DEFAULT_ROOT_ROUTE.model) },
   };
 }
@@ -73,7 +102,13 @@ export function loadModelFamilyConfig(agentDir: string): ModelFamilyConfig {
 let active = modelFamilyConfig({});
 
 export function isAllowedModel(provider: string, id: string, config: ModelFamilyConfig = active): boolean {
-  return provider === TEST_PROVIDER || (provider === config.provider && config.pattern.test(id));
+  if (provider === TEST_PROVIDER) return true;
+  return [config, ...config.also].some((route) => provider === route.provider && route.pattern.test(id));
+}
+
+/** Whether a provider may be sent OpenAI's `service_tier`: every one, unless its `also` route says not. */
+export function takesServiceTier(provider: string | undefined, config: ModelFamilyConfig): boolean {
+  return !config.also.some((route) => route.provider === provider && !route.serviceTier);
 }
 
 /** Every `model` override anywhere in a `subagent` call's input. Agent files pin the gpt-6 route,
@@ -146,11 +181,12 @@ export function subagentOverrideBlock(
   config: ModelFamilyConfig = active,
 ): { block: true; reason: string } | undefined {
   const models = subagentModelOverrides(input);
+  const members = [config, ...config.also].flatMap((route) => (route.members.length ? route.members : [route.pattern.source]));
   if (models.length > 0) {
     return guardBlock(
       "loop-rule",
       `loop-guard: pass no model override to subagent; agent files pin the ${config.name} family route ` +
-        `(${config.members.length ? config.members.join(", ") : config.pattern.source}). Refused: ${models.join(", ")}`,
+        `(${members.join(", ")}). Refused: ${models.join(", ")}`,
     );
   }
   const deadlines = deadlineOverrides(input);

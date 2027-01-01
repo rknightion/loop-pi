@@ -1,7 +1,7 @@
 // The lane side of the speed seam: loop-guard/lane.ts reads the run's speed before every request, from
 // the run dir the root bound, so a /speed change reaches a running lane at its next request.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -63,4 +63,23 @@ test("fresh and resumed Astra lanes warn and use Fast from the first request, th
   assert.equal(notes.filter((n) => /astra has no Ultrafast.*Fast/.test(n)).length, 2);
   writeSpeed(runDir, { root: "standard", lanes: "standard" });
   assert.deepEqual(send(resumed), { model });
+});
+
+test("a provider the home marks serviceTier false is never sent a tier, while OpenAI lanes still are", () => {
+  const home = mkdtempSync(join(tmpdir(), "speed-home-"));
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = home;
+  try {
+    const also = [{ provider: "gateway", pattern: "^open-large$", serviceTier: false }];
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ loopPi: { modelFamily: { also } } }));
+    writeSpeed(runDir, { root: "standard", lanes: "fast" });
+    const hooks = loadLane();
+    const send = (provider: string, id: string) =>
+      hooks.reduce<unknown>((payload, h) => h({ payload }, { model: { provider, id } }) ?? payload, { model: id });
+    assert.deepEqual(send("gateway", "open-large"), { model: "open-large" });
+    assert.deepEqual(send("openai", "gpt-6.2-sol"), { model: "gpt-6.2-sol", service_tier: "priority" });
+  } finally {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved;
+    rmSync(home, { recursive: true, force: true });
+  }
 });
