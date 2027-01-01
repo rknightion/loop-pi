@@ -1750,7 +1750,7 @@ request in a run of affected calls. The saved choice and panel still describe th
   changes either or both; with no arguments it asks for both, keeping a dismissed one. Without a run dir
   it sets the root only.
 - **Requests.** A provider the home marks `serviceTier: false` ("Root launcher route") is sent no tier,
-  whatever was chosen. The root adds its tier in `before_provider_request`. `loop-guard/lane.ts` reads
+  whatever was chosen, native compaction requests included. The root adds its tier in `before_provider_request`. `loop-guard/lane.ts` reads
   `speed.json` from the lane's run dir (its environment's, else the one the root bound) before every
   request and adds the lanes' tier, so a change reaches running lanes at their next request. The root's
   tier never reaches a lane. A nested child with no run dir stays Standard. Pi passes each hook the

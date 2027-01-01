@@ -389,6 +389,25 @@ test("a lane compacts natively at the lanes' speed tier", { timeout: 60_000 }, a
   }
 });
 
+test("a provider marked serviceTier false is sent no tier, compaction included", { timeout: 60_000 }, async () => {
+  const runDir = freshDir("native-compaction-run-");
+  writeFileSync(join(runDir, "speed.json"), JSON.stringify({ root: "standard", lanes: "fast" }));
+  const also = [{ provider: "fixture", pattern: "^fixture$", serviceTier: false }];
+  const settings = { loopPi: { nativeCompaction: { enabled: true }, modelFamily: { also } } };
+  const h = await harness({ extension: LANE, env: { PI_SUBAGENT_CHILD: "1", LOOP_PI_RUN_DIR: runDir }, settings });
+  const pi = h.open();
+  try {
+    await pi.prompt("FIRST-MESSAGE");
+    await pi.prompt("SECOND-MESSAGE");
+    assert.equal((await pi.compact()).success, true);
+    assert.equal(h.seen.at(-1)!.kind, "compact");
+    assert.deepEqual(h.seen.map((r) => r.body.service_tier), h.seen.map(() => undefined));
+  } finally {
+    await pi.close();
+    await h.close();
+  }
+});
+
 test("the oldest user messages are dropped once they pass the budget", { timeout: 60_000 }, async () => {
   const h = await harness();
   const pi = h.open();
