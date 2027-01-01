@@ -260,7 +260,7 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra\|gpt-6-luna)$", "name": "gpt-6"}` | the only models the root and lanes may run |
+| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra\|gpt-6-luna)$", "name": "gpt-6"}` | the only models the root and lanes may run. `also` adds models on other providers: a list of `{"provider", "pattern", "members", "serviceTier"}`, where `"serviceTier": false` keeps the OpenAI speed tier off that provider |
 | `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model and fresh-run effort (omitted when resuming or continuing a session unless `--thinking` is passed), and the fallback when a session selects a model outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
@@ -272,7 +272,8 @@ The default family retains `openai/gpt-6.1-terra` for existing homes. If an over
 or enabled models, include `openai/gpt-6-luna` for the new scout before upgrading.
 If you use another family, replace the agent files
 through the overlay and set `modelFamily` and `rootRoute` to match; the installer refuses a build
-where they disagree.
+where they disagree. To mix providers in one home, keep the family and list the others under
+`modelFamily.also`.
 
 ### Agents
 

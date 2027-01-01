@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isAllowedModel, modelFamilyConfig, refusedPayload, subagentModelOverrides, subagentOverrideBlock } from "./model-family.ts";
+import { isAllowedModel, modelFamilyConfig, refusedPayload, subagentModelOverrides, subagentOverrideBlock, takesServiceTier } from "./model-family.ts";
 
 test("only the four exact family members on openai are allowed", () => {
   for (const id of ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6-luna"]) assert.ok(isAllowedModel("openai", id), id);
@@ -96,4 +96,24 @@ test("the family and the fallback route come from settings loopPi, defaulting to
   assert.match(subagentOverrideBlock({ agent: "a", model: "x" }, custom)?.reason ?? "", /model-7 family route \(model-7-large\)/);
   // A pattern that does not compile is not a way to open the guard: the defaults apply.
   assert.deepEqual(modelFamilyConfig({ loopPi: { modelFamily: { provider: "example", pattern: "(" } } }), defaults);
+});
+
+test("also admits named models on other providers, each pattern only on its own provider", () => {
+  const also = [{ provider: "gateway", pattern: "^(open-large|open-small)$", members: ["open-large", "open-small"], serviceTier: false }];
+  const mixed = modelFamilyConfig({
+    loopPi: { modelFamily: { name: "mixed", also }, rootRoute: { provider: "gateway", model: "open-large", thinking: "high" } },
+  });
+  assert.ok(isAllowedModel("gateway", "open-large", mixed) && isAllowedModel("openai", "gpt-6.3-astra", mixed));
+  assert.ok(!isAllowedModel("gateway", "gpt-6.3-astra", mixed), "the OpenAI pattern does not open the other provider");
+  assert.ok(!isAllowedModel("openai", "open-large", mixed) && !isAllowedModel("gateway", "open-other", mixed));
+  assert.equal(refusedPayload({ provider: "gateway", id: "open-small" }, { model: "open-small" }, mixed), undefined);
+  assert.deepEqual(refusedPayload({ provider: "gateway", id: "x" }, { model: "x" }, mixed), { model: "loop-pi-refused:x" });
+  assert.deepEqual(mixed.fallback, { provider: "gateway", id: "open-large" });
+  assert.match(subagentOverrideBlock({ agent: "a", model: "x" }, mixed)?.reason ?? "", /mixed family route \(gpt-6\.2-sol, .*open-large, open-small\)/);
+  assert.ok(!takesServiceTier("gateway", mixed) && takesServiceTier("openai", mixed) && takesServiceTier(undefined, mixed));
+  // A malformed entry is not a way to open the guard: the defaults apply.
+  const defaults = modelFamilyConfig({});
+  for (const bad of [{}, [{ provider: "gateway" }], [{ pattern: ".*" }], [{ provider: "gateway", pattern: "(" }], [null]]) {
+    assert.deepEqual(modelFamilyConfig({ loopPi: { modelFamily: { name: "mixed", also: bad } } }), defaults, JSON.stringify(bad));
+  }
 });

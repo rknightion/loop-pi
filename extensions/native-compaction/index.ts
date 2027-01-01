@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { convertToLlm, getAgentDir, type ExtensionAPI, type ExtensionContext, type SessionBeforeCompactEvent, type SessionBeforeCompactResult } from "@earendil-works/pi-coding-agent";
+import { loadModelFamilyConfig, takesServiceTier } from "../loop-guard/model-family.ts";
 import { type Tier, withTier } from "../speed/tier.ts";
 
 const DETAILS_KIND = "loop-pi-native-compaction";
@@ -214,6 +215,8 @@ export function installNativeCompaction(
   let last: Body | undefined;
   let lastAt: number | undefined;
   let lastTier: Tier | undefined;
+  const family = loadModelFamilyConfig(getAgentDir());
+  const tierFor = (provider: string | undefined): Tier => (takesServiceTier(provider, family) ? opts.tier() : "standard");
   let inTurn = false;
   pi.on("session_start", () => {
     last = undefined;
@@ -238,7 +241,7 @@ export function installNativeCompaction(
     if (inTurn) {
       last = { ...sent, input: [...sent.input] };
       lastAt = Date.now();
-      lastTier = opts.tier();
+      lastTier = tierFor(ctx.model?.provider);
       // The tier is read again for each compaction, so a change of speed applies to it.
       delete last.service_tier;
     }
@@ -275,7 +278,7 @@ export function installNativeCompaction(
         const sentLead = same ? leadLength(same.input) : 0;
         const matched = same ? asSent(same.input.slice(sentLead), stored) : undefined;
         const history = same && matched ? [...same.input.slice(0, sentLead), ...matched.items] : [...payload.input.slice(0, lead), ...stored];
-        const compTier = opts.tier();
+        const compTier = tierFor(model.provider);
         const body = { ...(same ?? payload), ...extra, input: [...history, ...ending] };
         const finalBody = (withTier(body, compTier, model.id) ?? body) as Body;
         const mismatch = same ? firstMismatch(same.input, history) : null;

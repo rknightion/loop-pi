@@ -2562,6 +2562,39 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(m.InstallError):
             m.check_agent_set(prefix)
 
+    def test_also_routes_admit_their_own_provider_and_models_only(self):
+        def settings(also, root=("gateway", "open-large")):
+            return json.dumps(
+                {
+                    "loopPi": {
+                        "modelFamily": {"name": "mixed", "also": also},
+                        "rootRoute": {"provider": root[0], "model": root[1], "thinking": "high"},
+                    }
+                }
+            )
+
+        prefix = fake_prefix(self.tmp)
+        path = prefix / "home/settings.json"
+        also = [{"provider": "gateway", "pattern": "^open-(large|small)$"}]
+        path.write_text(settings(also))
+        (prefix / "home/agents").mkdir()
+        scout = prefix / "home/agents/scout.md"
+        for model in ("gateway/open-small", "openai/gpt-6.3-astra"):
+            scout.write_text(f"---\nname: scout\nmodel: {model}\n---\n")
+            m.check_model_family(prefix)
+        for model in ("gateway/gpt-6.3-astra", "openai/open-small", "gateway/open-other"):
+            scout.write_text(f"---\nname: scout\nmodel: {model}\n---\n")
+            with self.assertRaisesRegex(m.InstallError, "scout", msg=model):
+                m.check_model_family(prefix)
+        scout.write_text("---\nname: scout\nmodel: gateway/open-small\n---\n")
+        path.write_text(settings(also, ("openai", "open-large")))
+        with self.assertRaisesRegex(m.InstallError, "rootRoute"):
+            m.check_model_family(prefix)
+        for bad in ({}, [None], [{"provider": "gateway"}], [{"provider": "g", "pattern": "("}]):
+            path.write_text(settings(bad))
+            with self.assertRaisesRegex(m.InstallError, "also", msg=str(bad)):
+                m.check_model_family(prefix)
+
     def test_every_agent_and_the_root_run_the_default_family_only(self):
         prefix = fake_prefix(self.tmp)
         (prefix / "home/agents").mkdir()

@@ -813,25 +813,41 @@ def run(cmd: list[str], cwd: Path) -> str:
     return result.stdout
 
 
+def family_routes(family: dict) -> list[tuple[str, re.Pattern[str]]]:
+    """(provider, pattern) for the family's own provider and each `also` entry."""
+    also = family.get("also", [])
+    if not isinstance(also, list) or not all(isinstance(route, dict) for route in also):
+        raise InstallError("loopPi.modelFamily.also must be a list of objects")
+    routes: list[tuple[str, re.Pattern[str]]] = []
+    for label, route in [("", family), *((f"also[{i}].", route) for i, route in enumerate(also))]:
+        provider, pattern = route.get("provider"), route.get("pattern")
+        if not isinstance(provider, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", provider):
+            raise InstallError(f"loopPi.modelFamily.{label}provider must be a plain identifier")
+        try:
+            if not isinstance(pattern, str) or not pattern:
+                raise TypeError
+            routes.append((provider, re.compile(pattern)))
+        except re.error, TypeError:
+            raise InstallError(f"loopPi.modelFamily.{label}pattern does not compile") from None
+    return routes
+
+
 def check_model_family(prefix: Path) -> None:
     family = {**DEFAULT_FAMILY, **loop_pi_settings(prefix).get("modelFamily", {})}
-    try:
-        pattern = re.compile(family["pattern"])
-    except re.error, TypeError:
-        raise InstallError("loopPi.modelFamily.pattern does not compile") from None
-    provider = re.escape(family["provider"])
+    routes = family_routes(family)
+
+    def admitted(provider: str, model: str) -> bool:
+        return any(provider == name and pattern.search(model) for name, pattern in routes)
+
+    named = " or ".join(f"{provider}/{family['name']}" for provider, _ in routes)
     for path in sorted((prefix / "home/agents").glob("*.md")):
         front = re.match(r"---\n(.*?)\n---\n", path.read_text(), re.DOTALL)
-        match = front and re.search(
-            rf"^model:\s*{provider}/(\S+)\s*$", front.group(1), re.MULTILINE
-        )
-        if not match or not pattern.search(match.group(1)):
-            raise InstallError(
-                f"agent {path.stem} must name a {family['provider']}/{family['name']} family model"
-            )
-    _, model, _ = root_route(prefix)
-    if not pattern.search(model):
-        raise InstallError(f"loopPi.rootRoute.model is outside the {family['name']} family")
+        match = front and re.search(r"^model:\s*([^/\s]+)/(\S+)\s*$", front.group(1), re.MULTILINE)
+        if not match or not admitted(*match.groups()):
+            raise InstallError(f"agent {path.stem} must name a {named} family model")
+    provider, model, _ = root_route(prefix)
+    if not admitted(provider, model):
+        raise InstallError(f"loopPi.rootRoute is outside the {family['name']} family")
 
 
 def frontmatter_list(text: str, key: str) -> list[str] | None:
