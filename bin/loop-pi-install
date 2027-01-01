@@ -829,15 +829,34 @@ def family_routes(family: dict) -> list[tuple[str, re.Pattern[str]]]:
             routes.append((provider, re.compile(pattern)))
         except re.error, TypeError:
             raise InstallError(f"loopPi.modelFamily.{label}pattern does not compile") from None
+        names = route.get("ultrafast") if label else None
+        if names is not None and not (
+            isinstance(names, dict)
+            and names
+            and all(routes[-1][1].search(base) for base in names)
+            and all(isinstance(name, str) and name for name in names.values())
+        ):
+            raise InstallError(
+                f"loopPi.modelFamily.{label}ultrafast must map its models to model names"
+            )
     return routes
 
 
 def check_model_family(prefix: Path) -> None:
-    family = {**DEFAULT_FAMILY, **loop_pi_settings(prefix).get("modelFamily", {})}
+    family: dict = {**DEFAULT_FAMILY, **loop_pi_settings(prefix).get("modelFamily", {})}
     routes = family_routes(family)
 
+    # An Ultrafast name only ever goes on a request, as in loop-guard's isAllowedModel.
+    request_only = {
+        (route["provider"], name)
+        for route in family.get("also", [])
+        for name in route.get("ultrafast", {}).values()
+    }
+
     def admitted(provider: str, model: str) -> bool:
-        return any(provider == name and pattern.search(model) for name, pattern in routes)
+        return (provider, model) not in request_only and any(
+            provider == name and pattern.search(model) for name, pattern in routes
+        )
 
     named = " or ".join(f"{provider}/{family['name']}" for provider, _ in routes)
     for path in sorted((prefix / "home/agents").glob("*.md")):

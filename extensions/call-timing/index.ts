@@ -9,6 +9,7 @@ import {
   newProgress, observeAssistantEvent, observeProviderEvent, observeResponse, removeOrphanTemps, snapshot, writeCheckpoint,
 } from "./progress.ts";
 import { processStartedAt, requestPolicy } from "./writer.ts";
+import { loadModelFamilyConfig } from "../loop-guard/model-family.ts";
 
 const RETAINED_HEADERS = new Set([
   "x-request-id", "x-ratelimit-remaining-requests", "x-ratelimit-reset-requests", "service-tier",
@@ -160,10 +161,15 @@ export default function (pi: ExtensionAPI) {
   });
 
   // The launcher and child registration put the speed hook before this observer.
-  pi.on("before_provider_request", ({ payload }) => {
+  const family = loadModelFamilyConfig(getAgentDir());
+  pi.on("before_provider_request", ({ payload }, ctx) => {
     if (!timing) return;
-    const tier = (payload as { service_tier?: unknown } | null | undefined)?.service_tier;
-    if (tier === "priority" || tier === "ultrafast") timing.requestedServiceTier = tier;
+    const sent = payload as { service_tier?: unknown; model?: unknown } | null | undefined;
+    const tier = sent?.service_tier;
+    // Some providers serve Ultrafast under another model name instead of a tier.
+    const renamed = family.also.some((route) => route.provider === ctx?.model?.provider && Object.values(route.ultrafast).some((name) => name === sent?.model));
+    if (renamed) timing.requestedServiceTier = "ultrafast";
+    else if (tier === "priority" || tier === "ultrafast") timing.requestedServiceTier = tier;
     else delete timing.requestedServiceTier;
   });
   pi.on("after_provider_response", (event) => {

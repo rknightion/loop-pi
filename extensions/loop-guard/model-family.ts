@@ -18,12 +18,14 @@ const TEST_PROVIDER = "faux";
 type ModelRef = { provider: string; id: string };
 
 /** Further allowed models on another provider. `serviceTier: false` marks a provider that must not be sent
- *  OpenAI's `service_tier` (SEAMS.md "Speed"). */
+ *  OpenAI's `service_tier`; `ultrafast` maps its models to the model name that serves them at Ultrafast
+ *  (SEAMS.md "Speed"). */
 export interface ModelRoute {
   provider: string;
   pattern: RegExp;
   members: string[];
   serviceTier: boolean;
+  ultrafast: Readonly<Record<string, string>>;
 }
 
 /** The allowed family and the route to fall back to, from the home's settings.json `loopPi` block:
@@ -50,6 +52,16 @@ const text = (value: unknown, fallback: string): string => (typeof value === "st
 
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((m: unknown) => typeof m === "string");
 
+/** A route's Ultrafast model names. Throws on a malformed map or a model the route does not admit. */
+function ultrafastModels(raw: unknown, pattern: RegExp): Record<string, string> {
+  if (raw === undefined) return {};
+  const entries = raw && typeof raw === "object" && !Array.isArray(raw) ? Object.entries(raw) : [];
+  if (!entries.length || !entries.every(([base, fast]) => pattern.test(base) && typeof fast === "string" && fast)) {
+    throw new Error("modelFamily.also ultrafast must map the entry's models to model names");
+  }
+  return Object.fromEntries(entries) as Record<string, string>;
+}
+
 /** The `also` routes. Throws on a malformed one, so that the caller falls back to the defaults. */
 function alsoRoutes(raw: unknown): ModelRoute[] {
   if (raw === undefined) return [];
@@ -59,7 +71,11 @@ function alsoRoutes(raw: unknown): ModelRoute[] {
     const provider = text(route.provider, "");
     const pattern = text(route.pattern, "");
     if (!provider || !pattern) throw new Error("a modelFamily.also entry needs provider and pattern");
-    return { provider, pattern: new RegExp(pattern), members: strings(route.members) ? route.members : [], serviceTier: route.serviceTier !== false };
+    const models = new RegExp(pattern);
+    return {
+      provider, pattern: models, members: strings(route.members) ? route.members : [], serviceTier: route.serviceTier !== false,
+      ultrafast: ultrafastModels(route.ultrafast, models),
+    };
   });
 }
 
@@ -103,12 +119,20 @@ let active = modelFamilyConfig({});
 
 export function isAllowedModel(provider: string, id: string, config: ModelFamilyConfig = active): boolean {
   if (provider === TEST_PROVIDER) return true;
+  // An Ultrafast name is only ever put on a request, even where a broad pattern would admit it.
+  if (config.also.some((route) => route.provider === provider && Object.values(route.ultrafast).includes(id))) return false;
   return [config, ...config.also].some((route) => provider === route.provider && route.pattern.test(id));
 }
 
 /** Whether a provider may be sent OpenAI's `service_tier`: every one, unless its `also` route says not. */
 export function takesServiceTier(provider: string | undefined, config: ModelFamilyConfig): boolean {
   return !config.also.some((route) => route.provider === provider && !route.serviceTier);
+}
+
+/** The model name that serves this provider's model at Ultrafast, or undefined when the home names none. */
+export function ultrafastModel(provider: string | undefined, model: unknown, config: ModelFamilyConfig): string | undefined {
+  if (typeof model !== "string") return undefined;
+  return config.also.find((route) => route.provider === provider && Object.hasOwn(route.ultrafast, model))?.ultrafast[model];
 }
 
 /** Every `model` override anywhere in a `subagent` call's input. Agent files pin the gpt-6 route,

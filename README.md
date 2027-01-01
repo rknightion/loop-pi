@@ -196,6 +196,8 @@ Detailed behaviour of each piece:
   `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
   the run dir before every request. Models without Ultrafast (`gpt-6.3-astra`, `gpt-6.1-terra` and
   `gpt-6-luna`) warn and use Fast when Ultrafast is selected. This also applies after resume. Fast still requests `priority`.
+  On a provider that sells Ultrafast as another model, the home maps the names (`modelFamily.also`) and the choices are
+  Standard and Ultrafast. `ultrafastOffer` can turn it on by itself while the provider has an offer.
   In an Orca chat each change is confirmed by a message in the chat, a reopened chat keeps its choices, and
   picking another level in Orca's effort picker ends `persistent`.
 - `extensions/plan-usage` (off by default) shows the ChatGPT plan usage on the loop panel's `plan` line,
@@ -260,11 +262,12 @@ Settings under `loopPi` in `home/settings.json` (or your overlay):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra\|gpt-6-luna)$", "name": "gpt-6"}` | the only models the root and lanes may run. `also` adds models on other providers: a list of `{"provider", "pattern", "members", "serviceTier"}`, where `"serviceTier": false` keeps the OpenAI speed tier off that provider |
+| `modelFamily` | `{"provider": "openai", "pattern": "^(gpt-6\\.2-sol\|gpt-6\\.1-terra\|gpt-6\\.3-astra\|gpt-6-luna)$", "name": "gpt-6"}` | the only models the root and lanes may run. `also` adds models on other providers: a list of `{"provider", "pattern", "members", "serviceTier", "ultrafast"}`, where `"serviceTier": false` keeps the OpenAI speed tier off that provider and `ultrafast` maps a model to the name that serves it at Ultrafast there |
 | `rootRoute` | `{"provider": "openai", "model": "gpt-6.2-sol", "thinking": "high"}` | the root's model and fresh-run effort (omitted when resuming or continuing a session unless `--thinking` is passed), and the fallback when a session selects a model outside the family |
 | `requiredHookScripts` | `[]` | guard scripts that must exist; a missing required one blocks every lane tool call |
 | `onIncident` | `[]` | argv of a notifier run, detached, whenever the loop writes an incident file; `{file}` in any element is replaced by the incident's absolute path. Failures are ignored. loop-pi ships no notifier: an overlay sets this to its own command |
 | `nativeCompaction` | `{"enabled": true}` | have OpenAI compact the context into an encrypted checkpoint that only OpenAI models can read; `false` goes back to text summaries. Sessions that already hold a checkpoint keep working either way; see `extensions/SEAMS.md` "Native compaction" |
+| `ultrafastOffer` | none | `{"command": [...], "intervalMs": 600000}`: a command that prints `{"until": "<ISO time>"}` while the provider serves Ultrafast at the standard price, else `{"until": null}`. The root and lanes then use Ultrafast until that time; see `extensions/SEAMS.md` "Speed" |
 | `planUsage` | `{"enabled": false, "minIntervalMs": 300000}` | show the ChatGPT plan usage in the root's loop panel and let a quota failure wait for a used-up window's reset; at most one status read per `minIntervalMs` (floor 60000); see `extensions/SEAMS.md` "Plan usage" |
 | `telemetry` | `{"exportTimeoutMs": 2000}` | the request timeout (500 to 2000 ms) the launcher gives the telemetry extension, so a session's exit flush (about twice it) stays under pi-subagents' 5 s child shutdown bound; see `extensions/SEAMS.md` "Telemetry" |
 
