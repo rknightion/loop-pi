@@ -106,7 +106,11 @@ test("an also entry names the Ultrafast model for its own models only, and a mal
   for (const [provider, model] of [["gateway", "open-small"], ["openai", "open-large"], ["gateway", "loop-pi-refused:open-large"], ["gateway", "constructor"], ["gateway", undefined]] as const) {
     assert.equal(ultrafastModel(provider, model, config), undefined, `${provider}/${model}`);
   }
-  assert.ok(!isAllowedModel("gateway", "open-large-quick", config), "the Ultrafast name is not a model to select");
+  const broad = modelFamilyConfig({ loopPi: { modelFamily: { also: [{ ...route, pattern: "^open-", ultrafast: { "open-large": "open-large-quick" } }] } } });
+  for (const family of [config, broad]) {
+    assert.ok(isAllowedModel("gateway", "open-large", family));
+    assert.ok(!isAllowedModel("gateway", "open-large-quick", family), "the Ultrafast name is not a model to select");
+  }
   for (const bad of [{}, [], "x", { "open-other": "x" }, { "open-large": "" }, { "open-large": 1 }]) {
     assert.deepEqual(family(bad), modelFamilyConfig({}), JSON.stringify(bad));
   }

@@ -382,9 +382,11 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
       if (words.length === 0) {
         if (!ctx.hasUI) return;
         stopAsking();
-        const root = (await choose(ctx, "root", speed.root)) ?? speed.root;
-        const lanes = (await choose(ctx, "lanes", speed.lanes)) ?? speed.lanes;
-        set({ root, lanes, noOffer: optedOut({ root, lanes }) });
+        // A dismissed question changes nothing for its target, a live offer included.
+        const root = await choose(ctx, "root", speed.root);
+        const lanes = await choose(ctx, "lanes", speed.lanes);
+        const changed = { ...(root ? { root } : {}), ...(lanes ? { lanes } : {}) };
+        set({ ...changed, noOffer: optedOut(changed) });
         tell(ctx, describe(ctx));
         return;
       }

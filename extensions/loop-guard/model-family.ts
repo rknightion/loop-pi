@@ -119,6 +119,8 @@ let active = modelFamilyConfig({});
 
 export function isAllowedModel(provider: string, id: string, config: ModelFamilyConfig = active): boolean {
   if (provider === TEST_PROVIDER) return true;
+  // An Ultrafast name is only ever put on a request, even where a broad pattern would admit it.
+  if (config.also.some((route) => route.provider === provider && Object.values(route.ultrafast).includes(id))) return false;
   return [config, ...config.also].some((route) => provider === route.provider && route.pattern.test(id));
 }
 

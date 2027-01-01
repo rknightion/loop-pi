@@ -2575,7 +2575,7 @@ class InstallerTests(unittest.TestCase):
 
         prefix = fake_prefix(self.tmp)
         path = prefix / "home/settings.json"
-        also = [{"provider": "gateway", "pattern": "^open-(large|small)$"}]
+        also: list[dict[str, object]] = [{"provider": "gateway", "pattern": "^open-(large|small)$"}]
         path.write_text(settings(also))
         (prefix / "home/agents").mkdir()
         scout = prefix / "home/agents/scout.md"
@@ -2593,6 +2593,11 @@ class InstallerTests(unittest.TestCase):
         also[0]["ultrafast"] = {"open-small": "open-small-quick"}
         path.write_text(settings(also))
         m.check_model_family(prefix)
+        also[0]["pattern"] = "^open-"
+        path.write_text(settings(also))
+        scout.write_text("---\nname: scout\nmodel: gateway/open-small-quick\n---\n")
+        with self.assertRaisesRegex(m.InstallError, "scout"):
+            m.check_model_family(prefix)
         quick = {"provider": "gateway", "pattern": "^open-(large|small)$"}
         for names in ([], {}, {"open-other": "x"}, {"open-small": ""}, {"open-small": 1}):
             path.write_text(settings([{**quick, "ultrafast": names}]))

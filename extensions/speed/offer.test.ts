@@ -86,6 +86,8 @@ test("a live offer turns Ultrafast on without a speed question, and a slower cho
   assert.equal(s.model("open-small"), "open-small");
   assert.ok(s.notes.some((n) => n.startsWith("Ultrafast offer until ")), s.notes.join("\n"));
   assert.ok(s.notes.at(-1)!.endsWith("speed root ultra (offer) · lanes ultra (offer)"));
+  await s.speed("");
+  assert.equal(s.model(), "open-large-quick", "two dismissed questions refuse nothing");
   await s.speed("root standard");
   assert.equal(s.model(), "open-large");
   assert.deepEqual(readSpeed(s.runDir), { root: "standard", lanes: "standard", offerUntil: until, noOffer: ["root"] });
