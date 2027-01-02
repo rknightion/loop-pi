@@ -276,6 +276,40 @@ test("a command typed while an Orca chat's launch question is open wins over it"
   assert.deepEqual(readSpeed(h.runDir), { root: "fast", lanes: "fast" });
 });
 
+test("a terminal relaunch with resume restores the session's recorded speed and persistent effort without asking", async () => {
+  const said = { type: "message" };
+  const h = load({ model: "gpt-6.3-astra", answers: ["low", "standard", "standard"], branch: [
+    { type: "custom", customType: EFFORT_ENTRY_TYPE, data: { effort: "persistent" } }, said,
+    { type: "custom", customType: ENTRY_TYPE, data: { root: "fast", lanes: "ultrafast" } },
+  ] });
+  await h.start();
+  assert.equal(h.asked.length, 0);
+  assert.deepEqual(readSpeed(h.runDir), { root: "fast", lanes: "ultrafast" });
+  assert.equal(readEffort(h.runDir), "persistent");
+  assert.deepEqual(h.request(), { model: "gpt-6.3-astra", input: [], reasoning: { effort: "disabled", summary: "auto" }, service_tier: "priority" });
+});
+
+test("a terminal relaunch with resume asks only for what the session has not recorded", async () => {
+  const said = { type: "message" };
+  const titles = (h: ReturnType<typeof load>) => h.asked.map((a) => a.title.split(" (")[0]);
+  const nothing = load({ history: true });
+  await nothing.start();
+  assert.deepEqual(titles(nothing), ["Reasoning effort for the root", "Speed for the root", "Speed for the lanes"]);
+  const effortOnly = load({ model: "gpt-6.3-astra", answers: ["fast", "standard"], branch: [said, { type: "custom", customType: EFFORT_ENTRY_TYPE, data: { effort: "persistent" } }] });
+  await effortOnly.start();
+  assert.deepEqual(titles(effortOnly), ["Speed for the root", "Speed for the lanes"]);
+  assert.deepEqual(readSpeed(effortOnly.runDir), { root: "fast", lanes: "standard" });
+  assert.equal(readEffort(effortOnly.runDir), "persistent");
+});
+
+test("an in-session /resume in the terminal goes by the run's files, not the session's record", async () => {
+  const h = load({ answers: ["low"], branch: [{ type: "message" }, { type: "custom", customType: ENTRY_TYPE, data: { root: "fast", lanes: "fast" } }] });
+  await h.start("resume");
+  assert.equal(h.asked.length, 0);
+  assert.equal(h.request(), undefined);
+  assert.equal(readSpeed(h.runDir), undefined);
+});
+
 test("a reopened Orca chat keeps the session's choices in its new run dir and is not asked again", async () => {
   const said = { type: "message" };
   const h = load({ chat: true, model: "gpt-6.3-astra", answers: ["low"], branch: [

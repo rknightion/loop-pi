@@ -241,9 +241,10 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     if (effort) tell(ctx, `effort ${currentEffort(ctx)} · ${describe(ctx)}`);
   }
 
-  async function askAtLaunch(ctx: Ctx): Promise<void> {
+  /** `effortKnown`: a resumed session already records its effort, so only the speeds are asked. */
+  async function askAtLaunch(ctx: Ctx, effortKnown: boolean): Promise<void> {
     const wait = { timeout: ASK_TIMEOUT_MS };
-    await chooseEffort(ctx, wait);
+    if (!effortKnown) await chooseEffort(ctx, wait);
     await checking;
     if (offered()) {
       set({ root: "standard", lanes: "standard" });
@@ -264,9 +265,11 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     stopAsking();
     const chat = isOrcaChat(ctx);
     const branch = ctx.sessionManager.getBranch();
-    // The launcher makes a new run dir each time Orca reopens a chat, so there the session's record counts too.
+    // The launcher makes a new run dir each time Orca reopens a chat or a terminal relaunches with resume, so
+    // there the session's record counts too.
+    const startup = (event as { reason?: string }).reason === "startup";
     const recorded = (type: string) => {
-      if (!chat) return undefined;
+      if (!chat && !(startup && ctx.mode === "tui")) return undefined;
       const entry = branch.findLast((e) => e.type === "custom" && e.customType === type);
       return entry?.type === "custom" ? entry.data : undefined;
     };
@@ -275,7 +278,6 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     persistent = effort === "persistent";
     if (persistent && dir) writeEffort(dir, "persistent");
     // A session with history already holds its own level; only a fresh one starts at the launcher's.
-    const startup = (event as { reason?: string }).reason === "startup";
     const fresh = startup && !branch.some((e) => e.type === "message");
     if (effort && effort !== "persistent" && fresh) pi.setThinkingLevel(effort);
     const saved = readSpeed(dir);
@@ -294,7 +296,7 @@ export default function (pi: ExtensionAPI, deps: { runDir?: () => string | undef
     // Ask only a person, once per run at a terminal and once per new Orca chat, and never hold up startup.
     if (!dir) return;
     if (chat && fresh) void askInChat(ctx).catch(() => {});
-    else if (startup && ctx.hasUI && ctx.mode === "tui") void askAtLaunch(ctx).catch(() => {});
+    else if (startup && ctx.hasUI && ctx.mode === "tui") void askAtLaunch(ctx, !fresh && effort !== undefined).catch(() => {});
   });
 
   const rootTier = tierHook("root", () => speed);

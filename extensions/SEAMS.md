@@ -1741,6 +1741,10 @@ request in a run of affected calls. The saved choice and panel still describe th
   then the lanes', each with a 60 s timeout; a dismissed or timed-out question is Standard. It is not
   awaited, so startup is never held up. Print, `--plain` and RPC sessions other than an Orca chat are never
   asked. A restarted root with a `speed.json` keeps it.
+- **Terminal relaunch with resume.** The launcher makes a new run dir, so at a terminal `startup` without a
+  `speed.json` or `effort.json` the session's last `loop-pi-speed` and `loop-pi-effort` entries are restored
+  and written to it. A recorded speed asks nothing; a session with history whose effort alone is recorded is
+  asked for the speeds only. An in-session `/resume` reads the run dir's files, not these entries.
 - **Orca chat** (`isOrcaChat` in `loop-questions/chat.ts`). A new chat with a run dir is asked the same three
   questions through `ctx.ui.select`, with no timeout, because Orca keeps showing a dialog that pi has timed
   out. Orca cancels open dialogs when a turn ends, so a dismissed question ends the rest and leaves
@@ -1790,7 +1794,8 @@ model maps) or `persistent`, for which pi 1.12.0 has no level. It never reaches 
   restored in both. A `/thinking` or Shift+Tab change updates the file. Starting or ending persistent also
   appends a `loop-pi-effort` entry `{effort}` to the session.
 - **Launch question.** Asked before the speed questions under the same conditions and timeout. The current
-  effort is listed first; a dismissed or timed-out question keeps it.
+  effort is listed first; a dismissed or timed-out question keeps it. A resumed session is not asked when
+  the effort is restored ("Speed", terminal relaunch with resume).
 - **`/effort [low|medium|high|xhigh|max|persistent]`** changes it from the next request; with no arguments it
   asks. `ultra` means `xhigh`: that is what Codex sends for Ultra on `gpt-6.3-astra`, beside its delegation
   instructions, which a loop has already.

@@ -192,7 +192,8 @@ Detailed behaviour of each piece:
 - `extensions/speed` sets the root's reasoning effort, and the OpenAI speed (Standard, Fast or Ultrafast)
   for the root and for the lanes. A terminal launch or a new Orca chat asks for the effort first (the launcher's unless chosen).
   `/effort low|medium|high|xhigh|max|persistent` changes it later; `persistent` is for `gpt-6.3-astra` only
-  and can use many more tokens. The launch then asks for both speeds (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
+  and can use many more tokens. A terminal relaunch with resume restores the session's recorded speed and
+  persistent effort and does not ask for them again. Otherwise the launch asks for both speeds (Standard unless chosen); `/speed root fast`, `/speed lanes ultrafast` or
   `/speed both standard` changes them during a run, from the next request on. Lanes read the choice from
   the run dir before every request. Models without Ultrafast (`gpt-6.3-astra`, `gpt-6.1-terra` and
   `gpt-6-luna`) warn and use Fast when Ultrafast is selected. This also applies after resume. Fast still requests `priority`.
