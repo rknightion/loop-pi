@@ -2550,6 +2550,12 @@ export function resolveGitArguments(tokens: string[]): ResolvedGitCommand {
 // position, not an argument like `-m "-a"`'s "-a").
 const SHORT_FLAG_CLUSTER = /^-[a-zA-Z]+$/;
 
+/** True for `full` or a prefix of it at least as long as `shortest` (gitcli(7)), with or without `=value`. */
+function isGitLongOption(tok: string, full: string, shortest: string): boolean {
+  const name = tok.split("=", 1)[0];
+  return name.startsWith(shortest) && full.startsWith(name);
+}
+
 function isForcePush(pushArgs: string[]): boolean {
   // After `--`, a remaining token is a plain refspec, never an option
   // (verified live: `git push origin -- -f` fails with "src refspec -f does
@@ -2567,9 +2573,9 @@ function isForcePush(pushArgs: string[]): boolean {
     if (tok.startsWith(":") && tok.length > 1) return true; // :branch deletes the remote ref
     if (optionsEnded) continue;
     if (tok === "--force") return true;
-    if (tok === "--force-with-lease" || tok.startsWith("--force-with-lease=")) return true;
-    if (tok === "--mirror") return true;
-    if (tok === "--delete") return true;
+    if (isGitLongOption(tok, "--force-with-lease", "--force-w")) return true;
+    if (isGitLongOption(tok, "--mirror", "--m")) return true;
+    if (isGitLongOption(tok, "--delete", "--de")) return true; // `--d` could be `--dry-run`: git refuses it
     // Combined short-flag clusters (`-uf`, `-fu`, `-d`, ...): `f` is
     // `--force` and `d` is `--delete` in any position within the cluster.
     if (SHORT_FLAG_CLUSTER.test(tok) && (tok.includes("f") || tok.includes("d"))) return true;
@@ -2600,8 +2606,16 @@ function isScratchDelete(pushArgs: string[], scratchRun: LaneContext["scratchRun
 }
 
 function isBulkAdd(addArgs: string[]): boolean {
-  return addArgs.some(
-    (tok) => tok === "--all" || tok === "." || (SHORT_FLAG_CLUSTER.test(tok) && tok.includes("A")),
+  const end = addArgs.indexOf("--");
+  const options = end < 0 ? addArgs : addArgs.slice(0, end);
+  return (
+    addArgs.includes(".") ||
+    options.some(
+      (tok) =>
+        isGitLongOption(tok, "--all", "--a") ||
+        isGitLongOption(tok, "--no-ignore-removal", "--no-ignore-r") || // git's other name for --all
+        (SHORT_FLAG_CLUSTER.test(tok) && tok.includes("A")),
+    )
   );
 }
 
@@ -2770,15 +2784,17 @@ function ghApiOption(word: string): string {
   return i > 1 && i < word.length && "XfF".includes(word[i]) ? `-${word.slice(i)}` : word;
 }
 
+/** The method written inside one `ghApiOption` word: `--method=PUT`, `-XPUT` or `-X=PUT`. */
+function ghApiInlineMethod(word: string): string | undefined {
+  return /^(?:--method=|-X=?)(.+)$/s.exec(word)?.[1];
+}
+
 /** `gh api` with a mutating method or a request body (`-X/--method POST|PUT|PATCH|DELETE` in any
  *  spelling, `-f/-F/--field/--raw-field`, `--input`). */
 function isMutatingGhApi(rest: string[]): boolean {
   for (let i = 0; i < rest.length; i++) {
     const t = ghApiOption(rest[i]);
-    let method: string | undefined;
-    if (t === "-X" || t === "--method") method = rest[i + 1];
-    else if (t.startsWith("--method=")) method = t.slice("--method=".length);
-    else if (/^-X./.test(t)) method = t.slice(2);
+    const method = t === "-X" || t === "--method" ? rest[i + 1] : ghApiInlineMethod(t);
     if (method !== undefined && /^(POST|PUT|PATCH|DELETE)$/i.test(method)) return true;
     if (["-f", "-F", "--field", "--raw-field", "--input"].includes(t)) return true;
     if (/^-[fF]./.test(t) || /^--(field|raw-field|input)=/.test(t)) return true;
@@ -3325,7 +3341,7 @@ const FALLBACK_REDIRECT = />{1,2}\|?[ \t]*([^\s;&|()<>]+)/g;
 // ---------------------------------------------------------------------------
 
 const REVOKED_SECRETS = new Set(["RELEASE_PLEASE_TOKEN", "DOCS_SYNC_PAT"]);
-const REVOKED_SECRET_ENDPOINT = /(?:^|\/)secrets\/(RELEASE_PLEASE_TOKEN|DOCS_SYNC_PAT)(?:[/?]|$)/;
+const REVOKED_SECRET_ENDPOINT = /(?:^|\/)secrets\/(RELEASE_PLEASE_TOKEN|DOCS_SYNC_PAT)(?:[/?]|$)/i;
 const GH_WRITE_METHODS = new Set(["PUT", "POST", "PATCH"]);
 const GH_GLOBAL_VALUE_OPTIONS = new Set(["-R", "--repo", "--hostname"]);
 const GH_API_FIELD_OPTIONS = new Set(["-f", "-F", "--field", "--raw-field", "--input"]);
@@ -3338,7 +3354,8 @@ function skipGhOptions(words: string[], start: number): number {
   return i;
 }
 
-/** Revoked GitHub secret name written by `gh secret set` or a mutating `gh api` secrets call. */
+/** Revoked GitHub secret name written by `gh secret set` or a mutating `gh api` secrets call, in the
+ *  upper case GitHub stores. */
 function revokedSecretWrite(stripped: string[]): string | undefined {
   if (stripped.length === 0 || basename(stripped[0]) !== "gh") return undefined;
   let i = skipGhOptions(stripped, 1);
@@ -3346,7 +3363,7 @@ function revokedSecretWrite(stripped: string[]): string | undefined {
   if (stripped[i] === "secret") {
     i = skipGhOptions(stripped, i + 1);
     if (i < stripped.length && stripped[i] === "set") {
-      return stripped.slice(i + 1).find((w) => REVOKED_SECRETS.has(w));
+      return stripped.slice(i + 1).map((w) => w.toUpperCase()).find((w) => REVOKED_SECRETS.has(w));
     }
     return undefined;
   }
@@ -3360,8 +3377,8 @@ function revokedSecretWrite(stripped: string[]): string | undefined {
       method = stripped[++i];
       continue;
     }
-    if (word.startsWith("--method=")) method = word.slice("--method=".length);
-    else if (word.startsWith("-X") && word.length > 2) method = word.slice(2);
+    const inline = ghApiInlineMethod(word);
+    if (inline !== undefined) method = inline;
     else if (
       GH_API_FIELD_OPTIONS.has(word) ||
       word.startsWith("--field=") ||
@@ -3372,7 +3389,7 @@ function revokedSecretWrite(stripped: string[]): string | undefined {
       hasFields = true;
     } else if (!word.startsWith("-")) {
       const m = REVOKED_SECRET_ENDPOINT.exec(word);
-      if (m) endpoint = m[1];
+      if (m) endpoint = m[1].toUpperCase();
     }
   }
   if (endpoint === undefined) return undefined;
