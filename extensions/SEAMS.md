@@ -989,7 +989,8 @@ before any `await`. A missing reply means the provider extension is not loaded; 
   `"v": 2`, or no `v`; the `return` event takes the fields it knows (`status`, `verdict`, `base`,
   `check`, `exit`, `questions`, ...) and drops the rest (`patch`, `patch_sha256`, `tail`, and the
   retired `coderabbit` an older block may still carry). `bin/loop-state`'s `return` event schema
-  accepts the optional `verdict` field (`PASS` or `FAIL`).
+  accepts the optional `verdict` field (`PASS` or `FAIL`), and the text digest shows it on a returned
+  task until that task's next work or review dispatch.
   The parser stays pure and accepts legacy blocks unchanged. At live completion ingestion only,
   for a `reviewer` run whose native run succeeded (`!runFailed(data)`), `loop-state/core.ts`
   (`normalizeReviewerBlock`) separates completion status from review verdict before validation: a

@@ -127,6 +127,27 @@ class CandidateReturnTests(Base):
         )
         self.assertEqual(bad.returncode, 2)
 
+    def test_digest_shows_reviewer_verdict_until_the_next_dispatch(self):
+        self.seed()
+        review = ("dispatch", "task=T1", "agent=reviewer", "kind=review", "base=b")
+        self.append(*review, "lane=R1", "run=r1")
+        self.append("return", "lane=R1", "run=r1", "status=complete", "verdict=FAIL", "exit=1")
+        self.append("dispatch", "lane=L2", "task=T2", "agent=worker", "run=r2", "base=b")
+        self.append("return", "lane=L2", "run=r2", "status=complete")
+        digest = run("digest", self.log).stdout
+        self.assertIn("- T1: returned status=complete verdict=FAIL lane=R1 run=r1\n", digest)
+        self.assertIn("- T2: returned status=complete lane=L2 run=r2\n", digest)
+        mod = load_cli()
+        for level in (1, 2):
+            compact = mod.render_digest(mod.fold(self.log), [], level)
+            self.assertIn("- T1 returned:complete:FAIL\n", compact)
+            self.assertIn("- T2 returned:complete\n", compact)
+        self.append(*review, "lane=R1", "run=r3")
+        self.append("return", "lane=R1", "run=r3", "status=complete")
+        self.assertIn(
+            "- T1: returned status=complete lane=R1 run=r3\n", run("digest", self.log).stdout
+        )
+
 
 class TierSurfaceTests(Base):
     def test_malformed_constituent_does_not_break_tolerant_digest(self):
