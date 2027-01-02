@@ -7,7 +7,7 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { LaunchInfo } from "./launch-detect.ts";
+import { FOLDER_PROTOCOLS, type LaunchInfo } from "./launch-detect.ts";
 
 const HEADER_RE = /^# Closeout: \S+ loop(\d+) · Charter: [0-9a-f]{64}$/;
 const REQUIRED_SECTIONS = ["## Landed", "## Parked", "## For ratification", "## Notes"];
@@ -414,7 +414,7 @@ export function reportStatus(launch: LaunchInfo | null, cwd: string | null): Rep
     if (!("text" in report)) return { counts: false, whyNot: "cannot be read" };
     const [title, version] = report.text.split(/\r?\n/);
     const match = /^# Closeout: (\S+) (run-\d{8}-\d+)$/.exec(title);
-    if ((launch.protocol !== "v5" && launch.protocol !== "v5.5") ||
+    if (!FOLDER_PROTOCOLS.has(launch.protocol ?? "") ||
         !match || match[2] !== basename(dirname(path)) || version !== `protocol: ${launch.protocol}`) {
       return { counts: false, whyNot: "does not match the launched run and protocol" };
     }

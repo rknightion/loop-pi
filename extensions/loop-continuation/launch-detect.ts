@@ -53,10 +53,13 @@ const TOKEN_RE = new RegExp(LEFT + "(" + PREFIX + NAME + ")" + RIGHT, "g");
 const CHARTER_TOKEN_RE = new RegExp(LEFT + "(" + PREFIX + "charter-[\\w.-]*-loop\\d+\\.md)" + RIGHT, "g");
 const FOLDER_RE = new RegExp(LEFT + "(" + PREFIX + "run-\\d{8}-\\d+)/?" + RIGHT, "g");
 
+/** Run-folder protocol versions accepted at launch and closeout. */
+export const FOLDER_PROTOCOLS: ReadonlySet<string> = new Set(["v5", "v5.5", "v5.6"]);
+
 /** Bind the named run only. A launcher runtime directory alone does not identify a protocol run. */
 export function folderLaunch(text: string, repository: string, launchTs: string): LaunchInfo | null {
-  const protocol = /^Run protocol (v5(?:\.5)?):/.exec(text.trimStart())?.[1];
-  if (!protocol) return null;
+  const protocol = /^Run protocol (v[\d.]+):/.exec(text.trimStart())?.[1];
+  if (!protocol || !FOLDER_PROTOCOLS.has(protocol)) return null;
   const folders = new Set(findTokens(text, FOLDER_RE).map((path) => resolve(repository, path)));
   if (folders.size !== 1) return null;
   const [folder] = folders;

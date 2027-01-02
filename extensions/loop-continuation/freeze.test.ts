@@ -253,7 +253,7 @@ test("a run folder releases for timers and lanes, nudges on idle and stops on it
 });
 
 test("folder query and idle wake agree on authority, closeout and restored protocol", async () => {
-  for (const protocol of ["v5", "v5.5"]) {
+  for (const protocol of ["v5", "v5.5", "v5.6"]) {
     const f = loopFixture();
     const pi = await fakePi({ agentDir: f.agentDir, cwd: f.repo, runDir: f.runDir });
     try {
@@ -261,6 +261,7 @@ test("folder query and idle wake agree on authority, closeout and restored proto
       pi.bus.set("loop-wait:query-watchers", [(d: any) => d.reply([])]);
       await pi.input(`Run protocol ${protocol}: use ${folder}/ for this run.`);
       const saved = pi.entries.at(-1)!;
+      assert.equal(saved?.data?.launch?.protocol, protocol, `${protocol} launch not recognised`);
       const dir = join(f.repo, folder);
       mkdirSync(dir);
       const report = join(dir, "CLOSEOUT.md");

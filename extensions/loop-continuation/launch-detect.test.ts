@@ -11,6 +11,12 @@ import { folderLaunch, parseLaunch } from "./launch-detect.ts";
 
 const AFTER = "2026-09-25T00:00:00Z";
 
+test("a run-folder launch is recognised for each supported protocol version only", () => {
+  const read = (version: string) => folderLaunch(`Run protocol ${version}: use codex/run-20261001-2/.`, "/repo", AFTER);
+  for (const version of ["v5", "v5.5", "v5.6"]) assert.equal(read(version)?.protocol, version, version);
+  for (const version of ["v4", "v5.0", "v5.7", "v5.60", "v6"]) assert.equal(read(version), null, version);
+});
+
 test("a run-folder launch requires exactly one folder in this repository", () => {
   const folder = "codex/run-20261001-2";
   const read = (text: string) => folderLaunch(text, "/repo", AFTER);

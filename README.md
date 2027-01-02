@@ -66,7 +66,7 @@ pi takes a plain-text prompt. It has no `/loop` command. For a new run, give it 
 with today's date and the first unused number. Replace the example paths and goal as needed.
 
 ```text
-Run protocol v5.5: read ~/agent-workflows/plugins/agent-workflows/protocol/loop/run.md and ~/agent-workflows/plugins/agent-workflows/protocol/loop/run-pi.md, then fix and ship the ready issues in codex/run-20300101-1/.
+Run protocol v5.6: read ~/agent-workflows/plugins/agent-workflows/protocol/loop/run.md and ~/agent-workflows/plugins/agent-workflows/protocol/loop/run-pi.md, then fix and ship the ready issues in codex/run-20300101-1/.
 ```
 
 Use that folder for `AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`, `FOLLOWUPS.md` and
@@ -424,7 +424,7 @@ judges a move of a remote's default branch commit by commit:
 ### State log (`loop-state`, historical charter runs)
 
 `loop-state` manages the `state-<name>-loop<N>.jsonl` log used by charter-era (`v3`/`v4`) runs
-(v5 and v5.5 runs use the `codex/run-<YYYYMMDD>-<n>/` markdown files and `root-recovery.jsonl` instead):
+(v5, v5.5 and v5.6 runs use the `codex/run-<YYYYMMDD>-<n>/` markdown files and `root-recovery.jsonl` instead):
 `loop-state append <log> <ev> k=v ...` validates every event, and `check` and `digest` read the log.
 The extensions write the run's events themselves: `open` at arm (`charter_sha256`, `root`,
 `root_model`, `first_wave`, and `tier` only when the charter states one), `dispatch` and `return`
