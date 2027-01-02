@@ -379,7 +379,8 @@ judges a move of a remote's default branch commit by commit:
 - **Release authority (run folders).** Each line of the run's `AUTHORITY.md` that is exactly
   `Release: owner/repo` grants the release flow described in the next item on that `github.com`
   repository, with or without protocol evidence, a push log or a ledger. No other remote of the clone
-  is covered. The launch freezes the grants in `audit-before.json`, or the tool call that creates
+  is covered. A release counts only when its tag was granted on the repository that published it, and
+  stays `UNGRANTED` when `gh` cannot tell which that is. The launch freezes the grants in `audit-before.json`, or the tool call that creates
   `AUTHORITY.md` does when the file does not exist yet. Outside pi, run
   `loop-pi-audit freeze-grants --run-dir <run dir> AUTHORITY.md` yourself. Only the first freeze
   counts: adding, changing or removing a `Release:` line afterwards makes every grant void, and the

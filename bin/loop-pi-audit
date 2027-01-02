@@ -70,7 +70,8 @@ warning on stderr).
 
 A run folder has no charter. Each line of its AUTHORITY.md that is exactly `Release: owner/repo` grants
 that same release flow on the remotes of that github.com repository, with or without protocol
-evidence, a push log or a ledger. `freeze-grants AUTHORITY` (loop-continuation runs it when the run is
+evidence, a push log or a ledger. A release needs its tag granted on the repository `gh` listed it from;
+when that repository cannot be told, the release is UNGRANTED. `freeze-grants AUTHORITY` (loop-continuation runs it when the run is
 armed) records the file's path and the sha256 of its grants in the before-snapshot, once. At closeout a
 file whose grants no longer hash to that record grants nothing (a warning on stderr); the rest of the
 file may change. A run with no record or no grant is judged by the other rules alone.
@@ -347,7 +348,35 @@ def gh_release_list_in(repo: str) -> dict:
         releases = json.loads(result.stdout or "[]")
     except json.JSONDecodeError as exc:
         return {"available": False, "reason": f"gh release list returned unparseable JSON: {exc}"}
-    return {"available": True, "releases": releases}
+    return {
+        "available": True,
+        "releases": releases,
+        "repository": gh_release_repository(repo, releases),
+    }
+
+
+def gh_release_repository(repo: str, releases: list[dict]) -> str | None:
+    """`owner/name` of the github.com repository `gh release list` read, lowercased, or None when it
+    cannot be told. Which of a clone's remotes `gh` picks depends on its own settings, and the list does
+    not say, so `gh release view`, which picks the same way, is asked for the address of one release."""
+    try:
+        tag = next(r["tagName"] for r in releases if not r.get("isDraft"))
+    except StopIteration, AttributeError, KeyError, TypeError:
+        return None  # No published release, or a list the snapshot check will reject.
+    try:
+        result = subprocess.run(
+            ["gh", "release", "view", "--json", "url", "--", tag],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=repo,
+        )
+        url = json.loads(result.stdout)["url"] if result.returncode == 0 else ""
+    except OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError:
+        return None
+    match = RELEASE_URL.match(url) if isinstance(url, str) else None
+    return match.group(1).lower() if match else None
 
 
 def snapshot_repo(repo: str) -> dict:
@@ -1335,6 +1364,9 @@ GITHUB_URL = re.compile(
 )
 
 
+RELEASE_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases/")
+
+
 def load_published(path: str) -> set[tuple[str, int]] | None:
     """(owner/name lowercased, PR number) for each well-formed line of the run's publication ledger,
     or None when there is no readable ledger."""
@@ -1527,8 +1559,8 @@ def compare_repo(
     {"push_log": [...], "endpoints": {...}}: default-branch moves are then judged commit by commit;
     without it no remote change is accounted for."""
     all_covered = True
-    # The release-please merges a grant covers (the commits found so far, across remotes) and, for
-    # each version tag those commits earned, the grant that covers it. A charter grants every remote
+    # The release-please merges a grant covers (the commits found so far, across remotes) and the
+    # version tags those commits earned. A charter grants every remote
     # of the clone. An AUTHORITY.md line grants one GitHub repository, so only the remote that is it.
     charter_grant = (
         "the charter's release authority"
@@ -1538,7 +1570,9 @@ def compare_repo(
     )
     release_grants = proto.get("release_grants", set()) if proto is not None else set()
     release_shas: set[str] = set()
-    granted_tags: dict[str, str] = {}
+    granted_tags: set[str] = set()
+    # An AUTHORITY.md grant's tags, each with the GitHub repository it was pushed to.
+    repository_tags: set[tuple[str | None, str]] = set()
     release_basis: str | None = charter_grant
 
     before_remotes = before.get("remotes", {})
@@ -1665,7 +1699,11 @@ def compare_repo(
                 and release_tag_granted(name, remote, ref, after_sha, accounted_release_commits())
             ):
                 mark = "GRANTED"
-                granted_tags[ref.removesuffix("^{}").removeprefix("refs/tags/")] = release
+                tag = ref.removesuffix("^{}").removeprefix("refs/tags/")
+                if charter_grant:
+                    granted_tags.add(tag)
+                else:
+                    repository_tags.add((github_slug(url), tag))
                 notes = [f"version tag on a release-please merge, covered by {release}"]
             elif bot_owned_ref(ref, change):
                 mark = "FOREIGN"
@@ -1719,7 +1757,8 @@ def compare_repo(
                 and change == "added"
                 and release_tag_granted(name, None, ref, after_sha, release_shas)
             ):
-                granted_tags[ref.removeprefix("refs/tags/")] = release_basis
+                if charter_grant:
+                    granted_tags.add(ref.removeprefix("refs/tags/"))
                 report.append(f"{shown} [GRANTED]")
                 report.append(
                     f"{shown} note: version tag on a release-please merge, covered by {release_basis}"
@@ -1762,11 +1801,12 @@ def compare_repo(
         after_tags_set = {
             r["tagName"] for r in after_releases.get("releases", []) if "tagName" in r
         }
+        published_by = after_releases.get("repository")
         for tag in sorted(after_tags_set - before_tags_set):
-            if tag in granted_tags:
+            if tag in granted_tags or (published_by, tag) in repository_tags:
                 report.append(f"[{name}] release added: {tag} [GRANTED]")
                 report.append(
-                    f"[{name}] release added: {tag} note: published for a version tag covered by {granted_tags[tag]}"
+                    f"[{name}] release added: {tag} note: published for a version tag covered by {release_basis}"
                 )
                 continue
             if rc_tag(tag):
