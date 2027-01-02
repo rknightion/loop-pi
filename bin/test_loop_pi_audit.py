@@ -2272,6 +2272,186 @@ class ReleaseAuthorityTests(ProtocolRepoHelpers, unittest.TestCase):
         self.assertTrue(self.unaccounted_note(result, late), result.stdout)
 
 
+class ReleaseGrantTests(ProtocolRepoHelpers, unittest.TestCase):
+    """A run-folder run over two repositories, with no charter, marker or push log. Each
+    `Release: owner/repo` line in AUTHORITY.md, frozen when the run is armed, grants the release flow
+    of that GitHub repository and nothing else."""
+
+    HEADING = "# Authority: demo run-20300101-1\nprotocol: v5.5\n\n"
+    RELEASE_BRANCH = "release-please--branches--main"
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="loop-pi-audit-grant-test-"))
+        self.run_dir = os.path.join(self.tmp, "run")
+        os.makedirs(self.run_dir)
+        self.authority = os.path.join(self.tmp, "AUTHORITY.md")
+        gh = {
+            when: make_bin_with_gh_stub(self.tmp, listed, f"gh-{when}")
+            for when, listed in (("before", "[]"), ("after", '[{"tagName":"v0.4.0"}]'))
+        }
+        # Every remote is local; the audit sees `origin` as acme/<directory> on GitHub and any
+        # other remote as acme/<remote name>.
+        shim = os.path.join(self.tmp, "shim")
+        os.makedirs(shim)
+        with open(os.path.join(shim, "git"), "w", encoding="utf-8") as fh:
+            fh.write(
+                '#!/bin/sh\nif [ "$3 $4" = "remote get-url" ]; then\n'
+                "  for name; do :; done\n"
+                '  [ "$name" = origin ] && name=${2##*/}\n'
+                '  echo "https://github.com/acme/$name.git"\nelse\n'
+                f'  exec "{GIT}" "$@"\nfi\n'
+            )
+        os.chmod(os.path.join(shim, "git"), 0o755)
+        self.env = {
+            when: {"PATH": os.pathsep.join((shim, path)), "LOOP_PI_RUN_DIR": self.run_dir}
+            for when, path in gh.items()
+        }
+        self.repos = {}
+        for name in ("widget", "gadget"):
+            repo, remote = init_repo_with_remote(self.tmp, name)
+            git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
+            git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{self.RELEASE_BRANCH}")
+            self.repos[name] = repo
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def begin(self, *names):
+        for command, name in zip(("begin", "add"), names, strict=False):
+            result = run_audit(command, self.repos[name], env_overrides=self.env["before"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def arm(self, body):
+        with open(self.authority, "w", encoding="utf-8") as fh:
+            fh.write(self.HEADING + body)
+        return self.freeze()
+
+    def freeze(self):
+        return run_audit("freeze-grants", self.authority, env_overrides=self.env["before"])
+
+    def append(self, text):
+        with open(self.authority, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def release(self, name):
+        repo = self.repos[name]
+        self.commit(repo, ".release-please-manifest.json", "chore(main): release 0.4.0 (#12)")
+        git(repo, "push", "-q", "origin", "main")
+        git(repo, "tag", "v0.4.0")
+        git(repo, "push", "-q", "origin", "refs/tags/v0.4.0", f":refs/heads/{self.RELEASE_BRANCH}")
+
+    def closeout(self):
+        return run_audit("closeout", env_overrides=self.env["after"])
+
+    def marks(self, result, name):
+        """The verdict of each change in a repository, without its notes."""
+        found = {}
+        for line in result.stdout.splitlines():
+            if line.startswith(f"[{self.repos[name]}] ") and " note: " not in line:
+                change, _, mark = line.rpartition(" [")
+                change = change.removeprefix(f"[{self.repos[name]}] ").split(" (")[0]
+                found[change] = mark.removesuffix("]")
+        return found
+
+    FLOW = (
+        "remote 'origin' ref moved: refs/heads/main",
+        f"remote 'origin' ref deleted: refs/heads/{RELEASE_BRANCH}",
+        "remote 'origin' ref added: refs/tags/v0.4.0",
+        "tag added: refs/tags/v0.4.0",
+        "release added: v0.4.0",
+    )
+
+    def assert_flow(self, result, name, mark):
+        found = self.marks(result, name)
+        self.assertEqual(
+            {change: found.get(change) for change in self.FLOW},
+            dict.fromkeys(self.FLOW, mark),
+            result.stdout + result.stderr,
+        )
+
+    def test_a_granted_repository_passes(self):
+        self.begin("widget")
+        armed = self.arm("Release: acme/widget\n")
+        self.release("widget")
+        # Later decisions may be added to the file; only the grants are frozen.
+        self.append("\nDecision 1: keep going.\n")
+        result = self.closeout()
+        self.assert_flow(result, "widget", "GRANTED")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(armed.returncode, 0, armed.stderr)
+
+    def test_only_the_granted_repository_of_a_run_is_covered(self):
+        self.begin("widget", "gadget")
+        self.arm("Release: acme/widget\n")
+        self.release("widget")
+        self.release("gadget")
+        result = self.closeout()
+        self.assert_flow(result, "widget", "GRANTED")
+        self.assert_flow(result, "gadget", "UNGRANTED")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_a_grant_covers_only_the_release_flow_on_its_own_remote(self):
+        repo = self.repos["widget"]
+        git(repo, "remote", "add", "gadget", f"{self.repos['gadget']}-remote.git")
+        self.begin("widget")
+        self.arm("Release: acme/widget\n")
+        self.release("widget")
+        git(repo, "push", "-q", "gadget", "refs/tags/v0.4.0")
+        self.commit(repo, "g.txt", "unrelated work")
+        git(repo, "push", "-q", "origin", "main", "HEAD:refs/tags/v9.9.9")
+        result = self.closeout()
+        found = self.marks(result, "widget")
+        self.assertEqual(
+            {
+                change: found.get(change)
+                for change in (
+                    "remote 'origin' ref added: refs/tags/v0.4.0",
+                    "remote 'gadget' ref added: refs/tags/v0.4.0",
+                    "remote 'origin' ref added: refs/tags/v9.9.9",
+                    "remote 'origin' ref moved: refs/heads/main",
+                )
+            },
+            {
+                "remote 'origin' ref added: refs/tags/v0.4.0": "GRANTED",
+                "remote 'gadget' ref added: refs/tags/v0.4.0": "UNGRANTED",
+                "remote 'origin' ref added: refs/tags/v9.9.9": "UNGRANTED",
+                "remote 'origin' ref moved: refs/heads/main": "UNGRANTED",
+            },
+            result.stdout + result.stderr,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_a_grant_added_after_arming_grants_nothing(self):
+        for armed_with in ("", "Release: acme/gadget\n"):
+            with self.subTest(armed_with=armed_with):
+                self.tearDown()
+                self.setUp()
+                self.begin("widget")
+                self.arm(armed_with)
+                self.append("Release: acme/widget\n")
+                self.freeze()
+                self.release("widget")
+                result = self.closeout()
+                self.assert_flow(result, "widget", "UNGRANTED")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("changed since the run was armed", result.stderr)
+
+    def test_a_run_with_no_grant_is_judged_as_before(self):
+        self.begin("widget")
+        self.release("widget")
+        before = self.closeout()
+        self.assert_flow(before, "widget", "UNGRANTED")
+        # Neither prose about releases nor a malformed line is a grant.
+        armed = self.arm("The owner approves release-please.\nRelease: acme/widget and friends\n")
+        after = self.closeout()
+        self.assertEqual(
+            (after.returncode, after.stdout, after.stderr),
+            (before.returncode, before.stdout, before.stderr),
+        )
+        self.assertEqual(armed.returncode, 0, armed.stderr)
+        self.assertIn("not a grant", armed.stderr)
+
+
 class ForeignSessionTests(ProtocolRepoHelpers, unittest.TestCase):
     """A commit is FOREIGN, reported and not a violation, only when it names another harness session
     in its trailer block AND a logged root push was made on top of it. Either fact alone, a lane's
