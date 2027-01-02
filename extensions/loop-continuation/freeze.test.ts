@@ -3,7 +3,8 @@
 // the scripted faux provider.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { cleanupAll, FAUX_EXTENSION, ROOT_EXTENSION, startPiRpc, writeFauxScript } from "../loop-wait/test-helpers.ts";
@@ -314,6 +315,47 @@ test("folder query and idle wake agree on authority, closeout and restored proto
       writeFileSync(authority, valid.replace(protocol, "v6"));
       const data = { ...saved.data, launch: { ...saved.data.launch, protocol: "v6" } };
       await check("unsupported restored version", false, data);
+    } finally {
+      pi.restore();
+    }
+  }
+});
+
+test("a run folder's release grants are frozen once, when the run is armed with its authority", async () => {
+  const digest = (...slugs: string[]) => createHash("sha256").update(slugs.map((slug) => `${slug}\n`).join("")).digest("hex");
+  const identity = "# Authority: example run-20261001-1\nprotocol: v5.5\n";
+  for (const prepared of [true, false]) {
+    const f = loopFixture();
+    symlinkSync(new URL("../../bin/loop-pi-audit", import.meta.url).pathname, join(f.agentDir, "bin", "loop-pi-audit"));
+    const before = join(f.runDir, "audit-before.json");
+    writeFileSync(before, JSON.stringify({ repos: {} }));
+    const frozen = () => JSON.parse(readFileSync(before, "utf8")).release_grants;
+    const dir = join(f.repo, folder);
+    mkdirSync(dir);
+    const authority = join(dir, "AUTHORITY.md");
+    const write = () => writeFileSync(authority, `${identity}\nRelease: acme/widget\n`);
+    const pi = await fakePi({ agentDir: f.agentDir, cwd: f.repo, runDir: f.runDir });
+    const toolEnds = () => pi.handlers.get("tool_execution_end")!({ type: "tool_execution_end" }, pi.ctx());
+    try {
+      if (prepared) write();
+      await pi.input(`Run protocol v5.5: use ${folder}/ for this run.`);
+      if (!prepared) {
+        await toolEnds();
+        assert.equal(frozen(), undefined, "nothing to freeze before the root writes its authority");
+        write();
+        await toolEnds();
+      }
+      const expected = { authority, sha256: digest("acme/widget") };
+      assert.deepEqual(frozen(), expected);
+      appendFileSync(authority, "Release: acme/gadget\n");
+      await toolEnds();
+      // A restarted session, and the same launch sent again, keep the first record too.
+      const branch = pi.entries.map((entry) => ({ ...entry, type: "custom" }));
+      await pi.handlers.get("session_start")!({ type: "session_start" }, pi.ctx(branch));
+      await toolEnds();
+      await pi.input(`Run protocol v5.5: use ${folder}/ for this run.`);
+      assert.deepEqual(frozen(), expected);
+      assert.deepEqual(pi.notes, []);
     } finally {
       pi.restore();
     }

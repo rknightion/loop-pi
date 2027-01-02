@@ -47,6 +47,20 @@ export function retainSnapshotProtocol(bin: string, runDir: string, cwd: string)
   });
 }
 
+/** Freeze a run folder's `Release:` grants in the baseline. The audit keeps the first record, so calling again is safe. */
+export function freezeReleaseGrants(bin: string, runDir: string, authority: string, cwd: string): Promise<string | null> {
+  return new Promise((done) => {
+    try {
+      execFile(bin, ["freeze-grants", "--run-dir", runDir, authority], { cwd, timeout: 10_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+        // A success can still warn about a malformed line.
+        done(String(stderr || (error ? stdout || error.message : "")).trim() || null);
+      });
+    } catch (error) {
+      done(String(error));
+    }
+  });
+}
+
 export interface ArmEnv {
   runDir: string | undefined;
   cwd: string;

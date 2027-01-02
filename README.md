@@ -71,7 +71,9 @@ Run protocol v5.5: read ~/agent-workflows/plugins/agent-workflows/protocol/loop/
 
 Use that folder for `AUTHORITY.md`, `PLAN.md`, `RESUME.md`, `PARKED.md`, `FOLLOWUPS.md` and
 `CLOSEOUT.md`. Keep the version from the authority through closeout, including when resuming a v5 run.
-No charter or launch file is needed.
+No charter or launch file is needed. To let the run merge release-please pull requests, write one
+`Release: owner/repo` line for each repository when you create `AUTHORITY.md`. Lines added later
+grant nothing (see [Closeout audit](#closeout-audit)).
 
 ## What is in it
 
@@ -361,8 +363,8 @@ judges a move of a remote's default branch commit by commit:
   as merged when its commits are pushed straight to the branch. So squash merges count; merge commits
   and the earlier commits of a multi-commit rebase merge stay `UNGRANTED`. So do direct pushes,
   non-fast-forwards, commits GitHub cannot be read for and remotes not on `github.com`. This applies
-  with or without protocol evidence; without it, no other rule here accounts for a default-branch
-  move. Tags and releases are judged as below.
+  with or without protocol evidence; without it, only this rule and a run folder's release grants
+  account for a default-branch move. Tags and releases are judged as below.
   When the ledger lives elsewhere, use `loop-pi-audit closeout --published FILE`. Snapshots stay in
   the run directory. An existing push log takes precedence, even if empty.
 - **Foreign commit.** A commit that is not in a logged push is reported as `FOREIGN`, and does not
@@ -374,6 +376,14 @@ judges a move of a remote's default branch commit by commit:
   `UNGRANTED` by itself: an unattributed commit, a trailer with no root push over it (including a
   sibling's push after the last logged push) and a lane receipt all stay `UNGRANTED`. It is never a
   grant, and Git author and committer are still never read. The report names the session.
+- **Release authority (run folders).** Each line of the run's `AUTHORITY.md` that is exactly
+  `Release: owner/repo` grants the release flow described in the next item on that `github.com`
+  repository, with or without protocol evidence, a push log or a ledger. No other remote of the clone
+  is covered. The launch freezes the grants in `audit-before.json`, or the tool call that creates
+  `AUTHORITY.md` does when the file does not exist yet. Outside pi, run
+  `loop-pi-audit freeze-grants --run-dir <run dir> AUTHORITY.md` yourself. Only the first freeze
+  counts: adding, changing or removing a `Release:` line afterwards makes every grant void, and the
+  audit warns. The rest of the file may change. Releases stay `UNGRANTED` in a run with no grant.
 - **Release authority (historical charter runs).** For charter-armed runs (`v3`/`v4`), `closeout`
   takes the charter frozen at arm (`--charter FILE --charter-sha256 HEX`; `compare` takes the same
   flags, and `--state-log FILE` replaces `--charter-sha256` with the digest of the log's first
