@@ -626,7 +626,7 @@ function probeUnattendedPath(filePath: string): { unattended: boolean; path?: st
 /**
  * Checks whether an UNATTENDED sentinel file is active for this run:
  * 1. `<dirname(reportPath)>/UNATTENDED` only when `basename(reportPath) === "CLOSEOUT.md"`
- *    (v5/v5.5 run folders; v3/v4 charters keep reports in shared `codex/`).
+ *    (v5, v5.5 and v5.6 run folders; v3/v4 charters keep reports in shared `codex/`).
  * 2. `<runDir>/UNATTENDED` when `LOOP_PI_RUN_DIR` is set.
  * Uses `lstatSync` (regular non-symlink file). Fails closed (`unattended: true`) on non-ENOENT errors.
  */
