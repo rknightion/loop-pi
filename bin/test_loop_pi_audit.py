@@ -2289,6 +2289,19 @@ class ReleaseGrantTests(ProtocolRepoHelpers, unittest.TestCase):
             when: make_bin_with_gh_stub(self.tmp, listed, f"gh-{when}")
             for when, listed in (("before", "[]"), ("after", '[{"tagName":"v0.4.0"}]'))
         }
+        # `gh` names the repository it lists: acme/<directory>, unless a test sets another or none.
+        self.listed = os.path.join(self.tmp, "listed")
+        for path in gh.values():
+            with open(os.path.join(path, "gh"), "r+", encoding="utf-8") as fh:
+                listing = fh.read().removeprefix("#!/bin/sh\n")
+                fh.seek(0)
+                fh.write(
+                    '#!/bin/sh\nif [ "$1 $2" = "release view" ]; then\n'
+                    f"  name=${{PWD##*/}}\n  [ -f '{self.listed}' ] && read -r name < '{self.listed}'\n"
+                    '  [ -n "$name" ] || exit 1\n'
+                    """  echo '{"url":"https://github.com/Acme/'"$name"'/releases/tag/v0.4.0"}'\n"""
+                    f"  exit 0\nfi\n{listing}"
+                )
         # Every remote is local; the audit sees `origin` as acme/<directory> on GitHub and any
         # other remote as acme/<remote name>.
         shim = os.path.join(self.tmp, "shim")
@@ -2420,6 +2433,38 @@ class ReleaseGrantTests(ProtocolRepoHelpers, unittest.TestCase):
             result.stdout + result.stderr,
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_a_release_needs_a_grant_on_the_repository_that_published_it(self):
+        # The ungranted origin had the tag before the run, so its new release is the only change there.
+        for listed, mark, code in (
+            ("widget", "UNGRANTED", 1),
+            ("", "UNGRANTED", 1),
+            ("gadget", "GRANTED", 0),
+        ):
+            with self.subTest(listed=listed):
+                self.tearDown()
+                self.setUp()
+                repo = self.repos["widget"]
+                git(repo, "remote", "add", "gadget", f"{self.repos['gadget']}-remote.git")
+                git(repo, "push", "-q", "--force", "gadget", "main")
+                git(repo, "tag", "v0.4.0")
+                git(repo, "push", "-q", "origin", "refs/tags/v0.4.0")
+                self.begin("widget")
+                self.arm("Release: acme/gadget\n")
+                self.commit(
+                    repo, ".release-please-manifest.json", "chore(main): release 0.4.0 (#12)"
+                )
+                git(repo, "push", "-q", "gadget", "main", "HEAD:refs/tags/v0.4.0")
+                with open(self.listed, "w", encoding="utf-8") as fh:
+                    fh.write(f"{listed}\n")
+                result = self.closeout()
+                found = self.marks(result, "widget")
+                shown = result.stdout + result.stderr
+                self.assertEqual(
+                    found.get("remote 'gadget' ref added: refs/tags/v0.4.0"), "GRANTED", shown
+                )
+                self.assertEqual(found.get("release added: v0.4.0"), mark, shown)
+                self.assertEqual(result.returncode, code, shown)
 
     def test_a_grant_added_after_arming_grants_nothing(self):
         for armed_with in ("", "Release: acme/gadget\n"):
