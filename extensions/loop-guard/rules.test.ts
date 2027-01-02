@@ -521,6 +521,44 @@ for (const fallback of [false, true]) {
   });
 }
 
+// `git push --prune` and its prefixes, checked against git 2.98.0. A dry run changes nothing and stays
+// allowed for the root, but a word that another option takes as its value is not a dry run.
+const PUSH_PRUNE = /`git push --prune` is blocked/;
+const PRUNE_DENY = [
+  "--prune origin", "origin --prune refs/heads/*:refs/heads/*", "--pru origin", "-v --prun origin",
+  "--prune --dry-run --no-dry-run origin", "--dry-run --no-dr --prune origin",
+  "--prune -o --dry-run origin", "--prune -on origin", "--prune --push-o -n origin",
+  "--prune origin -- --dry-run",
+].map((args) => `git push ${args}`);
+const PRUNE_ALLOW: { command: string; roles: Role[] }[] = [
+  ...[
+    "--dry-run origin main", "-n --prune origin", "--prune --dry-run origin", "-v --dr --prune origin", "--prune -vn origin",
+    "--no-prune origin main", "--progress origin main", "--porcelain origin main", "origin -- --prune",
+  ].map((args) => ({ command: `git push ${args}`, roles: ["root"] as Role[] })),
+  ...["git fetch --prune", "git fetch -p origin", "git pull --prune", "git remote prune origin", "git remote update --prune"].map(
+    (command) => ({ command, roles: ["root", "lane"] as Role[] }),
+  ),
+];
+
+for (const suffix of ["", " 'unfinished"]) {
+  const path = suffix ? "fallback" : "direct";
+  for (const command of PRUNE_DENY) {
+    for (const role of ["root", "lane"] as Role[]) {
+      test(`push prune deny: ${command} [${role}, ${path}]`, () => {
+        assert.equal(parseCommand(command + suffix, role) === null, suffix !== "");
+        assert.match(evaluateBashCommand(command + suffix, role).reason ?? "", PUSH_PRUNE, command);
+      });
+    }
+  }
+  for (const { command, roles } of PRUNE_ALLOW) {
+    for (const role of roles) {
+      test(`push prune allow: ${command} [${role}, ${path}]`, () => {
+        assert.equal(evaluateBashCommand(command + suffix, role).block, false, command);
+      });
+    }
+  }
+}
+
 test("gh api without a mutating flag is allowed for lanes (read-only GET)", () => {
   const decision = evaluateBashCommand("gh api /repos/x/y/issues", "lane");
   assert.equal(decision.block, false);
