@@ -22,6 +22,7 @@ import {
 after(() => cleanupAll());
 
 const WAIT_LANE = join(import.meta.dirname, "lane.ts");
+const SLOW_SESSION_WRITE = join(import.meta.dirname, "test-support-slow-session-write.ts");
 const SEED = "CHILD_SEED_4242";
 const SEED2 = "CHILD_SEED_9999";
 
@@ -44,6 +45,10 @@ function sessionFiles(dir: string): string[] {
   return out;
 }
 
+// pi-subagents also writes a transcript .jsonl under subagent-artifacts/, before pi appends the
+// session entry. Times and replies are read from the session files only.
+const runSessionFiles = (dir: string) => sessionFiles(dir).filter((p) => !p.includes("/subagent-artifacts/"));
+
 function assistantRows(path: string): { text: string; at: number }[] {
   const rows: { text: string; at: number }[] = [];
   for (const line of readTextFile(path).split("\n")) {
@@ -63,7 +68,7 @@ function assistantRows(path: string): { text: string; at: number }[] {
 
 const assistantTexts = (path: string) => assistantRows(path).map((r) => r.text);
 
-function setupHome(): { agentDir: string; subagentTemp: string; cwd: string } {
+function setupHome(scoutExtensions: string[] = []): { agentDir: string; subagentTemp: string; cwd: string } {
   const agentDir = freshDir("loop-wait-child-delivery-agentdir-");
   const subagentTemp = freshDir("loop-wait-child-delivery-subtemp-");
   const cwd = freshDir("loop-wait-child-delivery-cwd-");
@@ -75,13 +80,13 @@ function setupHome(): { agentDir: string; subagentTemp: string; cwd: string } {
   // Only this fixture permits depth 2 to watch legacy delivery.
   mkdirSync(join(agentDir, "extensions", "subagent"), { recursive: true });
   writeFileSync(join(agentDir, "extensions", "subagent", "config.json"), JSON.stringify({ maxSubagentDepth: 2 }));
-  const agent = (name: string, extra: string[]) =>
+  const agent = (name: string, extra: string[], extensions: string[] = []) =>
     writeFileSync(
       join(agentDir, "agents", `${name}.md`),
-      ["---", `name: ${name}`, `description: faux ${name}`, ...extra, "extensions: []", `subagentOnlyExtensions: ${FAUX_EXTENSION}, ${WAIT_LANE}`, "model: faux/faux-1", "---", "", `You are a test ${name}.`].join("\n"),
+      ["---", `name: ${name}`, `description: faux ${name}`, ...extra, "extensions: []", `subagentOnlyExtensions: ${[FAUX_EXTENSION, WAIT_LANE, ...extensions].join(", ")}`, "model: faux/faux-1", "---", "", `You are a test ${name}.`].join("\n"),
     );
   agent("senior", ["tools: bash, subagent", "allowedAgents: scout", "maxSubagentDepth: 2"]);
-  agent("scout", ["tools: bash"]);
+  agent("scout", ["tools: bash"], scoutExtensions);
   adoptNopushLauncher(agentDir);
   return { agentDir, subagentTemp, cwd };
 }
@@ -93,7 +98,7 @@ const scoutWrote = (sessions: string, seed = SEED) => ({ dir: sessions, contains
 // The same barrier for a shell command: the bash tool returns only once the scout's result row is
 // written, bounded at 60 seconds. The bracket keeps the pattern from matching this command's own row.
 const waitForScoutResult = (sessions: string) =>
-  `for i in $(seq 600); do grep -rqE --include=*.jsonl '"text":"CHILD_SEED_424[2]"' '${sessions}' && break; sleep 0.1; done`;
+  `for i in $(seq 600); do grep -rqE --exclude-dir=subagent-artifacts --include=*.jsonl '"text":"CHILD_SEED_424[2]"' '${sessions}' && break; sleep 0.1; done`;
 
 const LAUNCH_SCOUT = { match: "SENIOR_GO", once: true, toolCalls: [{ name: "subagent", args: { agent: "scout", task: "SCOUT_GO report the seed" } }] };
 const FINAL_REPORT = 'FINAL_REPORT\n```lane-return\n{"v":3,"lane":"L1","status":"complete","exit":0}\n```';
@@ -121,6 +126,21 @@ const SHAPES = [
       LAUNCH_SCOUT,
     ],
     scoutMs: 6000,
+    marker: "WAITING_FOR_SCOUT",
+    last: `SENIOR_GOT ${SEED}`,
+  },
+  {
+    // The scout's reply reaches its artifact transcript before its session file: the senior must
+    // wait for the session file, which is what the timing assertion below reads.
+    name: "the child finishes before the senior ends its turn, however late its session is written",
+    order: "child-first",
+    senior: (sessions: string) => [
+      { match: `loop-pi: child run .*${SEED}`, text: `SENIOR_GOT ${SEED}` },
+      { match: "Async: scout", waitForSession: scoutWrote(sessions), text: "WAITING_FOR_SCOUT" },
+      LAUNCH_SCOUT,
+    ],
+    scoutExtensions: [SLOW_SESSION_WRITE],
+    scoutMs: 0,
     marker: "WAITING_FOR_SCOUT",
     last: `SENIOR_GOT ${SEED}`,
   },
@@ -190,7 +210,7 @@ const SHAPES = [
 
 for (const shape of SHAPES) {
   test(`senior lane receives its child's result: ${shape.name}`, { timeout: 120_000 }, async () => {
-    const { agentDir, subagentTemp, cwd } = setupHome();
+    const { agentDir, subagentTemp, cwd } = setupHome((shape as { scoutExtensions?: string[] }).scoutExtensions);
     const fauxScript = writeFauxScript([
       // Root: launch the senior once, then acknowledge everything.
       { match: "LAUNCH_SENIOR", once: true, toolCalls: [{ name: "subagent", args: { agent: "senior", task: "SENIOR_GO delegate to a scout" } }] },
@@ -217,8 +237,8 @@ for (const shape of SHAPES) {
       const notices = () => session.events.map((e) => JSON.stringify(e)).filter((e) => e.includes("subagent-notify") && e.includes('"message_end"'));
       const notice = await waitForCondition(() => notices().find((e) => e.includes("senior")), 90_000, 300).catch(() => undefined);
       assert.ok(notice, "the root received the senior's completion");
-      const seniorPath = sessionFiles(sessions).find((p) => assistantTexts(p).some((t) => t.includes(shape.marker)));
-      const scoutPath = sessionFiles(sessions).find((p) => assistantTexts(p).some((t) => t.trim() === SEED));
+      const seniorPath = runSessionFiles(sessions).find((p) => assistantTexts(p).some((t) => t.includes(shape.marker)));
+      const scoutPath = runSessionFiles(sessions).find((p) => assistantTexts(p).some((t) => t.trim() === SEED));
       assert.ok(seniorPath, "the senior ran and launched its scout");
       assert.ok(scoutPath, "the scout really finished, or this test proves nothing about delivery");
       const texts = assistantTexts(seniorPath!);

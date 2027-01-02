@@ -11,7 +11,8 @@
 //    "waitForSession"?: {"dir": "...", "contains": "..."}}
 // `waitForSession` holds the reply until a `.jsonl` file under `dir` contains `contains` (a readiness
 // barrier on something another process really wrote), polling for at most 60 seconds, then replies anyway
-// so a missing signal fails the test's own assertions instead of hanging it.
+// so a missing signal fails the test's own assertions instead of hanging it. `subagent-artifacts/` does
+// not count: pi-subagents writes a child's transcript there before the session file holds the entry.
 // `stopReason: "length"` scripts an output-budget stop. `hang: true` never answers: the request
 // stays open until it is aborted, like a model that keeps streaming reasoning.
 // With no matching rule the reply is the text "FAUX: no rule matched".
@@ -44,7 +45,7 @@ function sessionContains(dir: string, needle: string): boolean {
     const path = join(dir, name);
     try {
       if (statSync(path).isDirectory()) {
-        if (sessionContains(path, needle)) return true;
+        if (name !== "subagent-artifacts" && sessionContains(path, needle)) return true;
       } else if (name.endsWith(".jsonl") && readFileSync(path, "utf8").includes(needle)) return true;
     } catch {
       // A file replaced mid-scan: the next poll sees it.
