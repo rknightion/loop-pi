@@ -21,6 +21,7 @@ dir comes from `--run-dir` or `LOOP_PI_RUN_DIR`, and a lock in it serialises the
   tag list or release list cannot be read;
 - `add REPO` adds another repository to that before-snapshot, same rule, never replacing a
   repository's first snapshot;
+- `freeze-grants AUTHORITY` records the run authority's release grants in the before-snapshot (below);
 - `retain-protocol` records protocol evidence in an existing before-snapshot without taking a new
   one (exit 2 without the marker);
 - `closeout [--push-log FILE] [--published FILE]` snapshots every repo in it to `<run-dir>/audit-after.json` and
@@ -46,7 +47,8 @@ that GitHub shows as the merge commit of a pull request merged into that branch 
 ledger lists the pull request and FOREIGN otherwise. Only a one-parent commit without the pull
 request's head in its history (a squash merge) counts. A failed GitHub read accounts for nothing.
 On closeout, --published FILE selects a ledger outside the snapshot directory.
-Without protocol evidence, this is the only way a default-branch move is accounted for.
+Without protocol evidence, only this and a run folder's release grants (below) account for a
+default-branch move.
 
 `--charter FILE --charter-sha256 HEX` (on `closeout` and `compare`) names the charter frozen at arm. A
 charter that no longer hashes to the digest grants nothing. An `authority:` entry grants releases
@@ -55,7 +57,7 @@ names (`owner/name` of a remote URL, or an absolute path), or the charter's own 
 names none. There a release-please merge (subject `chore(...): release ...` changing
 `.release-please-manifest.json`), the new version tag on that commit, the release for that tag and
 the deletion of a `release-please--*` branch are GRANTED. Legacy snapshots without protocol
-evidence keep the old behaviour: no default-branch move is accounted for. Protocol evidence is
+evidence keep the old behaviour: a charter accounts for no default-branch move. Protocol evidence is
 retained in the before-snapshot once observed, and an explicit --push-log also requires it, so
 deleting the marker cannot downgrade those audits.
 
@@ -65,6 +67,14 @@ arm; a root's own append is `by: root`). A log that is unreadable, has any non-e
 event which is not a UTF-8 JSON object, has no `open` event, a first one not written by the harness or
 without a valid digest, or a `--charter-sha256` that disagrees with it, grants nothing (fail closed, a
 warning on stderr).
+
+A run folder has no charter. Each line of its AUTHORITY.md that is exactly `Release: owner/repo` grants
+that same release flow on the remotes of that github.com repository, with or without protocol
+evidence, a push log or a ledger. A release needs its tag granted on the repository `gh` listed it from;
+when that repository cannot be told, the release is UNGRANTED. `freeze-grants AUTHORITY` (loop-continuation runs it when the run is
+armed) records the file's path and the sha256 of its grants in the before-snapshot, once. At closeout a
+file whose grants no longer hash to that record grants nothing (a warning on stderr); the rest of the
+file may change. A run with no record or no grant is judged by the other rules alone.
 
 A local tag that is new since the before-snapshot but whose name and target already appear in that
 snapshot's refs for some remote was fetched, not created: it is reported as FETCHED and is not a
@@ -338,7 +348,35 @@ def gh_release_list_in(repo: str) -> dict:
         releases = json.loads(result.stdout or "[]")
     except json.JSONDecodeError as exc:
         return {"available": False, "reason": f"gh release list returned unparseable JSON: {exc}"}
-    return {"available": True, "releases": releases}
+    return {
+        "available": True,
+        "releases": releases,
+        "repository": gh_release_repository(repo, releases),
+    }
+
+
+def gh_release_repository(repo: str, releases: list[dict]) -> str | None:
+    """`owner/name` of the github.com repository `gh release list` read, lowercased, or None when it
+    cannot be told. Which of a clone's remotes `gh` picks depends on its own settings, and the list does
+    not say, so `gh release view`, which picks the same way, is asked for the address of one release."""
+    try:
+        tag = next(r["tagName"] for r in releases if not r.get("isDraft"))
+    except StopIteration, AttributeError, KeyError, TypeError:
+        return None  # No published release, or a list the snapshot check will reject.
+    try:
+        result = subprocess.run(
+            ["gh", "release", "view", "--json", "url", "--", tag],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=repo,
+        )
+        url = json.loads(result.stdout)["url"] if result.returncode == 0 else ""
+    except OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError:
+        return None
+    match = RELEASE_URL.match(url) if isinstance(url, str) else None
+    return match.group(1).lower() if match else None
 
 
 def snapshot_repo(repo: str) -> dict:
@@ -394,6 +432,13 @@ def valid_snapshot_repo(entry: object) -> bool:
     )
 
 
+def valid_release_grants(record: object) -> bool:
+    match record:
+        case {"authority": str(), "sha256": str() as digest}:
+            return bool(re.fullmatch(r"[0-9a-f]{64}", digest))
+    return False
+
+
 def read_snapshot_map(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as fh:
@@ -409,6 +454,8 @@ def load_snapshot(path: str) -> dict:
     data = read_snapshot_map(path)
     if "protocol" in data and type(data["protocol"]) is not int:
         raise SnapshotError(f"snapshot {path} has an invalid protocol")
+    if RELEASE_GRANTS in data and not valid_release_grants(data[RELEASE_GRANTS]):
+        raise SnapshotError(f"snapshot {path} has an invalid release grant record")
     for repo, entry in data["repos"].items():
         if not repo or "\0" in repo or not valid_snapshot_repo(entry):
             raise SnapshotError(f"snapshot {path} has an invalid repository entry")
@@ -533,6 +580,33 @@ def cmd_retain_protocol(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as exc:
             print(f"loop-pi-audit: could not retain protocol: {exc}", file=sys.stderr)
             return 2
+    return 0
+
+
+def cmd_freeze_grants(args: argparse.Namespace) -> int:
+    """Record the run authority's release grants in the before-snapshot, once. What is added to the
+    file afterwards is not a grant, so a later call never replaces the record."""
+    run_dir = run_dir_of(args)
+    with open(os.path.join(run_dir, ".audit.lock"), "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        before_path = os.path.join(run_dir, "audit-before.json")
+        before = load_snapshot(before_path)
+        path = os.path.abspath(args.authority)
+        if RELEASE_GRANTS in before:
+            first = before[RELEASE_GRANTS]["authority"]
+            print(f"loop-pi-audit: release grants are already frozen from {first}; keeping them.")
+            if path != first:
+                print(f"loop-pi-audit: warning: {path} grants nothing in this run", file=sys.stderr)
+            return 0
+        grants, malformed = read_release_grants(path)
+        before[RELEASE_GRANTS] = {"authority": path, "sha256": grants_sha256(grants)}
+        write_json(before_path, before)
+    for line in malformed:
+        print(
+            f"loop-pi-audit: warning: not a grant, write `Release: owner/repo`: {line}",
+            file=sys.stderr,
+        )
+    print(f"loop-pi-audit: froze release grants: {', '.join(sorted(grants)) or 'none'}")
     return 0
 
 
@@ -975,6 +1049,51 @@ def read_release_authority(path: str | None, sha256: str | None) -> tuple[dict |
     }, None
 
 
+# The before-snapshot's record of the grants frozen at arm: {"authority": path, "sha256": hex}.
+RELEASE_GRANTS = "release_grants"
+RELEASE_GRANT = re.compile(r"Release:[ \t]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)[ \t]*")
+
+
+def read_release_grants(path: str) -> tuple[set[str], list[str]]:
+    """The repositories a run's AUTHORITY.md grants releases on, lowercased, and its malformed
+    `Release:` lines. A grant is a whole line, `Release: owner/repo`."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise OSError(f"{path} is not a regular file")
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = [line for line in fh.read().splitlines() if line.startswith("Release:")]
+    grants: set[str] = set()
+    malformed = []
+    for line in lines:
+        match = RELEASE_GRANT.fullmatch(line)
+        if match:
+            grants.add(match.group(1).lower())
+        else:
+            malformed.append(line)
+    return grants, malformed
+
+
+def grants_sha256(grants: set[str]) -> str:
+    return hashlib.sha256("".join(f"{slug}\n" for slug in sorted(grants)).encode()).hexdigest()
+
+
+def frozen_release_grants(before: dict) -> tuple[set[str], str | None]:
+    """(grants, None), or (empty, why) when the file no longer holds the grants frozen at arm."""
+    record = before.get(RELEASE_GRANTS)
+    if record is None:
+        return set(), None
+    try:
+        grants, _ = read_release_grants(record["authority"])
+    except OSError as exc:
+        # An armed run with no grant loses nothing when its file goes.
+        return set(), None if record["sha256"] == grants_sha256(set()) else str(exc)
+    if grants_sha256(grants) != record["sha256"]:
+        return (
+            set(),
+            f"the `Release:` lines of {record['authority']} changed since the run was armed",
+        )
+    return grants, None
+
+
 def state_log_charter_sha256(path: str | None) -> tuple[str | None, str | None]:
     """(digest, None) from the first `open` event of the state log, or (None, why). The log is written
     by the harness at arm, so the digest is the one frozen then, not one the root computed later."""
@@ -1245,6 +1364,9 @@ GITHUB_URL = re.compile(
 )
 
 
+RELEASE_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases/")
+
+
 def load_published(path: str) -> set[tuple[str, int]] | None:
     """(owner/name lowercased, PR number) for each well-formed line of the run's publication ledger,
     or None when there is no readable ledger."""
@@ -1326,7 +1448,7 @@ def default_move_verdict(
     after_sha: str,
     push_log: list[dict],
     alias_receipts: list[dict] | None = None,
-    release: bool = False,
+    release: str | None = None,
     release_shas: set[str] | None = None,
     ledger: set[tuple[str, int]] | None = None,
     slug: str | None = None,
@@ -1335,8 +1457,8 @@ def default_move_verdict(
     """Is every commit in before..after accounted for? Returns (covered, notes, kinds).
 
     Besides a logged push and a `backlog/`-only change, a commit is accounted for when it is a
-    release-please merge and `release` is set (the charter's authority names releases for this
-    repository; `release_shas` collects those commits), or FOREIGN: it names another harness session
+    release-please merge and `release` names the authority that grants releases for this
+    repository (`release_shas` collects those commits), or FOREIGN: it names another harness session
     in its final `Claude-Session:` trailer AND a logged root push was made on top of it (see
     foreign_session). `kinds` holds "foreign" when any commit was accounted for that way.
 
@@ -1379,9 +1501,7 @@ def default_move_verdict(
         if release and is_release_commit(repo, sha):
             if release_shas is not None:
                 release_shas.add(sha)
-            accounted.append(
-                f"commit {sha[:12]} is a release-please merge, covered by the charter's release authority"
-            )
+            accounted.append(f"commit {sha[:12]} is a release-please merge, covered by {release}")
             continue
         foreign = foreign_session(repo, sha, roots)
         if foreign is not None:
@@ -1423,6 +1543,7 @@ class _ProtocolEvidence(TypedDict):
     ledger: NotRequired[set[tuple[str, int]] | None]
     backlog: NotRequired[bool]
     authority: NotRequired[dict | None]
+    release_grants: NotRequired[set[str]]
     endpoints: NotRequired[dict[str, list[dict]]]
 
 
@@ -1438,13 +1559,21 @@ def compare_repo(
     {"push_log": [...], "endpoints": {...}}: default-branch moves are then judged commit by commit;
     without it no remote change is accounted for."""
     all_covered = True
-    # Release-please merges the charter's authority covers (the commits found so far, across remotes)
-    # and the version tags those commits earned.
-    release_ok = proto is not None and authority_covers_release(
-        proto.get("authority"), name, before, after
+    # The release-please merges a grant covers (the commits found so far, across remotes) and the
+    # version tags those commits earned. A charter grants every remote
+    # of the clone. An AUTHORITY.md line grants one GitHub repository, so only the remote that is it.
+    charter_grant = (
+        "the charter's release authority"
+        if proto is not None
+        and authority_covers_release(proto.get("authority"), name, before, after)
+        else None
     )
+    release_grants = proto.get("release_grants", set()) if proto is not None else set()
     release_shas: set[str] = set()
     granted_tags: set[str] = set()
+    # An AUTHORITY.md grant's tags, each with the GitHub repository it was pushed to.
+    repository_tags: set[tuple[str | None, str]] = set()
+    release_basis: str | None = charter_grant
 
     before_remotes = before.get("remotes", {})
     after_remotes = after.get("remotes", {})
@@ -1461,6 +1590,9 @@ def compare_repo(
             all_covered = False
             continue
         url = b.get("url") if b.get("url") == a.get("url") else None
+        release = charter_grant
+        if release is None and github_slug(url) in release_grants:
+            release = release_basis = "the run's `Release:` grant"
         defaults: set[str] = set()
         verdicts: dict[str, tuple[bool, list[str], set[str]]] = {}
         if proto is not None:
@@ -1469,7 +1601,7 @@ def compare_repo(
                 defaults = {"refs/heads/main", "refs/heads/master"}
 
         def default_verdict(
-            ref: str, *, b=b, a=a, remote=remote, verdicts=verdicts
+            ref: str, *, b=b, a=a, remote=remote, verdicts=verdicts, release=release
         ) -> tuple[bool, list[str], set[str]]:
             if ref not in verdicts:
                 before_sha, after_sha = b.get("refs", {}).get(ref), a.get("refs", {}).get(ref)
@@ -1488,7 +1620,7 @@ def compare_repo(
                         after_sha,
                         proto["push_log"] if endpoint else [],
                         proto.get("endpoints", {}).get(endpoint, []) if endpoint else [],
-                        release_ok,
+                        release,
                         release_shas,
                         proto.get("ledger"),
                         github_slug(endpoint),
@@ -1553,26 +1685,26 @@ def compare_repo(
             elif ref.startswith("refs/pull/"):
                 mark = "FOREIGN"
             elif (
-                release_ok
+                release
                 and change == "deleted"
                 and ref.startswith(RELEASE_BRANCH_PREFIX)
                 and accounted_release_commits()
             ):
                 mark = "GRANTED"
-                notes = [
-                    "release-please branch removed after its merge, covered by the charter's release authority"
-                ]
+                notes = [f"release-please branch removed after its merge, covered by {release}"]
             elif (
-                release_ok
+                release
                 and change == "added"
                 and ref.startswith("refs/tags/")
                 and release_tag_granted(name, remote, ref, after_sha, accounted_release_commits())
             ):
                 mark = "GRANTED"
-                granted_tags.add(ref.removesuffix("^{}").removeprefix("refs/tags/"))
-                notes = [
-                    "version tag on a release-please merge, covered by the charter's release authority"
-                ]
+                tag = ref.removesuffix("^{}").removeprefix("refs/tags/")
+                if charter_grant:
+                    granted_tags.add(tag)
+                else:
+                    repository_tags.add((github_slug(url), tag))
+                notes = [f"version tag on a release-please merge, covered by {release}"]
             elif bot_owned_ref(ref, change):
                 mark = "FOREIGN"
             else:
@@ -1621,14 +1753,15 @@ def compare_repo(
         ):
             shown = f"[{name}] tag {change}: {ref} ({before_sha[:12] or '-'} -> {after_sha[:12] or '-'})"
             if (
-                release_ok
+                release_basis
                 and change == "added"
                 and release_tag_granted(name, None, ref, after_sha, release_shas)
             ):
-                granted_tags.add(ref.removeprefix("refs/tags/"))
+                if charter_grant:
+                    granted_tags.add(ref.removeprefix("refs/tags/"))
                 report.append(f"{shown} [GRANTED]")
                 report.append(
-                    f"{shown} note: version tag on a release-please merge, covered by the charter's release authority"
+                    f"{shown} note: version tag on a release-please merge, covered by {release_basis}"
                 )
                 continue
             if change == "added" and rc_tag(ref):
@@ -1668,11 +1801,12 @@ def compare_repo(
         after_tags_set = {
             r["tagName"] for r in after_releases.get("releases", []) if "tagName" in r
         }
+        published_by = after_releases.get("repository")
         for tag in sorted(after_tags_set - before_tags_set):
-            if release_ok and tag in granted_tags:
+            if tag in granted_tags or (published_by, tag) in repository_tags:
                 report.append(f"[{name}] release added: {tag} [GRANTED]")
                 report.append(
-                    f"[{name}] release added: {tag} note: published for a version tag covered by the charter's release authority"
+                    f"[{name}] release added: {tag} note: published for a version tag covered by {release_basis}"
                 )
                 continue
             if rc_tag(tag):
@@ -1740,6 +1874,17 @@ def cmd_compare(args: argparse.Namespace) -> int:
             if proto is None:
                 proto = {"push_log": [], "backlog": False}
             proto["ledger"] = ledger
+
+    release_grants, why = frozen_release_grants(before)
+    if why:
+        print(
+            f"loop-pi-audit: warning: the run authority grants nothing ({why}); release-please changes stay UNGRANTED.",
+            file=sys.stderr,
+        )
+    if release_grants:
+        if proto is None:
+            proto = {"push_log": [], "backlog": False}
+        proto["release_grants"] = release_grants
 
     before_repos = before["repos"]
     after_repos = after["repos"]
@@ -1826,6 +1971,14 @@ def main() -> int:
     )
     retain.add_argument("--run-dir", help="Run directory (default: $LOOP_PI_RUN_DIR).")
     retain.set_defaults(func=cmd_retain_protocol)
+
+    freeze = sub.add_parser(
+        "freeze-grants",
+        help="Record the `Release: owner/repo` lines of a run's AUTHORITY.md in its before-snapshot, once.",
+    )
+    freeze.add_argument("--run-dir", help="Run directory (default: $LOOP_PI_RUN_DIR).")
+    freeze.add_argument("authority", metavar="AUTHORITY", help="The run's AUTHORITY.md.")
+    freeze.set_defaults(func=cmd_freeze_grants)
 
     close = sub.add_parser("closeout", help="Snapshot the run's repos again and compare.")
     close.add_argument("--run-dir", help="Run directory (default: $LOOP_PI_RUN_DIR).")

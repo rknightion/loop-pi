@@ -11,7 +11,7 @@
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
   AgentBeforeSettleEvent,
   AgentBeforeSettleEventResult,
@@ -31,6 +31,7 @@ import {
   checkArm,
   defaultArmEnv,
   existingOpen,
+  freezeReleaseGrants,
   namesCharterPath,
   NOT_ARMED_WARNING,
   openEvent,
@@ -151,6 +152,20 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     return (state.armed && state.launch?.mode !== "folder") || (protocolSeen ||= dir !== undefined &&
       (existsSync(join(dir, PROTO_FILE)) || snapshotProtocolRetained(dir)));
   };
+
+  let grantsFreeze: Promise<void> | null = null;
+  /** Freeze a run folder's release grants once AUTHORITY.md exists: at launch for a prepared folder,
+   *  else straight after the tool call that creates it. Later lines in the file grant nothing. */
+  function freezeGrants(ctx: ExtensionContext): Promise<void> | null {
+    const dir = runDir();
+    if (grantsFreeze || isLane || !dir || !state.armed || state.launch?.mode !== "folder") return grantsFreeze;
+    const authority = join(dirname(resolveReportPath(state.launch.report, ctx.cwd)), "AUTHORITY.md");
+    if (!existsSync(authority) || !existsSync(join(dir, "audit-before.json"))) return null;
+    grantsFreeze = freezeReleaseGrants(auditBinary(getAgentDir()), dir, authority, ctx.cwd).then((problem) => {
+      if (problem) notify(ctx, `loop-continuation: release grants in ${authority}: ${problem}`, "warning");
+    });
+    return grantsFreeze;
+  }
 
   function triggerSync(lifecycle: boolean) {
     try {
@@ -687,6 +702,7 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
       }
     }
     if (state.launch?.mode === "folder" && (!runDir() || isLane)) state = INITIAL_STATE;
+    grantsFreeze = null;
     const dir = runDir();
     if (!isLane && dir && sessionId) {
       const isFork = isForkedSession(ctx);
@@ -865,6 +881,8 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
         if (launch) {
           state = { ...INITIAL_STATE, armed: true, launch };
           persist();
+          grantsFreeze = null;
+          await freezeGrants(ctx);
         }
       }
       if (first && !state.armed && namesCharterPath(event.text)) notify(ctx, NOT_ARMED_WARNING, "warning");
@@ -888,8 +906,9 @@ export default function (pi: ExtensionAPI, usageDeps: Partial<Pick<PlanUsageDeps
     return { action: "continue" as const };
   });
 
-  pi.on("tool_execution_end", () => {
+  pi.on("tool_execution_end", async (_event, ctx) => {
     triggerSync(false);
+    await freezeGrants(ctx);
   });
 
   pi.on("agent_start", () => {

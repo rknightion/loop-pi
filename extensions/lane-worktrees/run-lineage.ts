@@ -321,6 +321,8 @@ export function verifiedPriorRunDirs(opts: {
 interface AuditSnapshot {
   taken_at?: string;
   protocol?: number;
+  /** The run authority's release grants as `loop-pi-audit freeze-grants` recorded them; only the audit reads inside. */
+  release_grants?: unknown;
   repos: Record<string, unknown>;
 }
 
@@ -334,6 +336,7 @@ function readAuditBefore(runRoot: string): AuditSnapshot | null {
     const out: AuditSnapshot = { repos: { ...(parsed.repos as Record<string, unknown>) } };
     if (typeof parsed.taken_at === "string") out.taken_at = parsed.taken_at;
     if (parsed.protocol === 2) out.protocol = 2;
+    if (parsed.release_grants !== undefined) out.release_grants = parsed.release_grants;
     return out;
   } catch {
     return null;
@@ -342,7 +345,8 @@ function readAuditBefore(runRoot: string): AuditSnapshot | null {
 
 /**
  * Preserve audit continuity from verified prior run directories into `currentRunRoot`:
- * - `audit-before.json` keeps the earliest snapshot per repository, earliest `taken_at` and `protocol: 2`;
+ * - `audit-before.json` keeps the earliest snapshot per repository, earliest `taken_at`,
+ *   `protocol: 2` and the first frozen `release_grants`;
  * - `loop-pi-proto` is restored when any verified prior carried it (or `protocol: 2`);
  * - `push-log.jsonl` carries forward prior lines in chronological order without duplicating entries.
  * Never modifies any file in any prior run directory.
@@ -359,6 +363,7 @@ export function syncAuditContinuity(currentRunRoot: string, priorRunDirs: readon
   const currentBefore = readAuditBefore(currentRunRoot);
   const mergedRepos: Record<string, unknown> = {};
   let earliestTakenAt: string | undefined;
+  let releaseGrants: unknown;
   let hasProto = isRegularFileNoFollow(join(currentRunRoot, PROTO_FILE)) || currentBefore?.protocol === 2;
   let sawAnyBefore = false;
   let changedBefore = false;
@@ -369,6 +374,7 @@ export function syncAuditContinuity(currentRunRoot: string, priorRunDirs: readon
     if (!snap) continue;
     sawAnyBefore = true;
     if (snap.protocol === 2) hasProto = true;
+    releaseGrants ??= snap.release_grants;
     if (snap.taken_at && (!earliestTakenAt || snap.taken_at < earliestTakenAt)) earliestTakenAt = snap.taken_at;
     for (const [repo, entry] of Object.entries(snap.repos)) {
       if (!(repo in mergedRepos)) mergedRepos[repo] = entry;
@@ -376,6 +382,7 @@ export function syncAuditContinuity(currentRunRoot: string, priorRunDirs: readon
   }
 
   if (sawAnyBefore) {
+    releaseGrants ??= currentBefore?.release_grants;
     if (currentBefore) {
       if (currentBefore.taken_at && (!earliestTakenAt || currentBefore.taken_at < earliestTakenAt)) {
         earliestTakenAt = currentBefore.taken_at;
@@ -387,6 +394,7 @@ export function syncAuditContinuity(currentRunRoot: string, priorRunDirs: readon
     const next: AuditSnapshot = {
       ...(earliestTakenAt ? { taken_at: earliestTakenAt } : {}),
       ...(hasProto ? { protocol: 2 } : {}),
+      ...(releaseGrants !== undefined ? { release_grants: releaseGrants } : {}),
       repos: mergedRepos,
     };
     const encoded = `${JSON.stringify(next, null, 2)}\n`;

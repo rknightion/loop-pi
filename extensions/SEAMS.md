@@ -1408,7 +1408,7 @@ source sends a `loop-*` custom message type the set does not name.
   inherited allocations in forked sessions stay refused (a forked session may still allocate,
   verify and clean up its own new worktrees). Verified prior run directories also preserve audit continuity
   into the new launcher run directory without modifying the prior directory: `audit-before.json`
-  keeps the earliest baseline per repository and `protocol: 2`, `loop-pi-proto` is restored when
+  keeps the earliest baseline per repository, `protocol: 2` and the first frozen `release_grants`, `loop-pi-proto` is restored when
   present earlier, and `push-log.jsonl` lines are carried forward in chronological order without
   duplication.
   When the original allocation cannot be verified (ownership or confinement unknown), it is never
@@ -1556,7 +1556,12 @@ source sends a `loop-*` custom message type the set does not name.
   final message paragraph carries a `Claude-Session:` trailer and that a logged `actor: root` push
   was made on top of (FOREIGN: reported, not a violation, never a grant; both facts are required) and, where the charter's `authority:` names release-please for the repository, a
   release-please merge, its version tag, its release and the deletion of its `release-please--*`
-  branch (GRANTED; a charter that no longer hashes to its arm-time digest grants nothing). Every other added, moved or deleted ref, tag or
+  branch (GRANTED; a charter that no longer hashes to its arm-time digest grants nothing). A run
+  folder's `AUTHORITY.md` grants the same flow, with or without marker evidence, by one
+  `Release: owner/repo` line per github.com repository. Loop-continuation freezes those lines when the
+  launch arms, or after the tool call that creates the file, through
+  `loop-pi-audit freeze-grants --run-dir <rd> <AUTHORITY.md>`, which writes `release_grants`
+  `{authority, sha256}` into `audit-before.json` once. Lines that changed since then grant nothing. Every other added, moved or deleted ref, tag or
   release fails the audit (but see the publication ledger below), except `refs/pull/*` and bot-owned refs (foreign: any change to a
   `renovate/*` branch, a `release-please--*` branch added or moved, and a new release-candidate tag
   such as `v1.2.3-rc.4`, its local tag and its release). Another snapshotted remote whose

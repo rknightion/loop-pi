@@ -126,6 +126,11 @@ test("ordinary managed quit/resume rebinds cross-repo candidate without patch, r
   assert.equal(runAudit(["add", cross.repo, "--run-dir", runDir1], { PATH: auditPath }).status, 0);
   writeFileSync(join(runDir1, "loop-pi-proto"), "2\n");
   assert.equal(runAudit(["retain-protocol", "--run-dir", runDir1], { PATH: auditPath }).status, 0);
+  const authority = join(runDir1, "AUTHORITY.md");
+  writeFileSync(authority, "Release: acme/widget\n");
+  assert.equal(runAudit(["freeze-grants", "--run-dir", runDir1, authority], { PATH: auditPath }).status, 0);
+  const frozenGrants = JSON.parse(readFileSync(join(runDir1, "audit-before.json"), "utf8")).release_grants;
+  assert.ok(frozenGrants);
 
   const { agentDir, subRoot } = setupWorkerHome();
   const script = writeFauxScript([
@@ -310,6 +315,7 @@ test("ordinary managed quit/resume rebinds cross-repo candidate without patch, r
     // 8. Audit continuity: runDir2 preserves runDir1's pre-push mainRepo baseline, crossRepo baseline, protocol: 2, marker and push-log.
     const mergedBefore = JSON.parse(readFileSync(join(runDir2, "audit-before.json"), "utf8"));
     assert.equal(mergedBefore.protocol, 2, "protocol: 2 carried across launcher directories");
+    assert.deepEqual(mergedBefore.release_grants, frozenGrants, "the release grants frozen in Session 1 still bind Session 2");
     assert.equal(
       mergedBefore.repos[realpathSync(main.repo)]?.remotes?.origin?.refs?.["refs/heads/main"],
       main.base,
