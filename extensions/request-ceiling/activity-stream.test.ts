@@ -24,9 +24,10 @@ async function streamCase(run: (peer: any) => Promise<void>, followUps = 0, ackH
   await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
   const {port} = server.address() as {port:number};
   const fixture = join(home,"fixture.ts"); const ack = join(cwd,"clock.json");
-  writeFileSync(fixture, `import {mock} from "node:test"; import {openSync, writeSync, closeSync} from "node:fs";
+  writeFileSync(fixture, `import {mock} from "node:test"; import {openSync, writeSync, closeSync, renameSync} from "node:fs";
 const write=(path,data)=>{const fd=openSync(path,"w");Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${ackHoldMs});writeSync(fd,data);closeSync(fd);};
-const publish=data=>write(${JSON.stringify(ack)},data);
+// Renamed into place, so the test reads the previous acknowledgement or the whole new one.
+const publish=data=>{const ack=${JSON.stringify(ack)};write(ack+".tmp",data);renameSync(ack+".tmp",ack);};
 export default function(pi) {
   pi.on("session_start",()=>mock.timers.enable({apis:["Date","setTimeout"],now:1000000000000}));
   pi.on("provider_stream_event",e=>{ if(e.data?.type==="fixture.clock") { if(e.data.jump) mock.timers.setTime(Date.now()+e.data.ms); else mock.timers.tick(e.data.ms); publish(JSON.stringify({id:e.data.id,now:Date.now()})); } });
