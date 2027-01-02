@@ -182,8 +182,9 @@ public statement of those contracts.
   or `</dev/null`). RPC mode keeps stdin open by design.
 - **Push authority:** lanes never push. The lane guard refuses `git push` for every lane agent
   through `bash` and `watch_process`, including the parser's wrappers, aliases and fallback scan;
-  only the root's own `bash` pushes. Force pushes and deletes remain blocked for all, except that the root
-  may run `git push <remote> --delete <branch>...` for its own scratch branches. Each must use
+  only the root's own `bash` pushes. Force pushes, deletes and `git push --prune` (unless it is a dry
+  run) remain blocked for all, except that the root may run `git push <remote> --delete <branch>...` for
+  its own scratch branches. Each must use
   `run-<YYYYMMDD>-<n>/<lane>-<kind>-never-merge` (for example `red`, `measure` or `baseline`).
   The guard gets the run folder from the `loop-continuation:query-launch` report path and refuses
   other runs, unbound sessions, extra options and other refspec forms. The reaper checks that the
@@ -220,7 +221,7 @@ public statement of those contracts.
       default branch, and sits at its listed sha. Any list, binding, remote or read problem refuses. The
       refusal says to add `<owner>/<repo> <branch> <tip sha>` to the list, taking the sha from the push URL
       (`git ls-remote "$(git remote get-url --push <remote>)" refs/heads/<branch>`).
-    - **Unchanged.** Lanes, force pushes, `:refspec` deletes, `--mirror` and `--force-with-lease` stay blocked.
+    - **Unchanged.** Lanes, force pushes, `:refspec` deletes, `--mirror`, `--prune` and `--force-with-lease` stay blocked.
     - **Not covered (honest-mistake fence).** The check and the push are two reads: a remote tip or repository
       configuration that another writer changes in between is not seen. Repository hooks (`pre-push`),
       `core.sshCommand`, `GIT_SSH_COMMAND` and a replaced `git` binary run identically for the check and
