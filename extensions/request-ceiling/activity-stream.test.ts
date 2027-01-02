@@ -10,7 +10,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const MINUTE = 60000;
 after(cleanupAll);
 
-async function streamCase(run: (peer: any) => Promise<void>, followUps = 0) {
+// ackHoldMs holds the fixture between opening the file it acknowledges a clock step in and writing it.
+async function streamCase(run: (peer: any) => Promise<void>, followUps = 0, ackHoldMs = 0) {
   const cwd = freshDir("activity-work-"); const home = freshDir("activity-home-");
   const peers: ServerResponse[] = [];
   const bodies: any[] = [];
@@ -23,10 +24,12 @@ async function streamCase(run: (peer: any) => Promise<void>, followUps = 0) {
   await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
   const {port} = server.address() as {port:number};
   const fixture = join(home,"fixture.ts"); const ack = join(cwd,"clock.json");
-  writeFileSync(fixture, `import {mock} from "node:test"; import {writeFileSync} from "node:fs";
+  writeFileSync(fixture, `import {mock} from "node:test"; import {openSync, writeSync, closeSync} from "node:fs";
+const write=(path,data)=>{const fd=openSync(path,"w");Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${ackHoldMs});writeSync(fd,data);closeSync(fd);};
+const publish=data=>write(${JSON.stringify(ack)},data);
 export default function(pi) {
   pi.on("session_start",()=>mock.timers.enable({apis:["Date","setTimeout"],now:1000000000000}));
-  pi.on("provider_stream_event",e=>{ if(e.data?.type==="fixture.clock") { if(e.data.jump) mock.timers.setTime(Date.now()+e.data.ms); else mock.timers.tick(e.data.ms); writeFileSync(${JSON.stringify(ack)},JSON.stringify({id:e.data.id,now:Date.now()})); } });
+  pi.on("provider_stream_event",e=>{ if(e.data?.type==="fixture.clock") { if(e.data.jump) mock.timers.setTime(Date.now()+e.data.ms); else mock.timers.tick(e.data.ms); publish(JSON.stringify({id:e.data.id,now:Date.now()})); } });
   pi.registerProvider("fixture",{baseUrl:"http://127.0.0.1:${port}/v1",api:"openai-responses",apiKey:"test",models:[{id:"fixture",name:"Fixture",reasoning:true,input:["text"],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:100000,maxTokens:80000}]});
 }`);
   writeFileSync(join(home,"settings.json"),JSON.stringify({httpIdleTimeoutMs:100000000, retry:{maxRetries:3,provider:{maxRetries:0}},loopPi:{requestCeiling:{inactivityMs:15*MINUTE,absoluteMs:75*MINUTE,maxFollowUps:followUps},progress:{checkpointIntervalMs:60000}}}));
@@ -61,6 +64,13 @@ test("native encrypted reasoning passes fourteen minutes and an hour before usef
     assert.equal(ends(session).at(-1).loopPiTiming.firstTokenAt,null,"encrypted reasoning does not fabricate TTFT");
     assert.equal(notice(session),undefined);
   });
+});
+
+test("a slowly written clock acknowledgement is not read half written",{timeout:20000},async()=>{
+  await streamCase(async({session,tick,complete}:any)=>{
+    await tick(MINUTE);await tick(MINUTE);complete();await session.waitFor((e:any)=>e.type==="agent_settled",5000);
+    assert.equal(ends(session).at(-1).stopReason,"stop");
+  },0,600);
 });
 
 test("connected silence and heartbeat-only streams expire for inactivity",{timeout:20000},async()=>{
