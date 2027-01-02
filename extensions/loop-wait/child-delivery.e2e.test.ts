@@ -98,7 +98,7 @@ const scoutWrote = (sessions: string, seed = SEED) => ({ dir: sessions, contains
 // The same barrier for a shell command: the bash tool returns only once the scout's result row is
 // written, bounded at 60 seconds. The bracket keeps the pattern from matching this command's own row.
 const waitForScoutResult = (sessions: string) =>
-  `for i in $(seq 600); do grep -rqE --include=*.jsonl '"text":"CHILD_SEED_424[2]"' '${sessions}' && break; sleep 0.1; done`;
+  `for i in $(seq 600); do grep -rqE --exclude-dir=subagent-artifacts --include=*.jsonl '"text":"CHILD_SEED_424[2]"' '${sessions}' && break; sleep 0.1; done`;
 
 const LAUNCH_SCOUT = { match: "SENIOR_GO", once: true, toolCalls: [{ name: "subagent", args: { agent: "scout", task: "SCOUT_GO report the seed" } }] };
 const FINAL_REPORT = 'FINAL_REPORT\n```lane-return\n{"v":3,"lane":"L1","status":"complete","exit":0}\n```';
