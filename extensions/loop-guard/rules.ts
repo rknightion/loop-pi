@@ -2583,6 +2583,22 @@ function isForcePush(pushArgs: string[]): boolean {
   return false;
 }
 
+/** Push options whose value is the next word, in any prefix (`-o` may end a cluster). */
+const PUSH_VALUE_WORD = /^(?:-[a-zA-Z]*o|--(?:rep|pus|rec|e)[a-z-]*)$/;
+
+/** `git push --prune` that is not a dry run. A dry-run word that is another option's value does not count. */
+function isPrunePush(pushArgs: string[]): boolean {
+  const end = pushArgs.indexOf("--");
+  const options = end < 0 ? pushArgs : pushArgs.slice(0, end);
+  if (!options.some((tok) => isGitLongOption(tok, "--prune", "--pru"))) return false;
+  const dryRun = options.some(
+    (tok, i) =>
+      !PUSH_VALUE_WORD.test(options[i - 1] ?? "") &&
+      (isGitLongOption(tok, "--dry-run", "--dr") || (SHORT_FLAG_CLUSTER.test(tok) && tok.includes("n") && !tok.includes("o"))),
+  );
+  return !dryRun || options.some((tok) => tok.startsWith("--no-d"));
+}
+
 // The reaper separately checks the closed draft and unchanged remote tip.
 const SCRATCH_BRANCH = /^(?:refs\/heads\/)?(run-\d{8}-\d+)\/[A-Za-z0-9._/-]+-never-merge$/;
 
@@ -2679,6 +2695,9 @@ function checkGitPushAddCommit(gitArgs: string[], role: Role, lane: LaneContext,
   }
   if (sub === "push" && isForcePush(gitArgs.slice(1))) {
     return block("loop-guard: force-push forms are blocked for every role (SEAMS.md push grant).");
+  }
+  if (sub === "push" && isPrunePush(gitArgs.slice(1))) {
+    return block("loop-guard: `git push --prune` is blocked for every role unless it is a dry run (SEAMS.md push authority).");
   }
   if (sub === "push" && role === "lane") {
     return block("loop-guard: lanes never push; only the root runs `git push` (SEAMS.md push authority).");
