@@ -447,6 +447,80 @@ for (const [role, endpoint] of [
   }
 }
 
+// The same verdict for every spelling the tools accept, on the parsed and the fallback path. Option
+// prefixes follow gitcli(7) ("unique prefix"), checked against git 2.98.0; `-X=METHOD` is pflag's
+// short-option form, checked against gh 2.108.0; GitHub stores Actions secret names in upper case.
+const FORCE_PUSH = /force-push forms are blocked/;
+const BULK_ADD = /`git add -A`, `\.` or `--all` is blocked/;
+const SECRETS_API = "/repos/x/y/actions/secrets";
+const MATCHING_DENY: { command: string; roles: Role[]; reason: RegExp }[] = [
+  ...["--m origin", "--mir origin", "--de origin feature", "origin --delet feature", "--force-w origin main", "--force-with-l=main origin main"].map(
+    (args) => ({ command: `git push ${args}`, roles: ["root", "lane"] as Role[], reason: FORCE_PUSH }),
+  ),
+  ...["--a", "--al", "-v --al", "--no-ignore-r", "--no-ignore-removal"].map(
+    (args) => ({ command: `git add ${args}`, roles: ["root", "lane"] as Role[], reason: BULK_ADD }),
+  ),
+  ...["-X=DELETE", "-iX=DELETE", "-iiX=delete", "-X=POST", "-X=PATCH", "-iX=put"].map(
+    (args) => ({ command: `gh api ${args} /repos/x/y/releases/1`, roles: ["lane"] as Role[], reason: /gh api/ }),
+  ),
+  ...["-X=PUT", "-iX=PUT", "-X=patch"].map(
+    (args) => ({ command: `gh api ${args} ${SECRETS_API}/DOCS_SYNC_PAT`, roles: ["root", "lane"] as Role[], reason: /DOCS_SYNC_PAT/ }),
+  ),
+  { command: `gh api -X=PUT ${SECRETS_API}/RELEASE_PLEASE_TOKEN -f key_id=1`, roles: ["root", "lane"], reason: /RELEASE_PLEASE_TOKEN/ },
+  { command: "gh secret set release_please_token", roles: ["root", "lane"], reason: /RELEASE_PLEASE_TOKEN/ },
+  { command: "gh secret set -R x/y Docs_Sync_Pat --body z", roles: ["root", "lane"], reason: /DOCS_SYNC_PAT/ },
+  { command: `gh api -X PUT ${SECRETS_API}/release_please_token`, roles: ["root", "lane"], reason: /RELEASE_PLEASE_TOKEN/ },
+  { command: `gh api ${SECRETS_API}/docs_sync_pat -f key_id=1`, roles: ["root", "lane"], reason: /DOCS_SYNC_PAT/ },
+];
+const MATCHING_ALLOW: { command: string; roles: Role[] }[] = [
+  ...["--dry-run origin main", "--dr origin main", "--follow-tags origin main", "--force-if-includes origin main", "--no-force origin main", "origin -- --del", "origin -- --mir"].map(
+    (args) => ({ command: `git push ${args}`, roles: ["root"] as Role[] }),
+  ),
+  ...["-- --al", "-- --all", "-- -A", "--ignore-removal src/a.ts", "--no-all src/a.ts", "--no-ignore-errors src/a.ts"].map(
+    (args) => ({ command: `git add ${args}`, roles: ["root", "lane"] as Role[] }),
+  ),
+  { command: "gh api -X=GET /repos/x/y", roles: ["root", "lane"] },
+  { command: "gh api -iX=GET /repos/x/y", roles: ["root", "lane"] },
+  { command: `gh api -X=GET ${SECRETS_API}/RELEASE_PLEASE_TOKEN`, roles: ["root", "lane"] },
+  { command: `gh api ${SECRETS_API}/release_please_token`, roles: ["root", "lane"] },
+  { command: `gh api -X PUT ${SECRETS_API}/other_token`, roles: ["root"] },
+  { command: "gh secret set docs_sync_pat_next", roles: ["root"] },
+  { command: "gh secret list", roles: ["root", "lane"] },
+];
+
+for (const fallback of [false, true]) {
+  const path = fallback ? "fallback" : "direct";
+  const typed = (command: string) => (fallback ? `${command} 'unfinished` : command);
+  for (const { command, roles, reason } of MATCHING_DENY) {
+    for (const role of roles) {
+      test(`command matching deny: ${command} [${role}, ${path}]`, () => {
+        assert.equal(parseCommand(typed(command), role) === null, fallback);
+        const decision = evaluateBashCommand(typed(command), role);
+        assert.equal(decision.block, true, command);
+        assert.match(decision.reason ?? "", reason, command);
+      });
+    }
+  }
+  for (const { command, roles } of MATCHING_ALLOW) {
+    for (const role of roles) {
+      test(`command matching allow: ${command} [${role}, ${path}]`, () => {
+        assert.equal(parseCommand(typed(command), role) === null, fallback);
+        assert.equal(evaluateBashCommand(typed(command), role).block, false, command);
+      });
+    }
+  }
+  // A dot after `--` is still the whole tree.
+  test(`command matching deny: git add -- . [${path}]`, () => {
+    assert.equal(evaluateBashCommand(typed("git add -- ."), "root").block, true);
+  });
+  // Only the exact delete form reaches the scratch-branch and owner-listed grants.
+  test(`command matching deny: a shortened delete option is granted nothing [${path}]`, () => {
+    const lane = { scratchRun: () => "run-20261205-1", listedDelete: () => undefined };
+    const decision = evaluateBashCommand(typed("git push origin --del run-20261205-1/a-red-never-merge"), "root", 0, lane);
+    assert.match(decision.reason ?? "", FORCE_PUSH);
+  });
+}
+
 test("gh api without a mutating flag is allowed for lanes (read-only GET)", () => {
   const decision = evaluateBashCommand("gh api /repos/x/y/issues", "lane");
   assert.equal(decision.block, false);
