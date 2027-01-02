@@ -595,6 +595,7 @@ def fold(path):
                 "run": None,
                 "deadline": None,
                 "status": None,
+                "verdict": None,
                 "sha": None,
                 "reason": None,
                 "overlap_runs": set(),  # conservative outcomes for older unlinked logs
@@ -649,6 +650,7 @@ def fold(path):
                 run=run,
                 deadline=obj.get("deadline"),
                 status=None,
+                verdict=None,
             )
             st["lanes"][run] = {
                 "lane": lane,
@@ -679,6 +681,7 @@ def fold(path):
                 if t["run"] is not None and t["run"] != run:
                     continue
                 t["status"] = obj.get("status")
+                t["verdict"] = obj.get("verdict")
                 if not t["landed"] or obj.get("landed") is True:
                     t["sha"] = obj.get("sha")
                 t["state"] = "landed" if t["landed"] else "returned"
@@ -767,7 +770,11 @@ def fold(path):
             outcome = st["returns"].get(run)
             if outcome and outcome.get("status") in ("partial", "blocked", "failed"):
                 t.update(
-                    status=outcome["status"], dispatched=False, lane=outcome.get("lane"), run=run
+                    status=outcome["status"],
+                    verdict=outcome.get("verdict"),
+                    dispatched=False,
+                    lane=outcome.get("lane"),
+                    run=run,
                 )
                 if not t["landed"]:
                     t["sha"] = outcome.get("sha")
@@ -828,6 +835,8 @@ def _task_line(t, level):
             label = f"parked:{t['parked']!s}"
         elif t["status"] and t["state"] == "returned":
             label = f"returned:{t['status']!s}"
+            if t["verdict"]:
+                label += f":{t['verdict']!s}"
         elif _landed_unfinished(t):
             label = f"landed:{t['status']!s}"
         return f"- {t['id']} {label}"
@@ -838,7 +847,10 @@ def _task_line(t, level):
         if t["deadline"]:
             parts.append(f"deadline={t['deadline']!s}")
     elif t["state"] == "returned":
-        parts.append(f"status={t['status']!s} lane={t['lane']!s} run={t['run']!s}")
+        parts.append(f"status={t['status']!s}")
+        if t["verdict"]:
+            parts.append(f"verdict={t['verdict']!s}")
+        parts.append(f"lane={t['lane']!s} run={t['run']!s}")
     elif t["state"] == "parked":
         parts.append(f"needs={t['parked']!s}")
         if t["reason"]:
